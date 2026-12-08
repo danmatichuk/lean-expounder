@@ -7,7 +7,23 @@ struct
   val clears = ref 0
   val envClears = ref 0
   val traceDecl = ref ""      (* name of a declaration whose defeq calls are printed *)
+  val traceDepth = ref 8      (* depth of the terms of a traced call (MLCHECK_TRACE_DEPTH) *)
+  val traceMin = ref 0.3      (* traced calls: those that take at least this many seconds (MLCHECK_TRACE_MIN) *)
+  val traceMax = ref 300      (* at most this many traced calls are printed (MLCHECK_TRACE_MAX) *)
+  val traceEnter = ref ~1     (* traced calls at nest <= this are also printed when they start (MLCHECK_TRACE_ENTER) *)
+  val traceEnterDepth = ref 12 (* depth of their terms (MLCHECK_TRACE_ENTER_DEPTH) *)
+  val traceEnterLines = ref 0
+  val traceEnterMax = ref 3000  (* MLCHECK_TRACE_ENTER_MAX *)
+  val traceT0 : Time.time option ref = ref NONE
+  val abbrevArgs = ref false   (* compare the arguments of same-head applications also under abbreviations (MLCHECK_ABBREV_ARGS=1; the rule before 7 Dec 2026) *)
+  (* defeq: whnf_core with cheap projections and lazy a.i =?= b.i, as Lean (MLCHECK_CHEAP_PROJ=1). Off:
+     no gain on the cone base, and Init.Data.Range.Polymorphic.SInt went from 0.4 s to 6 timeouts *)
+  val cheapProj = ref false
+  val inheritTypes = ref true  (* a reduct takes the known type of the term it came from (MLCHECK_INHERIT_TYPES=0 turns off) *)
+  val argsRule = ref "table"   (* when same-head arguments are compared before unfolding (MLCHECK_ARGS_RULE: table, lean, all) *)
+  val traceNest = ref 0       (* nesting of defeq calls while tracing *)
   val tracing = ref false
+  val varCheck = ref false    (* check at each new node that an id names one variable in it (MLCHECK_VARCHECK=1) *)
   val profileDecl = ref ""    (* name of a declaration whose unfoldings and iota steps are counted *)
   val profiling = ref false
   val traceLines = ref 0
@@ -30,6 +46,11 @@ struct
   val ticks = ref 0
   (* a declaration whose recursion grows the stack past this is stopped as a timeout: Poly/ML
      keeps stacks in the heap, and a deep enough one ended the whole run with "Run out of store" *)
+  (* a bounded try (the arguments first under a projection function whose structures are not
+     known equal): ticks left, or ~1 when none is running; Budget when they run out *)
+  exception Budget
+  val budget = ref ~1
+  val argsBudget = ref 0        (* ticks of such a try (MLCHECK_ARGS_BUDGET); 0: none (projections out of classes are told apart by MLCHECK_CLASSES instead) *)
   val stackLimit = ref (400 * 1048576)
   val stackStops = ref 0
   (* nodes made by the current declaration (Term.mk counts them); past nodeLimit the declaration
@@ -44,6 +65,7 @@ struct
   val heapStops = ref 0
   fun tick () =
     (ticks := !ticks + 1;
+     if !budget >= 0 then (if !budget = 0 then raise Budget else budget := !budget - 1) else ();
      if Int.rem (!ticks, 4096) = 0 then
        case !deadline of
          SOME d =>

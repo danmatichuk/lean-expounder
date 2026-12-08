@@ -75,12 +75,13 @@ struct
 
   (* per module file *)
   type file = {levels: Level.level GArr.t, raws: raw GArr.t, loose: int GArr.t,
+               usedv: int list GArr.t,
                height: int GArr.t, lparams: int list GArr.t,
                closed: term option GArr.t, openC: (int * int, term) HT.t,
                tempIdx: int list ref}
 
   fun newFile () : file =
-    {levels = GArr.new Level.zero, raws = GArr.new (RB 0), loose = GArr.new 0,
+    {levels = GArr.new Level.zero, raws = GArr.new (RB 0), loose = GArr.new 0, usedv = GArr.new [],
      height = GArr.new 0, lparams = GArr.new [], closed = GArr.new NONE,
      openC = HT.new (fn (i, c) => Util.fin (Util.mix (Util.w i, Util.w c)), op =) 4096,
      tempIdx = ref []}
@@ -109,9 +110,18 @@ struct
         | _ => raise Fail "bad level"
     in GArr.set (#levels f) i l end
 
+  (* sorted lists of bound-variable indices *)
+  fun mergeI ([], b) = b
+    | mergeI (a, []) = a
+    | mergeI (a as x :: r, b as y :: s) =
+        if x < y then x :: mergeI (r, b) else if y < x then y :: mergeI (a, s) else x :: mergeI (r, s)
+  (* under a binder: index 0 is the binder's own variable, the others move out by one *)
+  fun under l = List.mapPartial (fn k => if k = 0 then NONE else SOME (k - 1)) l
+
   fun addExpr (f: file) (i, sx) =
     let
       val loose = GArr.sub (#loose f)
+      val usedv = GArr.sub (#usedv f)
       val height = GArr.sub (#height f)
       val lpar = GArr.sub (#lparams f)
       fun lvp l = List.foldl (fn (p, acc) => unionS ([p], acc)) [] (Level.params (GArr.sub (#levels f) l))
@@ -140,7 +150,17 @@ struct
         | [Sx.A "proj", n, Sx.I k, Sx.I e] =>
             (RJ (Name.intern (Sx.str n), k, e), loose e, height e, lpar e)
         | _ => raise Fail "bad expression"
+      val u =
+        case r of
+          RB k => [k]
+        | RA (a, b) => mergeI (usedv a, usedv b)
+        | RL (a, b) => mergeI (usedv a, under (usedv b))
+        | RP (a, b) => mergeI (usedv a, under (usedv b))
+        | RLet (a, v, b) => mergeI (usedv a, mergeI (usedv v, under (usedv b)))
+        | RJ (_, _, e) => usedv e
+        | _ => []
     in
+      GArr.set (#usedv f) i u;
       GArr.set (#raws f) i r; GArr.set (#loose f) i lo; GArr.set (#height f) i h;
       GArr.set (#lparams f) i ps
     end
@@ -225,6 +245,20 @@ struct
               val p = cell (h, prefixId (t, lo - 1))
             in HT.insert prefixTab ((c, lo), p); p end
 
+  (* The id of the variables at the given (sorted) positions of a context, as hash-consed cells:
+     an open node is memoized by (index, this id). It depends on exactly these variables, so
+     contexts that differ elsewhere share its conversion. (Keyed by the whole innermost prefix up to
+     its deepest variable, a proof with deep binders was converted and checked hundreds of times
+     per node: colimitLimitToLimitColimit_surjective, 19 million conversions for 44 000 nodes.) *)
+  fun usedId (ks, vars) =
+    let
+      fun go (_, [], _, acc) = acc
+        | go (_, _, [], acc) = acc
+        | go (p, k :: ks, v :: vs, acc) =
+            if p = k then go (p + 1, ks, vs, cell (tid v, acc))
+            else go (p + 1, k :: ks, vs, acc)
+    in go (0, ks, vars, 0) end
+
   fun conv (f: file) (i, ctx: ctx) =
     let val lo = GArr.sub (#loose f) i in
       if lo = 0 then
@@ -239,7 +273,7 @@ struct
                t
              end)
       else
-        let val key = (i, prefixId (#2 ctx, lo)) in
+        let val key = (i, usedId (GArr.sub (#usedv f) i, #1 ctx)) in
           case HT.find (#openC f) key of
             SOME t => (if !Config.inProof then () else promote t; t)
           | NONE =>
@@ -284,7 +318,7 @@ struct
   fun convType f i =
     let val t = conv f (i, emptyCtx) in ignore (sortOf (tyOf t)); t end
 
-  fun hintHeight (Sx.A "abbrev") = 1000000000
+  fun hintHeight (Sx.A "abbrev") = abbrevHeight
     | hintHeight (Sx.A "opaque") = 0
     | hintHeight (Sx.I h) = h + 1
     | hintHeight _ = 1
@@ -426,6 +460,17 @@ struct
       | NONE => [I]
     end
 
+  (* the most counted unfoldings and iota steps (MLCHECK_PROFILE) *)
+  fun printProfile n =
+    let
+      val l = ref []
+      val _ = Array.app (List.app (fn kv => l := kv :: !l)) (!(#tab profile))
+      val top = List.take (ListMergeSortish.sort (!l), Int.min (n, length (!l)))
+    in
+      List.app (fn (k, c) => print ("    [profile] " ^ (if k mod 2 = 0 then "unfold " else "iota ") ^
+                                    Name.name (k div 2) ^ ": " ^ Int.toString c ^ "\n")) top
+    end
+
   fun decl (f: file) (modName: string) (sx: Sx.sx list) =
     let
       fun run name lps idxs body =
@@ -440,18 +485,10 @@ struct
                              | Subscript => Failed "subscript (malformed input?)"
                              | Interrupt => (print ("    interrupted in " ^ name ^ "\n"); TextIO.flushOut TextIO.stdOut; raise Interrupt)
           val _ = Config.tracing := (name = !Config.traceDecl)
-          val _ = Config.profiling := (name = !Config.profileDecl)
+          (* MLCHECK_PROFILE=*: every declaration, printed at the end of the run (printProfile) *)
+          val _ = Config.profiling := (name = !Config.profileDecl orelse !Config.profileDecl = "*")
           val outcome0 = attempt () before (Config.tracing := false; Config.profiling := false)
-          val _ = if name = !Config.profileDecl then
-                    let
-                      val l = ref []
-                      val _ = Array.app (List.app (fn kv => l := kv :: !l)) (!(#tab profile))
-                      val top = List.take (ListMergeSortish.sort (!l), Int.min (25, length (!l)))
-                    in
-                      List.app (fn (k, n) => print ("    [profile] " ^ (if k mod 2 = 0 then "unfold " else "iota ") ^
-                                                    Name.name (k div 2) ^ ": " ^ Int.toString n ^ "\n")) top
-                    end
-                  else ()
+          val _ = if name = !Config.profileDecl then printProfile 25 else ()
           (* a failure is checked again with every cache and the temporary generations dropped:
              a different answer would mean that something cached was wrong *)
           val outcome =

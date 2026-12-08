@@ -27,7 +27,70 @@ struct
   fun lookup c = IHT.find env c
   (* a constant can be added twice (a recursor before and after its rules; a declaration
      checked again after it waited); the newer entry replaces the older *)
-  fun addDecl (c, d: cdecl) = IHT.update env (c, d)
+  (* How a definition is compared with itself applied to other arguments (lazy delta, equal
+     heights, same head): decided once, from the shape of its value, when it is added. Absent:
+     the arguments are compared first (constructor applications, type formers, ...: unfolding
+     both sides only comes back to the arguments). Otherwise the value inspects a parameter k at
+     its head, and unequal arguments can still give equal results:
+       k >= 0, a projection of parameter k (projection functions, class methods): the arguments
+         first only if the two arguments k are known equal already; the other arguments are
+         then applied to what the projection gives, so every route comes to them;
+       ~(k+1), a recursor, a matcher or a projection of a recursor application with parameter
+         k as major premise: always unfolded, as Lean's kernel does under abbreviations; the
+         other arguments are used on the data (List.map F l =?= List.map G l can hold on the
+         elements of l with F <> G, and proving F <> G cost seconds: realPairWeil_harmonicPoly). *)
+  val inspects : int IHT.t = IHT.new 4096
+  (* the structures that are classes (MLCHECK_CLASSES, written by lean/Classes.lean): a projection
+     out of a class is compared arguments first (instances reached by different paths are equal,
+     and cheap to compare), a projection out of a data structure as above (re z =?= re z') *)
+  val classes : bool IHT.t = IHT.new 4096
+  fun recKind k = ~(k + 1)
+  fun classifyDef (c, value) =
+    let
+      fun peel (t, vs) = case node t of Lam (v, b) => peel (b, v :: vs) | _ => (t, rev vs)
+      val (body, vs) = peel (value, [])
+      fun index e =
+        let
+          fun go (_, []) = NONE
+            | go (k, v :: r) = if tid v = tid e then SOME k else go (k + 1, r)
+        in go (0, vs) end
+      (* the inspected parameter of t's head, as an entry of the table *)
+      fun shape t =
+        let val (h, args) = spine t
+            fun arg k = if length args > k then SOME (List.nth (args, k)) else NONE
+            (* a recursor-like use of argument k: the parameter itself, or a term that inspects one *)
+            fun recOn k =
+              case arg k of
+                NONE => NONE
+              | SOME a => (case index a of SOME j => SOME (recKind j) | NONE => Option.map toRec (shape a))
+            and toRec e = if e >= 0 then recKind e else e
+        in
+          case node h of
+            Proj (sn, _, e) =>
+              (case index e of
+                 SOME j => if isSome (IHT.find classes sn) then NONE else SOME j
+               | NONE => Option.map toRec (shape e))
+          | Const (d, _) =>
+              (case lookup d of
+                 SOME {info = CRec {np, ni, nmot, nmin, ...}, ...} => recOn (np + nmot + nmin + ni)
+               | SOME {info = CDef _, ...} =>
+                   (case IHT.find inspects d of
+                      SOME e =>
+                        if e >= 0 then
+                          (case arg e of
+                             SOME a => (case index a of SOME j => SOME j | NONE => Option.map toRec (shape a))
+                           | NONE => NONE)
+                        else recOn (~e - 1)
+                    | NONE => NONE)
+               | _ => NONE)
+          | _ => NONE
+        end
+    in
+      case shape body of SOME e => IHT.update inspects (c, e) | NONE => ()
+    end
+  fun addDecl (c, d: cdecl) =
+    (IHT.update env (c, d);
+     case #info d of CDef {value, ...} => classifyDef (c, value) | _ => ())
 
   val nNat = Name.intern "Nat"
   val nZero = Name.intern "Nat.zero"
@@ -84,6 +147,20 @@ struct
   val whnfCoreC : term IHT.t = IHT.new 4096
   val defeqC : bool IHT.t = IHT.new 4096
   val unfoldC : term IHT.t = IHT.new 4096
+  (* Definitional equality that holds, as equivalence classes (union-find over term ids, as Lean's
+     kernel keeps them): a parent link per term, in the environment tier (ufE, between terms of
+     the environment, kept) or the proof tier (ufC, dropped with the other proof caches). Two terms
+     are equal when their representatives are; a check that holds merges the classes, so
+     transitivity comes for free. A link always joins two representatives; links go into ufE only
+     while ufC is empty, so the two tables never form a cycle. The pairwise tables defeqE/defeqC
+     keep the checks that fail, keyed by the representatives of the two classes. *)
+  val ufE : int IHT.t = IHT.new 4096
+  val ufC : int IHT.t = IHT.new 4096
+  fun repE x = case IHT.find ufE x of SOME p => repE p | NONE => x
+  fun repAll x =
+    case IHT.find ufE x of
+      SOME p => repAll p
+    | NONE => (case IHT.find ufC x of SOME p => repAll p | NONE => x)
   fun newInst () : (int * int * int, term) HT.t =
     HT.new (fn (a, b, c) => Util.fin (Util.mix (Util.mix (Util.w a, Util.w b), Util.w c)),
             op =) 4096
@@ -106,16 +183,18 @@ struct
 
   fun clearCaches () =
     (IHT.clear whnfC; IHT.clear whnfCoreC; IHT.clear defeqC; IHT.clear unfoldC; HT.clear instC;
-     IHT.clear localsC;
+     IHT.clear localsC; IHT.clear ufC;
      IHT.clear tyTmp)
   fun cacheEntries () =
     IHT.count whnfC + IHT.count whnfCoreC + IHT.count defeqC + IHT.count unfoldC + HT.count instC +
-    IHT.count tyTmp
+    IHT.count tyTmp + IHT.count ufC
   fun clearEnvCaches () =
     (IHT.clear whnfE; IHT.clear whnfCoreE; IHT.clear defeqE; IHT.clear unfoldE; HT.clear instE;
+     IHT.clear ufE; IHT.clear ufC;
      clearEnvGen ())
   fun envEntries () =
-    IHT.count whnfE + IHT.count whnfCoreE + IHT.count defeqE + IHT.count unfoldE + HT.count instE
+    IHT.count whnfE + IHT.count whnfCoreE + IHT.count defeqE + IHT.count unfoldE + HT.count instE +
+    IHT.count ufE
 
   (* time limit of a declaration *)
   val deadline = Config.deadline
@@ -174,6 +253,8 @@ struct
          | _ => NONE)
     | _ => NONE
 
+  (* the height of an abbreviation (reducibility hints abbrev): above every regular one *)
+  val abbrevHeight = 1000000000
   fun deltaHeight t =
     case node (headOf t) of
       Const (c, _) => (case lookup c of SOME {info = CDef {height, ...}, ...} => SOME height | _ => NONE)
@@ -185,7 +266,7 @@ struct
   fun count k = if !Config.profiling then
                   (IHT.update profile (k, 1 + (case IHT.find profile k of SOME n => n | NONE => 0));
                    counted := !counted + 1;
-                   if Int.rem (!counted, 20000) = 0 then
+                   if Int.rem (!counted, 20000) = 0 andalso !Config.profileDecl <> "*" then
                      print ("    [profile] " ^ Int.toString (!counted) ^ " steps, stack " ^
                             Int.toString (#sizeStacks (PolyML.Statistics.getLocalStats ()) div 1048576) ^
                             " MB, now " ^ (if k mod 2 = 0 then "unfold " else "iota ") ^ Name.name (k div 2) ^ "\n")
@@ -215,6 +296,28 @@ struct
               | _ => []
           in IHT.insert localsC (tid t, r); r end
 
+  (* the type of t if it is known already (its slot, or the table of types of environment nodes
+     found while a proof is checked) *)
+  fun knownTy t =
+    case getTy t of
+      SOME u => SOME u
+    | NONE => if isEnv t then IHT.find tyTmp (tid t) else NONE
+  (* r was reached from t by reduction (delta, beta, zeta, iota, projection): a type of t is one
+     of r, so a known one is passed on instead of inferring r's again; placed as tyOf places an
+     inferred one *)
+  fun inheritTy (t, r) =
+    if tid t = tid r orelse not (!Config.inheritTypes) then ()
+    else
+      case knownTy r of
+        SOME _ => ()
+      | NONE =>
+          (case knownTy t of
+             NONE => ()
+           | SOME u =>
+               if not (isEnv r) then setTy (r, SOME u)
+               else if !Config.inProof andalso gen u < gen r then IHT.insert tyTmp (tid r, u)
+               else (promoteEnv u; setTy (r, SOME u)))
+
   fun unfold t =
     let val (f, args) = spine t
         val _ = case node f of
@@ -222,7 +325,9 @@ struct
                     count (2 * c)
                 | _ => ()
     in
-      case valueOf f of SOME v => SOME (beta (v, args)) | NONE => NONE
+      case valueOf f of
+        SOME v => let val r = beta (v, args) in inheritTy (t, r); SOME r end
+      | NONE => NONE
     end
 
   fun ctorInfo t =
@@ -318,8 +423,8 @@ struct
                if whnfCoreFinal u then u
                else
                  case (if tid u = tid t then NONE else tfind (whnfCoreE, whnfCoreC) (tid u)) of
-                   SOME r => r
-                 | NONE => (case whnfStep u of SOME u' => loop u' | NONE => u)
+                   SOME r => (inheritTy (u, r); r)
+                 | NONE => (case whnfStep u of SOME u' => (inheritTy (u, u'); loop u') | NONE => u)
              val r = loop t
            in tstore (whnfCoreE, whnfCoreC) (isEnv t, tid t, r); r end)
 
@@ -349,16 +454,53 @@ struct
          end
      | _ => NONE)
 
-  and reduceProj (i, e) =
-    let
-      val c = whnf e
-      val (h, args) = spine c
-    in
+  and reduceProj (i, e) = projOfCtor (i, whnf e)
+
+  (* field i of c, if c is a constructor application *)
+  and projOfCtor (i, c) =
+    let val (h, args) = spine c in
       case ctorInfo h of
         SOME {np, nf, ...} =>
           if length args = np + nf then SOME (List.nth (args, np + i)) else NONE
       | NONE => NONE
     end
+
+  (* whnf_core with cheap projections, as Lean's kernel in definitional equality: a projection
+     is reduced only if its structure is a constructor application after this same reduction (not
+     after whnf), so that a.i =?= b.i can first be tried by unfolding a and b lazily side by
+     side (lazyDeltaProj) instead of evaluating both. Not cached; a cached full whnf_core result
+     is used when there is one. *)
+  and whnfCoreCheap t =
+    if not (!Config.cheapProj) then whnfCore t
+    else if whnfCoreFinal t then t
+    else
+      case tfind (whnfCoreE, whnfCoreC) (tid t) of
+        SOME r => (inheritTy (t, r); r)
+      | NONE =>
+          let
+            fun loop u =
+              if whnfCoreFinal u then u
+              else case whnfStepCheap u of SOME u' => (inheritTy (u, u'); loop u') | NONE => u
+          in loop t end
+
+  and whnfStepCheap t =
+    (tick ();
+     case node t of
+       Var (_, _, SOME v) => SOME v
+     | Let (v, b) => SOME (inst1 (b, v, varVal v))
+     | Proj (_, i, e) => projOfCtor (i, whnfCoreCheap e)
+     | App _ =>
+         let
+           val (f0, args) = spine t
+           val f = whnfCoreCheap f0
+         in
+           case node f of
+             Lam _ => SOME (beta (f, args))
+           | _ =>
+               if tid f = tid f0 then reduceRec (f, args)
+               else SOME (mkApps (f, args))
+         end
+     | _ => NONE)
 
   and reduceRec (f, args) =
     case node f of
@@ -453,8 +595,9 @@ struct
             Const (c, ls) =>
               if c <> I orelse length targs <> np orelse isProp ty then major
               else
-                mkApps (mkConst (ctor, ls),
-                        targs @ List.tabulate (nf, fn j => mkProj (I, j, major)))
+                let val m = mkApps (mkConst (ctor, ls),
+                                    targs @ List.tabulate (nf, fn j => mkProj (I, j, major)))
+                in inheritTy (major, m); m end
           | _ => major
         end
 
@@ -524,8 +667,9 @@ struct
               let
                 fun loop t =
                   let val t1 = whnfCore t in
+                    inheritTy (t, t1);
                     case reduceNat t1 of
-                      SOME r => loop r
+                      SOME r => (inheritTy (t1, r); loop r)
                     | NONE => (case unfold t1 of SOME r => loop r | NONE => t1)
                   end
                 val r = loop t
@@ -537,13 +681,25 @@ struct
       (* the calls that take more than 0.3 s, innermost first *)
       let
         val t0 = Time.now ()
-        val r = defeq0 (t, s)
+        val nest = !Config.traceNest
+        val _ = Config.traceNest := nest + 1
+        val _ = if nest <= !Config.traceEnter andalso !Config.traceEnterLines < !Config.traceEnterMax then
+                  (Config.traceEnterLines := !Config.traceEnterLines + 1;
+                   print ("  [enter nest " ^ Int.toString nest ^ " at " ^
+                          Real.fmt (StringCvt.FIX (SOME 2))
+                            (Time.toReal (Time.- (t0, case !Config.traceT0 of SOME z => z
+                                                      | NONE => (Config.traceT0 := SOME t0; t0)))) ^ "] " ^ toString (!Config.traceEnterDepth) t ^
+                          "  =?=  " ^ toString (!Config.traceEnterDepth) s ^ "\n"); TextIO.flushOut TextIO.stdOut)
+                else ()
+        val r = defeq0 (t, s) handle e => (Config.traceNest := nest; raise e)
+        val _ = Config.traceNest := nest
         val dt = Time.toReal (Time.- (Time.now (), t0))
       in
-        if dt > 0.3 andalso !Config.traceLines < 300 then
+        if dt >= !Config.traceMin andalso !Config.traceLines < !Config.traceMax then
           (Config.traceLines := !Config.traceLines + 1;
-           print ("  [slow defeq " ^ Real.fmt (StringCvt.FIX (SOME 2)) dt ^ " s -> " ^ Bool.toString r ^ "] " ^
-                  toString 8 t ^ "  =?=  " ^ toString 8 s ^ "\n"))
+           print ("  [slow defeq " ^ Real.fmt (StringCvt.FIX (SOME 2)) dt ^ " s -> " ^ Bool.toString r ^
+                  " nest " ^ Int.toString nest ^ "] " ^
+                  toString (!Config.traceDepth) t ^ "  =?=  " ^ toString (!Config.traceDepth) s ^ "\n"))
         else ();
         r
       end
@@ -554,13 +710,32 @@ struct
        (Sort a, Sort b) => Level.eq (a, b)
      | (Lit n, Lit m) => n = m
      | _ =>
-         let val key = Util.pairKey (Int.min (tid t, tid s), Int.max (tid t, tid s)) in
-           case tfind (defeqE, defeqC) key of
-             SOME b => (hit defeqH; b)
-           | NONE =>
-               (hit defeqM;
-                let val b = defeqCore (t, s)
-                in bstore (defeqE, defeqC) (isEnv t andalso isEnv s, key, b); b end)
+         let
+           val rt = repAll (tid t)
+           val rs = repAll (tid s)
+         in
+           if rt = rs then (hit defeqH; true)
+           else
+             (* a failure is a fact about the two classes (if t /= s, then t' /= s' for every t' in
+                t's class and s' in s's), so it is keyed by the representatives; after a merge the
+                old key is only not found again *)
+             let val key = Util.pairKey (Int.min (rt, rs), Int.max (rt, rs)) in
+               case tfind (defeqE, defeqC) key of
+                 SOME b => (hit defeqH; b)
+               | NONE =>
+                   (hit defeqM;
+                    let val b = defeqCore (t, s) in
+                      if b then
+                        (if envMode (isEnv t andalso isEnv s) andalso IHT.count ufC = 0 then
+                           let val a = repE (tid t) val c = repE (tid s)
+                           in if a = c then () else IHT.insert ufE (a, c) end
+                         else
+                           let val a = repAll (tid t) val c = repAll (tid s)
+                           in if a = c then () else IHT.insert ufC (a, c) end)
+                      else bstore (defeqE, defeqC) (isEnv t andalso isEnv s, key, false);
+                      b
+                    end)
+             end
          end)
 
   and binderEq (t, v1, b1, s, v2, b2) =
@@ -588,8 +763,8 @@ struct
            if isProp ty then defeq (ty, tyOf s)
            else
              let
-               val t1 = whnfCore t
-               val s1 = whnfCore s
+               val t1 = whnfCoreCheap t
+               val s1 = whnfCoreCheap s
              in
                if tid t1 <> tid t orelse tid s1 <> tid s then
                  (tid t1 = tid s1 orelse
@@ -600,11 +775,56 @@ struct
 
   and step (t, s) =
     let
-      val t1 = whnfCore t
-      val s1 = whnfCore s
+      val t1 = whnfCoreCheap t
+      val s1 = whnfCoreCheap s
     in
       tid t1 = tid s1 orelse (case quick (t1, s1) of SOME b => b | NONE => lazyDelta (t1, s1))
     end
+
+  (* t and s with the same height: are the arguments compared before unfolding? Lean's kernel:
+     only under a regular definition. Here (MLCHECK_ARGS_RULE): table (default), as Lean under a
+     regular definition and under an abbreviation that inspects no parameter; under one that
+     inspects parameter k, only if the two arguments there are known equal already (the same
+     node, or the same class of the union-find), else both are unfolded. lean: Lean's rule.
+     all: always (the rule before 7 Dec 2026; also MLCHECK_ABBREV_ARGS=1). *)
+  and argsFirst (h, t, s) =
+    h < abbrevHeight orelse !Config.abbrevArgs orelse
+    (case !Config.argsRule of
+       "lean" => false
+     | "all" => true
+     | _ =>
+         (case node (headOf t) of
+            Const (c, _) =>
+              (case IHT.find inspects c of
+                 NONE => true
+               | SOME k =>
+                   k >= 0 andalso
+                   let val (_, xs) = spine t val (_, ys) = spine s in
+                     length xs <= k orelse length ys <= k orelse
+                     let val a = List.nth (xs, k) val b = List.nth (ys, k) in
+                       tid a = tid b orelse repAll (tid a) = repAll (tid b)
+                     end
+                   end)
+          | _ => true))
+
+  (* under a projection function whose structures are not known equal: the arguments are tried
+     first within a budget of ticks (MLCHECK_ARGS_BUDGET), then both sides unfolded. Instances
+     reached by different paths compare quickly; re z =?= re z' with z, z' unequal is cut off.
+     A try that runs out caches nothing (results are stored when a call returns). Inside a try,
+     a further one runs within what is left of it. *)
+  and argsBounded (t, s) =
+    !Config.argsRule = "table" andalso !Config.argsBudget > 0 andalso
+    (case node (headOf t) of
+       Const (c, _) => (case IHT.find inspects c of SOME k => k >= 0 | NONE => false)
+     | _ => false)
+
+  and bounded f =
+    if !Config.budget >= 0 then f ()
+    else
+      (Config.budget := !Config.argsBudget;
+       (f () before Config.budget := ~1)
+       handle Config.Budget => (Config.budget := ~1; false)
+            | e => (Config.budget := ~1; raise e))
 
   and sameHeadArgs (t, s) =
     let
@@ -632,15 +852,62 @@ struct
          | (SOME ht, SOME hs) =>
              if ht < hs then step (t, valOf (unfold s))
              else if hs < ht then step (valOf (unfold t), s)
-             else sameHeadArgs (t, s) orelse step (valOf (unfold t), valOf (unfold s)))
+             (* the arguments first only under a regular definition, as Lean's kernel: under an
+                abbreviation (structure projections, instances) unequal arguments can still give
+                equal results (re (a) = re (b) with a <> b), and proving the arguments unequal
+                cost seconds (realPairWeil_harmonicPoly) *)
+             else if argsFirst (ht, t, s) then
+               sameHeadArgs (t, s) orelse step (valOf (unfold t), valOf (unfold s))
+             else if argsBounded (t, s) then
+               bounded (fn () => sameHeadArgs (t, s)) orelse step (valOf (unfold t), valOf (unfold s))
+             else step (valOf (unfold t), valOf (unfold s)))
 
   and stuck (t, s) =
     (case (node t, node s) of
        (Const (c, ls), Const (d, ms)) =>
          c = d andalso ListPair.allEq Level.eq (ls, ms)
-     | (Proj (_, i, e), Proj (_, j, f)) => i = j andalso defeq (e, f)
+     | (Proj (_, i, e), Proj (_, j, f)) =>
+         i = j andalso (if !Config.cheapProj then lazyDeltaProj (i, e, f) else defeq (e, f))
      | _ => false)
-    orelse appEq (t, s)
+    orelse
+    (* whnf_core again, now with projections reduced through whnf *)
+    let val t' = whnfCore t val s' = whnfCore s in
+      if tid t' <> tid t orelse tid s' <> tid s then defeq (t', s') else stuckWhnf (t, s)
+    end
+
+  (* e.i =?= f.i: e and f unfolded lazily side by side until they are equal, or neither unfolds;
+     then the fields, if both are constructor applications, else e =?= f (Lean's
+     lazy_delta_proj_reduction) *)
+  and lazyDeltaProj (i, e, f) =
+    let
+      fun fin (e, f) =
+        case (projOfCtor (i, e), projOfCtor (i, f)) of
+          (SOME a, SOME b) => defeq (a, b)
+        | _ => defeq (e, f)
+      fun next (e, f) =
+        let val e1 = whnfCoreCheap e val f1 = whnfCoreCheap f in
+          tid e1 = tid f1 orelse
+          (case quick (e1, f1) of
+             SOME true => true
+           | SOME false => fin (e1, f1)
+           | NONE => lazyDeltaProj (i, e1, f1))
+        end
+    in
+      tid e = tid f orelse
+      (case (deltaHeight e, deltaHeight f) of
+         (NONE, NONE) => fin (e, f)
+       | (SOME _, NONE) => next (valOf (unfold e), f)
+       | (NONE, SOME _) => next (e, valOf (unfold f))
+       | (SOME he, SOME hf) =>
+           if he < hf then next (e, valOf (unfold f))
+           else if hf < he then next (valOf (unfold e), f)
+           else if argsFirst (he, e, f) andalso sameHeadArgs (e, f) then true
+           else if he >= abbrevHeight andalso argsBounded (e, f) andalso bounded (fn () => sameHeadArgs (e, f)) then true
+           else next (valOf (unfold e), valOf (unfold f)))
+    end
+
+  and stuckWhnf (t, s) =
+    appEq (t, s)
     orelse etaExp (t, s) orelse etaExp (s, t)
     orelse etaStruct (t, s) orelse etaStruct (s, t)
     orelse natSucc (t, s) orelse natSucc (s, t)

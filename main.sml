@@ -110,10 +110,48 @@ struct
       val _ = Config.envCacheLimit := valOf (Int.fromString (env "MLCHECK_ENV_CACHE_LIMIT" "2000000"))
       val _ = Config.errDepth := valOf (Int.fromString (env "MLCHECK_ERR_DEPTH" "6"))
       val _ = Config.traceDecl := env "MLCHECK_TRACE" ""
+      val _ = Config.traceDepth := valOf (Int.fromString (env "MLCHECK_TRACE_DEPTH" "8"))
+      val _ = Config.traceMin := valOf (Real.fromString (env "MLCHECK_TRACE_MIN" "0.3"))
+      val _ = Config.traceMax := valOf (Int.fromString (env "MLCHECK_TRACE_MAX" "300"))
+      val _ = Config.varCheck := (env "MLCHECK_VARCHECK" "" = "1")
+      val _ = Config.abbrevArgs := (env "MLCHECK_ABBREV_ARGS" "" = "1")
+      val _ = Config.cheapProj := (env "MLCHECK_CHEAP_PROJ" "0" = "1")
+      val _ = Config.inheritTypes := (env "MLCHECK_INHERIT_TYPES" "1" <> "0")
+      val _ = Config.argsRule := env "MLCHECK_ARGS_RULE" "table"
+      val _ = Config.argsBudget := valOf (Int.fromString (env "MLCHECK_ARGS_BUDGET" "0"))
+      (* MLCHECK_CLASSES: the names of the classes, one per line (lean/Classes.lean) *)
+      val _ = case OS.Process.getEnv "MLCHECK_CLASSES" of
+                NONE => ()
+              | SOME path =>
+                  let
+                    val ins = TextIO.openIn path
+                    fun loop n =
+                      case TextIO.inputLine ins of
+                        NONE => n
+                      | SOME l =>
+                          let val l = String.translate (fn #"\n" => "" | #"\r" => "" | c => String.str c) l in
+                            if l = "" then loop n else (IHT.update TC.classes (Name.intern l, true); loop (n + 1))
+                          end
+                    val n = loop 0
+                  in TextIO.closeIn ins; print ("classes: " ^ Int.toString n ^ " from " ^ path ^ "\n") end
+      val _ = Config.traceEnter := valOf (Int.fromString (env "MLCHECK_TRACE_ENTER" "~1"))
+      val _ = Config.traceEnterDepth := valOf (Int.fromString (env "MLCHECK_TRACE_ENTER_DEPTH" "12"))
+      val _ = Config.traceEnterMax := valOf (Int.fromString (env "MLCHECK_TRACE_ENTER_MAX" "3000"))
       val _ = Config.profileDecl := env "MLCHECK_PROFILE" ""
       val _ = Config.gcDecls := valOf (Int.fromString (env "MLCHECK_GC_DECLS" "0"))
       val completed =
-        (runList {files = files, declSeconds = declSeconds, tempLimit = tempLimit, verbose = verbose, out = out}; true)
+        ((* MLCHECK_PROFILE_TIME=<file>: the run under Poly/ML's time profiler, the profile to the file *)
+         case OS.Process.getEnv "MLCHECK_PROFILE_TIME" of
+           NONE => runList {files = files, declSeconds = declSeconds, tempLimit = tempLimit, verbose = verbose, out = out}
+         | SOME path =>
+             let val os = TextIO.openOut path in
+               PolyML.Profiling.profileStream (fn l => TextIO.output (os, String.concat (map (fn (n, f) => Int.toString n ^ " " ^ f ^ "\n") l)))
+                 PolyML.Profiling.ProfileTime
+                 (fn () => runList {files = files, declSeconds = declSeconds, tempLimit = tempLimit, verbose = verbose, out = out}) ();
+               TextIO.closeOut os
+             end;
+         if !Config.profileDecl = "*" then Loader.printProfile 60 else ();
+         true)
         handle e => (print ("uncaught exception: " ^ exnMessage e ^ "\n"); false)
     in
       (* MLCHECK_SAVE: the environment checked so far, as a Poly/ML saved state, for a later run

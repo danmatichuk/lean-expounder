@@ -199,26 +199,42 @@ struct
          SOME u => if isEnv u then () else setTy (t, NONE)
        | NONE => ())
 
-  fun lookupNode n =
-    let val h = hashNode n in
-      case tfind permT h n of
+  val checkHook : (term -> unit) ref = ref (fn _ => ())
+
+  (* the lowest generation among the children: a table holds only nodes whose children are of its
+     generation or above, so a node with a temporary child is looked up in the temporary table
+     alone (two failed lookups saved for most nodes made while a proof is checked: the core
+     111.8 s to 92.0 s) *)
+  fun minGen n =
+    case n of
+      Var (_, t, v) => (case v of NONE => gen t | SOME x => Int.min (gen t, gen x))
+    | App (a, b) => Int.min (gen a, gen b)
+    | Lam (a, b) => Int.min (gen a, gen b)
+    | Pi (a, b) => Int.min (gen a, gen b)
+    | Let (a, b) => Int.min (gen a, gen b)
+    | Proj (_, _, e) => gen e
+    | _ => 2
+  fun findNode (h, n) =
+    let val g = minGen n in
+      case (if g >= 2 then tfind permT h n else NONE) of
         SOME t => SOME t
-      | NONE => (case tfind (!envT) h n of SOME t => SOME t | NONE => tfind (!tempT) h n)
+      | NONE =>
+          (case (if g >= 1 then tfind (!envT) h n else NONE) of
+             SOME t => SOME t
+           | NONE => tfind (!tempT) h n)
     end
+  fun lookupNode n = findNode (hashNode n, n)
 
   fun mk n =
     let val h = hashNode n in
-      case tfind permT h n of
+      case findNode (h, n) of
         SOME t => (found := !found + 1; t)
       | NONE =>
-          (case (case tfind (!envT) h n of NONE => tfind (!tempT) h n | r => r) of
-             SOME t => (found := !found + 1; t)
-           | NONE =>
                let
                  val t = T {id = !counter, node = n, fvs = computeFvs n, lp = computeLp n,
                             s = ref (Slot (0, NONE))}
                in counter := !counter + 1; built := !built + 1; Config.declNodes := !Config.declNodes + 1;
-                  tinsert (!tempT) t; t end)
+                  tinsert (!tempT) t; if !Config.varCheck then !checkHook t else (); t end
     end
 
   fun mkSort l = mk (Sort l)
@@ -348,4 +364,65 @@ struct
         | Lit n => Int.toString n
         | Proj (s, i, e) => toString d e ^ "." ^ Name.name s ^ "." ^ Int.toString i
       end
+
+  (* the invariant substitution relies on: within one term, the same id is the same variable
+     (MLCHECK_VARCHECK=1). Checked at each new node; its children were checked when they were
+     made, so one occurrence of an id per child stands for all of them there. *)
+  val varViolations = ref 0
+  fun repOf (i, t) =
+    case node t of
+      Var (j, ty, vo) =>
+        if j = i then SOME t
+        else if member (i, fvs ty) then repOf (i, ty)
+        else (case vo of SOME x => repOf (i, x) | NONE => NONE)
+    | App (f, a) => if member (i, fvs f) then repOf (i, f) else repOf (i, a)
+    | Lam vb => repB (i, vb) | Pi vb => repB (i, vb) | Let vb => repB (i, vb)
+    | Proj (_, _, e) => repOf (i, e)
+    | _ => NONE
+  and repB (i, (v, b)) =
+    let val (_, ty, vo) = varParts v in
+      if member (i, fvs ty) then repOf (i, ty)
+      else case vo of
+             SOME x => if member (i, fvs x) then repOf (i, x) else repOf (i, b)
+           | NONE => repOf (i, b)
+    end
+  fun violation (what, i, a, b, t) =
+    (varViolations := !varViolations + 1;
+     if !varViolations <= 20 then
+       print ("[var invariant] " ^ what ^ ": id " ^ Int.toString i ^ " is two variables, of types " ^
+              toString 6 (varTy a) ^ "  and  " ^ toString 6 (varTy b) ^ "\n    in " ^ toString 10 t ^ "\n")
+     else ())
+  fun checkVars t =
+    let
+      fun binderParts (v, b) =
+        let val (i, ty, vo) = varParts v in
+          (if member (i, fvs b) then
+             (case repOf (i, b) of
+                SOME u => if tid u = tid v then () else violation ("binder", i, v, u, t)
+              | NONE => ())
+           else ();
+           (ty, NONE) :: (b, SOME i) :: (case vo of SOME x => [(x, NONE)] | NONE => []))
+        end
+      (* the parts of the node, with the id they bind (if any) left out of their free variables *)
+      val parts =
+        case node t of
+          Var (i, ty, vo) =>
+            (if member (i, fvs ty) then print ("[var invariant] id " ^ Int.toString i ^ " in its own type\n") else ();
+             (ty, NONE) :: (case vo of SOME x => [(x, NONE)] | NONE => []))
+        | App (f, a) => [(f, NONE), (a, NONE)]
+        | Lam vb => binderParts vb | Pi vb => binderParts vb | Let vb => binderParts vb
+        | _ => []
+      fun ids (p, NONE) = fvs p | ids (p, SOME i) = remove (i, fvs p)
+      fun pairs [] = ()
+        | pairs (p :: rest) =
+            (List.app (fn q =>
+               List.app (fn i =>
+                 if member (i, ids q) then
+                   (case (repOf (i, #1 p), repOf (i, #1 q)) of
+                      (SOME a, SOME b) => if tid a = tid b then () else violation ("children", i, a, b, t)
+                    | _ => ())
+                 else ()) (ids p)) rest;
+             pairs rest)
+    in pairs parts end
+  val _ = checkHook := checkVars
 end
