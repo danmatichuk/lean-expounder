@@ -80,7 +80,7 @@ struct
              Int.toString fl ^ " fail, " ^ Int.toString to ^ " timeout, " ^ Int.toString tr ^
              " trusted, " ^ Int.toString np ^ " by statement only; " ^ Real.fmt (StringCvt.FIX (SOME 1)) dt ^
              " s; proof tier dropped " ^ Int.toString (!Config.clears) ^ " times, environment caches " ^
-             Int.toString (!Config.envClears) ^ " times; timeouts at the stack limit: " ^ Int.toString (!Config.stackStops) ^ ", at the node limit: " ^ Int.toString (!Config.nodeStops) ^ ", for a too large Nat: " ^ Int.toString (!Config.bigNatStops) ^ ", at the heap limit: " ^ Int.toString (!Config.heapStops) ^ "; failures checked again with empty caches: " ^
+             Int.toString (!Config.envClears) ^ " times; timeouts at the stack limit: " ^ Int.toString (!Config.stackStops) ^ ", at the node limit: " ^ Int.toString (!Config.nodeStops) ^ ", for a too large Nat: " ^ Int.toString (!Config.bigNatStops) ^ ", at the heap limit: " ^ Int.toString (!Config.heapStops) ^ " (full GCs for the heap check: " ^ Int.toString (!Config.heapChecks) ^ "); failures checked again with empty caches: " ^
              Int.toString (!Config.retried) ^ " then ok, " ^ Int.toString (!Config.retryFail) ^ " again failed; nodes made " ^
              Int.toString (!built) ^ ", constructions that found the node " ^ Int.toString (!found) ^ "\n");
       Stats.report ();

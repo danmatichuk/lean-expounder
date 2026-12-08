@@ -63,6 +63,7 @@ struct
   (* heap in use (since the last GC) past which the declaration is stopped, below the 4G cap *)
   val heapLimit = ref (3200 * 1048576)
   val heapStops = ref 0
+  val heapChecks = ref 0       (* full GCs forced by the heap check of tick *)
   fun tick () =
     (ticks := !ticks + 1;
      if !budget >= 0 then (if !budget = 0 then raise Budget else budget := !budget - 1) else ();
@@ -76,7 +77,7 @@ struct
                if #sizeStacks st > !stackLimit then (stackStops := !stackStops + 1; raise Timeout)
                else if #sizeHeap st - #sizeHeapFreeLastGC st > !heapLimit then
                  (* the figure is only as new as the last GC: a full GC, then live data *)
-                 (PolyML.fullGC ();
+                 (heapChecks := !heapChecks + 1; PolyML.fullGC ();
                   let val st' = PolyML.Statistics.getLocalStats () in
                     if #sizeHeap st' - #sizeHeapFreeLastFullGC st' > !heapLimit then
                       (heapStops := !heapStops + 1;
