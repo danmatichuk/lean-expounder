@@ -172,18 +172,82 @@ struct
       SOME t => t
     | NONE => (check (); mk n)
 
+  (* MLCHECK_APP_NODES: by the head constant of the function (~1: not a constant), the applications
+     checked and the nodes made checking them (the type of the function part inferred, the argument's
+     type compared) *)
+  val appNodeTab : (int * int) IHT.t = IHT.new 1024
+  val appTop : ((int * int list) * term) list ref = ref []
+  val lastPhases : int list ref = ref []   (* nodes made by the steps of the last application checked *)   (* the most expensive single applications *)
+  fun insTop (x as ((m, _), _), []) = [x]
+    | insTop (x as ((m, _), _), (y as ((m', _), _)) :: r) = if m >= m' then x :: y :: r else y :: insTop (x, r)
+  (* distinct nodes of a term, its variables' types included *)
+  fun dagSize t =
+    let
+      val seen : unit IHT.t = IHT.new 1024
+      fun go t = if isSome (IHT.find seen (tid t)) then () else (IHT.insert seen (tid t, ()); List.app go (children (node t)))
+    in go t; IHT.count seen end
+  fun printAppNodes n =
+    let
+      val l = ref []
+      val _ = Array.app (List.app (fn (k, v) => l := (k, v) :: !l)) (!(#tab appNodeTab))
+      fun ins (x as (_, (_, m)), []) = [x]
+        | ins (x as (_, (_, m)), (y as (_, (_, m'))) :: r) = if m >= m' then x :: y :: r else y :: ins (x, r)
+      val sorted = List.foldl ins [] (!l)
+    in
+      print "  nodes made checking applications, by head, not counting nested applications (applications, nodes):\n";
+      List.app (fn (k, (c, m)) => print ("    " ^ Int.toString m ^ "  " ^ Int.toString c ^ "  " ^
+                                         (case k of ~1 => "(a variable)" | ~2 => "(a lambda)" | ~3 => "(a projection)"
+                                                  | ~4 => "(other)" | _ => Name.name k) ^ "\n"))
+        (List.take (sorted, Int.min (n, length sorted)));
+      List.app (fn ((m, ph), f) =>
+        print ("  single application, " ^ Int.toString m ^ " nodes of its own; by step (type of the function, its whnf, type of the argument, defeq; nested applications included; then the size of the function's type): " ^
+               String.concatWith " " (map Int.toString ph) ^ "\n    function: " ^ toString 4 f ^ "\n")) (!appTop)
+    end
+  val appInner = ref 0    (* nodes made in the applications checked within the current one *)
+  fun countApp (f, check) () =
+    if not (!Config.appNodes) then check ()
+    else
+      let
+        val n0 = !Config.declNodes
+        val inner0 = !appInner
+        val _ = appInner := 0
+        val k = case node (headOf f) of
+                  Const (c, _) => c | Var _ => ~1 | Lam _ => ~2 | Proj _ => ~3 | _ => ~4
+        fun note () =
+          let
+            val (c, m) = getOpt (IHT.find appNodeTab k, (0, 0))
+            val total = !Config.declNodes - n0
+            val own = total - !appInner
+          in
+            IHT.update appNodeTab (k, (c + 1, m + own));
+            appInner := inner0 + total;
+            appTop := List.take (insTop (((own, !lastPhases), f), !appTop), Int.min (3, length (!appTop) + 1))
+          end
+      in (check () before note ()) handle e => (note (); raise e) end
   fun cApp (f, a) =
-    checked (App (f, a)) (fn () =>
-      case node (whnf (tyOf f)) of
+    checked (App (f, a)) (countApp (f, fn () =>
+      let
+        val n0 = !Config.declNodes
+        val tf = tyOf f
+        val n1 = !Config.declNodes
+        val w = whnf tf
+        val n2 = !Config.declNodes
+        val _ = if !Config.appNodes then lastPhases := [n1 - n0, n2 - n1] else ()
+        val sz = if !Config.appNodes andalso n1 - n0 > 100000 then dagSize tf else 0
+      in
+      case node w of
         Pi (v, _) =>
-          if defeq (varTy v, tyOf a) then ()
+          if let val ta = tyOf a val n3 = !Config.declNodes val r = defeq (varTy v, ta)
+             in (if !Config.appNodes then lastPhases := [n1 - n0, n2 - n1, n3 - n2, !Config.declNodes - n3, sz] else ()); r end
+          then ()
           else err ("argument type mismatch: " ^ toString (!Config.errDepth - 1) a ^ " : " ^
                     toString (!Config.errDepth) (tyOf a) ^ " expected " ^ toString (!Config.errDepth) (varTy v) ^
                     (if !Config.verbose then
                        "\n   whnf of the type: " ^ toString (!Config.errDepth) (whnf (tyOf a)) ^
                        "\n   whnf expected:    " ^ toString (!Config.errDepth) (whnf (varTy v))
                      else ""))
-      | _ => err ("application of a non-function: " ^ toString 4 f))
+      | _ => err ("application of a non-function: " ^ toString 4 f)
+      end))
 
   fun cVar (i, a, vo) =
     checked (Var (i, a, vo)) (fn () =>

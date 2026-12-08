@@ -43,6 +43,9 @@ struct
      (MLCHECK_INST_ARGS=all: always first, the rule of 7 Dec 2026; an algebra built in a let was
      refuted against the default one down to Finsupp's support: exists_crysPeriodAlgebra) *)
   val instArgsSameFvs = ref true
+  (* MLCHECK_CHEAP_BETA=0 turns off: the inferred type of a lambda's body is beta reduced where that is cheap,
+     as Lean's kernel does (cheap_beta_reduce in infer_lambda) *)
+  val cheapBeta = ref true
   val skipProofs = ref false                 (* theorems by their statements only (a base for later modules) *)
 
   (* time limit of a declaration, counted in whnf, defeq, substitution and level instantiation *)
@@ -62,6 +65,7 @@ struct
      is stopped as a timeout: within one declaration the proof tier is not trimmed, and a few
      declarations made enough nodes in their 20 s to fill the heap *)
   val declNodes = ref 0
+  val appNodes = ref false     (* MLCHECK_APP_NODES=1: nodes made checking applications, by head, printed at the end *)
   val nodeLimit = ref 6000000
   val nodeStops = ref 0
   val bigNatStops = ref 0

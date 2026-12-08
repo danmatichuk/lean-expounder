@@ -354,6 +354,34 @@ struct
     | SOME _ => NONE
     | NONE => raise Unknown I
 
+  (* Lean's cheap_beta_reduce: (fun x1 .. xk => b) a1 .. an with b not mentioning the xi, or b
+     one of them, reduced; else e unchanged *)
+  fun cheapBetaReduce e =
+    case node e of
+      App _ =>
+        let val (f0, args) = spine e in
+          case node f0 of
+            Lam _ =>
+              let
+                fun peel (f, vs, rest) =
+                  case (node f, rest) of
+                    (Lam (v, b), a :: r) => peel (b, (varId v, a) :: vs, r)
+                  | _ => (f, vs, rest)
+                val (b, vs, rest) = peel (f0, [], args)
+                val fv = fvs b
+              in
+                if not (List.exists (fn (i, _) => member (i, fv)) vs) then mkApps (b, rest)
+                else case node b of
+                       Var (i, _, NONE) =>
+                         (case List.find (fn (j, _) => j = i) vs of
+                            SOME (_, a) => mkApps (a, rest)
+                          | NONE => e)
+                     | _ => e
+              end
+          | _ => e
+        end
+    | _ => e
+
   (* ---- the type slot ---- *)
   fun tyOf t =
     case getTy t of
@@ -387,7 +415,7 @@ struct
         (case node (whnf (tyOf f)) of
            Pi (v, b) => inst1 (b, v, a)
          | _ => err "application of a non-function")
-    | Lam (v, b) => mkPi (v, tyOf b)
+    | Lam (v, b) => mkPi (v, if !Config.cheapBeta then cheapBetaReduce (tyOf b) else tyOf b)
     | Pi (v, b) => mkSort (Level.imax (sortOf (tyOf (varTy v)), sortOf (tyOf b)))
     | Let (v, b) => inst1 (tyOf b, v, varVal v)
     | Lit _ => natTy ()

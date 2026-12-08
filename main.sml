@@ -109,6 +109,9 @@ struct
       val out = env "MLCHECK_OUT" "results.tsv"
       val _ = Util.loadFactor := valOf (Int.fromString (env "MLCHECK_LOAD_FACTOR" "2"))
       val _ = Config.instArgsSameFvs := env "MLCHECK_INST_ARGS" "fvs" <> "all"
+      val _ = Config.cheapBeta := env "MLCHECK_CHEAP_BETA" "1" <> "0"
+      val _ = Config.nodeLimit := valOf (Int.fromString (env "MLCHECK_NODE_LIMIT" "6000000"))
+      val _ = Config.appNodes := env "MLCHECK_APP_NODES" "0" = "1"
       val _ = Config.envCacheLimit := valOf (Int.fromString (env "MLCHECK_ENV_CACHE_LIMIT" "2000000"))
       val _ = Config.errDepth := valOf (Int.fromString (env "MLCHECK_ERR_DEPTH" "6"))
       val _ = Config.traceDecl := env "MLCHECK_TRACE" ""
@@ -152,7 +155,8 @@ struct
                  (fn () => runList {files = files, declSeconds = declSeconds, tempLimit = tempLimit, verbose = verbose, out = out}) ();
                TextIO.closeOut os
              end;
-         if !Config.profileDecl = "*" then Loader.printProfile 60 else ();
+          if !Config.profileDecl = "*" then Loader.printProfile 60 else ();
+         if !Config.appNodes then Loader.printAppNodes 25 else ();
          true)
         handle e => (print ("uncaught exception: " ^ exnMessage e ^ "\n"); false)
     in
