@@ -1,36 +1,46 @@
 (* Utilities: hashing, growable arrays, hash tables keyed by integers or by anything with a
    hash function, name interning, counters for cache statistics. *)
 
-(* Arrays in chunks of 65536 slots, in place of the Basis ones for everything loaded after this
-   file (the tables of nodes, the hash tables, the growable arrays). Poly/ML 5.9.2 (Windows) ended
-   runs with "Run out of store" when it had to place one object larger than its 128k-word segments
-   (a table doubling to 131072 slots) while the heap was at its size target: after a GC it fills the
-   target with allocation space and does not grow the heap for the large object, with 0.5 GB live
-   in a 4 GB heap. Where that happened moved with every change of the code. *)
+(* Arrays of more than 65536 slots in chunks of 65536, in place of the Basis ones for everything
+   loaded after this file (the tables of nodes, the hash tables, the growable arrays). Poly/ML 5.9.2
+   (Windows) ended runs with "Run out of store" when it had to place one object larger than its
+   128k-word segments (a table doubling to 131072 slots) while the heap was at its size target:
+   after a GC it fills the target with allocation space and does not grow the heap for the large
+   object, with 0.5 GB live in a 4 GB heap. Where that happened moved with every change of the code.
+   An array of up to one chunk is a plain one (most are: the memo tables of a substitution, the
+   small hash tables); in a chunked one the slot is found by a shift and a mask, and an index out
+   of range fails the bounds check of a chunk (a negative one is a huge word). Measured per access
+   against a plain array: small ones +30% (a constructor test), large ones +40% (the extra load);
+   the division and remainder they replace cost +100% on both. *)
 structure BasisArray = Array
 structure Array =
 struct
-  type 'a array = 'a BasisArray.array BasisArray.array * int
+  datatype 'a array = Flat of 'a BasisArray.array | Chunked of 'a BasisArray.array BasisArray.array * int
   val csize = 65536
   fun array (n, d) : 'a array =
-    if n < 0 then raise Size
-    else (BasisArray.tabulate ((n + csize - 1) div csize,
-                               fn c => BasisArray.array (Int.min (csize, n - c * csize), d)), n)
-  fun length ((_, n): 'a array) = n
-  fun sub ((cs, n): 'a array, i) =
-    if i < 0 orelse i >= n then raise Subscript
-    else BasisArray.sub (BasisArray.sub (cs, Int.quot (i, csize)), Int.rem (i, csize))
-  fun update ((cs, n): 'a array, i, x) =
-    if i < 0 orelse i >= n then raise Subscript
-    else BasisArray.update (BasisArray.sub (cs, Int.quot (i, csize)), Int.rem (i, csize), x)
-  fun app f ((cs, _): 'a array) = BasisArray.app (BasisArray.app f) cs
+    if n <= csize then Flat (BasisArray.array (n, d))
+    else Chunked (BasisArray.tabulate ((n + csize - 1) div csize,
+                                       fn c => BasisArray.array (Int.min (csize, n - c * csize), d)), n)
+  fun length (Flat a) = BasisArray.length a
+    | length (Chunked (_, n)) = n
+  fun chunk i = Word.toInt (Word.>> (Word.fromInt i, 0w16))
+  fun offset i = Word.toInt (Word.andb (Word.fromInt i, 0wxFFFF))
+  fun sub (Flat a, i) = BasisArray.sub (a, i)
+    | sub (Chunked (cs, _), i) = BasisArray.sub (BasisArray.sub (cs, chunk i), offset i)
+  fun update (Flat a, i, x) = BasisArray.update (a, i, x)
+    | update (Chunked (cs, _), i, x) = BasisArray.update (BasisArray.sub (cs, chunk i), offset i, x)
+  fun app f (Flat a) = BasisArray.app f a
+    | app f (Chunked (cs, _)) = BasisArray.app (BasisArray.app f) cs
   fun copy {src: 'a array, dst: 'a array, di: int} =
-    let
-      val n = length src
-      fun go i = if i >= n then () else (update (dst, di + i, sub (src, i)); go (i + 1))
-    in
-      if di < 0 orelse di + n > length dst then raise Subscript else go 0
-    end
+    case (src, dst) of
+      (Flat s, Flat d) => BasisArray.copy {src = s, dst = d, di = di}
+    | _ =>
+        let
+          val n = length src
+          fun go i = if i >= n then () else (update (dst, di + i, sub (src, i)); go (i + 1))
+        in
+          if di < 0 orelse di + n > length dst then raise Subscript else go 0
+        end
 end
 type 'a array = 'a Array.array
 
