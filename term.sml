@@ -29,7 +29,9 @@ struct
   (* one mutable cell per node: its generation and its type slot (the hash is recomputed from
      the node when a table grows, not stored) *)
   datatype term = T of {id: int, node: node, fvs: int list, lp: bool, h: int, s: slot ref}
-  and slot = Slot of int * term option
+  (* the generation and the type of a node: a node without a type holds a constant (no record
+     made), as most temporary nodes never get one *)
+  and slot = Gen0 | Gen1 | Gen2 | Slot of int * term option
   and node =
       Sort of Level.level
     | Const of int * Level.level list
@@ -49,10 +51,12 @@ struct
   (* the node's hash (hashNode), kept: a lookup compares it before the nodes, and a growing table
      does not compute it again *)
   fun hsh (T {h, ...}) = h
-  fun getTy t = case !(sRef t) of Slot (_, x) => x
-  fun setTy (t, x) = case !(sRef t) of Slot (g, _) => sRef t := Slot (g, x)
-  fun gen t = case !(sRef t) of Slot (g, _) => g
-  fun setGen (t, g) = case !(sRef t) of Slot (_, x) => sRef t := Slot (g, x)
+  fun slotOf (g, NONE) = (case g of 0 => Gen0 | 1 => Gen1 | _ => Gen2)
+    | slotOf (g, x) = Slot (g, x)
+  fun getTy t = case !(sRef t) of Slot (_, x) => x | _ => NONE
+  fun gen t = case !(sRef t) of Gen0 => 0 | Gen1 => 1 | Gen2 => 2 | Slot (g, _) => g
+  fun setTy (t, x) = sRef t := slotOf (gen t, x)
+  fun setGen (t, g) = sRef t := slotOf (g, getTy t)
   (* generation: 0 temporary (proof tier), 1 results of the environment caches, 2 permanent *)
   fun isPerm t = gen t = 2
   fun isEnv t = gen t >= 1
@@ -235,7 +239,7 @@ struct
       | NONE =>
                let
                  val t = T {id = !counter, node = n, fvs = computeFvs n, lp = computeLp n, h = h,
-                            s = ref (Slot (0, NONE))}
+                            s = ref Gen0}
                in counter := !counter + 1; built := !built + 1; Config.declNodes := !Config.declNodes + 1;
                   tinsert (!tempT) t; if !Config.varCheck then !checkHook t else (); t end
     end
@@ -268,6 +272,24 @@ struct
        | NONE => ())) (!(#arr permT)))
   fun envGenCount () = !(#cnt (!envT))
   fun tempCount () = !(#cnt (!tempT))
+  (* the temporary nodes: their number, the cells of their free-variable lists, how many have a
+     type in their slot, and how many are applications / variables / binders *)
+  fun tempStats () =
+    let
+      val n = ref 0 val cells = ref 0 val typed = ref 0 val apps = ref 0 val vars = ref 0 val binders = ref 0
+      fun one t =
+        (n := !n + 1; cells := !cells + length (fvs t);
+         (case getTy t of SOME _ => typed := !typed + 1 | NONE => ());
+         case node t of
+           App _ => apps := !apps + 1 | Var _ => vars := !vars + 1
+         | Lam _ => binders := !binders + 1 | Pi _ => binders := !binders + 1 | Let _ => binders := !binders + 1
+         | _ => ())
+    in
+      Array.app (List.app one) (!(#arr (!tempT)));
+      "temporary nodes " ^ Int.toString (!n) ^ ", free-variable list cells " ^ Int.toString (!cells) ^
+      ", typed " ^ Int.toString (!typed) ^ ", applications " ^ Int.toString (!apps) ^ ", variables " ^
+      Int.toString (!vars) ^ ", binders " ^ Int.toString (!binders)
+    end
   fun permCount () = !(#cnt permT)
 
   (* substitution of variables (by id) by terms; capture-avoiding; per call memo by nonce, as

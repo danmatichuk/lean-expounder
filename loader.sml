@@ -692,7 +692,8 @@ struct
   (* after a declaration: the proof tier (temporary nodes, proof caches) is dropped once it is
      larger than a batch; the environment caches are emptied (their nodes stay) past their limit *)
   fun maybeClear (f: file) =
-    ((if tempCount () > !Config.tempLimit orelse cacheEntries () > !Config.tempLimit then
+    ((if !Config.appNodes then print ("  " ^ tempStats () ^ "; cache entries " ^ Int.toString (cacheEntries ()) ^ "\n") else ();
+      if tempCount () > !Config.tempLimit orelse cacheEntries () > !Config.tempLimit then
         (clearTemp (); clearCaches (); forgetTemp f; Config.clears := !Config.clears + 1)
       else ());
      if envEntries () > !Config.envCacheLimit orelse envGenCount () > !Config.envCacheLimit then
