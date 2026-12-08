@@ -107,6 +107,7 @@ struct
       val tempLimit = valOf (Int.fromString (env "MLCHECK_TEMP_LIMIT" "1000000"))
       val verbose = env "MLCHECK_VERBOSE" "0" = "1"
       val out = env "MLCHECK_OUT" "results.tsv"
+      val _ = Util.loadFactor := valOf (Int.fromString (env "MLCHECK_LOAD_FACTOR" "2"))
       val _ = Config.envCacheLimit := valOf (Int.fromString (env "MLCHECK_ENV_CACHE_LIMIT" "2000000"))
       val _ = Config.errDepth := valOf (Int.fromString (env "MLCHECK_ERR_DEPTH" "6"))
       val _ = Config.traceDecl := env "MLCHECK_TRACE" ""

@@ -28,7 +28,7 @@ structure Term =
 struct
   (* one mutable cell per node: its generation and its type slot (the hash is recomputed from
      the node when a table grows, not stored) *)
-  datatype term = T of {id: int, node: node, fvs: int list, lp: bool, s: slot ref}
+  datatype term = T of {id: int, node: node, fvs: int list, lp: bool, h: int, s: slot ref}
   and slot = Slot of int * term option
   and node =
       Sort of Level.level
@@ -46,6 +46,9 @@ struct
   fun fvs (T {fvs, ...}) = fvs
   fun lp (T {lp, ...}) = lp
   fun sRef (T {s, ...}) = s
+  (* the node's hash (hashNode), kept: a lookup compares it before the nodes, and a growing table
+     does not compute it again *)
+  fun hsh (T {h, ...}) = h
   fun getTy t = case !(sRef t) of Slot (_, x) => x
   fun setTy (t, x) = case !(sRef t) of Slot (g, _) => sRef t := Slot (g, x)
   fun gen t = case !(sRef t) of Slot (g, _) => g
@@ -116,17 +119,17 @@ struct
   fun tfind ({arr, ...}: table) h n =
     let
       fun look [] = NONE
-        | look ((t as T {node = m, ...}) :: r) = if eqNode (n, m) then SOME t else look r
+        | look ((t as T {node = m, h = h', ...}) :: r) = if h = h' andalso eqNode (n, m) then SOME t else look r
     in look (Array.sub (!arr, Util.slot (h, Array.length (!arr)))) end
   fun tinsert ({arr, cnt}: table) t =
-    (if !cnt > 2 * Array.length (!arr) then
+    (if !cnt > !Util.loadFactor * Array.length (!arr) then
        let
          val old = !arr
          val na = Array.array (2 * Array.length old, [])
-         fun put t = let val i = Util.slot (hashNode (node t), Array.length na) in Array.update (na, i, t :: Array.sub (na, i)) end
+         fun put t = let val i = Util.slot (hsh t, Array.length na) in Array.update (na, i, t :: Array.sub (na, i)) end
        in Array.app (List.app put) old; arr := na end
      else ();
-     let val i = Util.slot (hashNode (node t), Array.length (!arr))
+     let val i = Util.slot (hsh t, Array.length (!arr))
      in Array.update (!arr, i, t :: Array.sub (!arr, i)); cnt := !cnt + 1 end)
 
   val counter = ref 0
@@ -231,7 +234,7 @@ struct
         SOME t => (found := !found + 1; t)
       | NONE =>
                let
-                 val t = T {id = !counter, node = n, fvs = computeFvs n, lp = computeLp n,
+                 val t = T {id = !counter, node = n, fvs = computeFvs n, lp = computeLp n, h = h,
                             s = ref (Slot (0, NONE))}
                in counter := !counter + 1; built := !built + 1; Config.declNodes := !Config.declNodes + 1;
                   tinsert (!tempT) t; if !Config.varCheck then !checkHook t else (); t end
