@@ -108,7 +108,7 @@ struct
     | eqNode _ = false
 
   type table = {arr: term list array ref, cnt: int ref}
-  fun newTable n : table = {arr = ref (Array.array (n, [])), cnt = ref 0}
+  fun newTable n : table = {arr = ref (Array.array (Util.pow2 n, [])), cnt = ref 0}
   val permT = newTable 65536
   val envT = ref (newTable 65536)
   val tempT = ref (newTable 65536)
@@ -117,16 +117,16 @@ struct
     let
       fun look [] = NONE
         | look ((t as T {node = m, ...}) :: r) = if eqNode (n, m) then SOME t else look r
-    in look (Array.sub (!arr, h mod Array.length (!arr))) end
+    in look (Array.sub (!arr, Util.slot (h, Array.length (!arr)))) end
   fun tinsert ({arr, cnt}: table) t =
     (if !cnt > 2 * Array.length (!arr) then
        let
          val old = !arr
          val na = Array.array (2 * Array.length old, [])
-         fun put t = let val i = hashNode (node t) mod Array.length na in Array.update (na, i, t :: Array.sub (na, i)) end
+         fun put t = let val i = Util.slot (hashNode (node t), Array.length na) in Array.update (na, i, t :: Array.sub (na, i)) end
        in Array.app (List.app put) old; arr := na end
      else ();
-     let val i = hashNode (node t) mod Array.length (!arr)
+     let val i = Util.slot (hashNode (node t), Array.length (!arr))
      in Array.update (!arr, i, t :: Array.sub (!arr, i)); cnt := !cnt + 1 end)
 
   val counter = ref 0

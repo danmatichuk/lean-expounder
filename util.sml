@@ -52,6 +52,10 @@ struct
   fun hashInt (i: int) = fin (Word.* (w i, 0w2654435761) + Word.>> (w i, 0w17))
   (* two nonces as one integer key; nonces stay far below 2^31 *)
   fun pairKey (a: int, b: int) = a * 2147483648 + b
+  (* hash tables have a power-of-two number of buckets, so a hash's bucket is its low bits: a mask,
+     not a division (the same bucket as the hash mod the length, hashes being non-negative) *)
+  fun pow2 n = let fun go k = if k >= n then k else go (2 * k) in go 1 end
+  fun slot (h: int, n: int) = Word.toInt (Word.andb (Word.fromInt h, Word.fromInt n - 0w1))
 end
 
 structure GArr =
@@ -75,28 +79,28 @@ end
 structure IHT =
 struct
   type 'a t = {tab: (int * 'a) list array ref, cnt: int ref}
-  fun new n : 'a t = {tab = ref (Array.array (n, [])), cnt = ref 0}
+  fun new n : 'a t = {tab = ref (Array.array (Util.pow2 n, [])), cnt = ref 0}
   fun find ({tab, ...}: 'a t) (k: int) =
     let
       fun look [] = NONE
         | look ((k', v) :: r) = if k = k' then SOME v else look r
-    in look (Array.sub (!tab, Util.hashInt k mod Array.length (!tab))) end
+    in look (Array.sub (!tab, Util.slot (Util.hashInt k, Array.length (!tab)))) end
   fun grow ({tab, ...}: 'a t) =
     let
       val old = !tab
       val n = Array.array (2 * Array.length old, [])
       fun put (kv as (k, _)) =
-        let val i = Util.hashInt k mod Array.length n
+        let val i = Util.slot (Util.hashInt k, Array.length n)
         in Array.update (n, i, kv :: Array.sub (n, i)) end
     in Array.app (fn l => List.app put (rev l)) old; tab := n end   (* keeps the order of a bucket *)
   fun insert (h as {tab, cnt}: 'a t) (k: int, v: 'a) =
     (if !cnt > 2 * Array.length (!tab) then grow h else ();
-     let val i = Util.hashInt k mod Array.length (!tab)
+     let val i = Util.slot (Util.hashInt k, Array.length (!tab))
      in Array.update (!tab, i, (k, v) :: Array.sub (!tab, i)); cnt := !cnt + 1 end)
   (* insert, replacing an entry of the same key *)
   fun update (h as {tab, cnt}: 'a t) (k: int, v: 'a) =
     let
-      val i = Util.hashInt k mod Array.length (!tab)
+      val i = Util.slot (Util.hashInt k, Array.length (!tab))
       val b = Array.sub (!tab, i)
     in
       if List.exists (fn (k', _) => k' = k) b then
@@ -113,23 +117,23 @@ struct
   type ('k, 'v) t =
     {hash: 'k -> int, eq: 'k * 'k -> bool, tab: ('k * 'v) list array ref, cnt: int ref}
   fun new (hash, eq) n : ('k, 'v) t =
-    {hash = hash, eq = eq, tab = ref (Array.array (n, [])), cnt = ref 0}
+    {hash = hash, eq = eq, tab = ref (Array.array (Util.pow2 n, [])), cnt = ref 0}
   fun find ({hash, eq, tab, ...}: ('k, 'v) t) k =
     let
       fun look [] = NONE
         | look ((k', v) :: r) = if eq (k, k') then SOME v else look r
-    in look (Array.sub (!tab, hash k mod Array.length (!tab))) end
+    in look (Array.sub (!tab, Util.slot (hash k, Array.length (!tab)))) end
   fun insert (h as {hash, tab, cnt, ...}: ('k, 'v) t) (k, v) =
     (if !cnt > 2 * Array.length (!tab) then
        let
          val old = !tab
          val n = Array.array (2 * Array.length old, [])
          fun put (kv as (k, _)) =
-           let val i = hash k mod Array.length n
+           let val i = Util.slot (hash k, Array.length n)
            in Array.update (n, i, kv :: Array.sub (n, i)) end
        in Array.app (fn l => List.app put (rev l)) old; tab := n end
      else ();
-     let val i = hash k mod Array.length (!tab)
+     let val i = Util.slot (hash k, Array.length (!tab))
      in Array.update (!tab, i, (k, v) :: Array.sub (!tab, i)); cnt := !cnt + 1 end)
   fun clear ({tab, cnt, ...}: ('k, 'v) t) = (tab := Array.array (1024, []); cnt := 0)
   fun count ({cnt, ...}: ('k, 'v) t) = !cnt
