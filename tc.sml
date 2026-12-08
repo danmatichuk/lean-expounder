@@ -44,6 +44,10 @@ struct
      out of a class is compared arguments first (instances reached by different paths are equal,
      and cheap to compare), a projection out of a data structure as above (re z =?= re z') *)
   val classes : bool IHT.t = IHT.new 4096
+  (* the definitions whose value is a projection of parameter j out of a class (c -> j): their
+     arguments are compared first only if the arguments j have the same free variables
+     (Config.instArgsSameFvs) *)
+  val classProjs : int IHT.t = IHT.new 4096
   fun recKind k = ~(k + 1)
   fun classifyDef (c, value) =
     let
@@ -86,7 +90,13 @@ struct
           | _ => NONE
         end
     in
-      case shape body of SOME e => IHT.update inspects (c, e) | NONE => ()
+      (case shape body of SOME e => IHT.update inspects (c, e) | NONE => ());
+      (case node (#1 (spine body)) of
+         Proj (sn, _, e) =>
+           (case index e of
+              SOME j => if isSome (IHT.find classes sn) then IHT.update classProjs (c, j) else ()
+            | NONE => ())
+       | _ => ())
     end
   fun addDecl (c, d: cdecl) =
     (IHT.update env (c, d);
@@ -795,7 +805,14 @@ struct
      | _ =>
          (case node (headOf t) of
             Const (c, _) =>
-              (case IHT.find inspects c of
+              (case (if !Config.instArgsSameFvs then IHT.find classProjs c else NONE) of
+                 SOME j =>
+                   let val (_, xs) = spine t val (_, ys) = spine s in
+                     length xs <= j orelse length ys <= j orelse
+                     fvs (List.nth (xs, j)) = fvs (List.nth (ys, j))
+                   end
+               | NONE =>
+              case IHT.find inspects c of
                  NONE => true
                | SOME k =>
                    k >= 0 andalso

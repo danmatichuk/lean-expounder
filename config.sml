@@ -38,6 +38,11 @@ struct
      in (#sizeHeap s - #sizeHeapFreeLastFullGC s) div 1048576 end)
   val inProof = ref false     (* checking a proof: what is built and cached is dropped after it *)
   val envCacheLimit = ref 4000000
+  (* the arguments of a class projection (instances) compared first only if the two instance
+     arguments have the same free variables, else the projection unfolded as Lean's kernel does
+     (MLCHECK_INST_ARGS=all: always first, the rule of 7 Dec 2026; an algebra built in a let was
+     refuted against the default one down to Finsupp's support: exists_crysPeriodAlgebra) *)
+  val instArgsSameFvs = ref true
   val skipProofs = ref false                 (* theorems by their statements only (a base for later modules) *)
 
   (* time limit of a declaration, counted in whnf, defeq, substitution and level instantiation *)
