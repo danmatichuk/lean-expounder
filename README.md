@@ -38,7 +38,13 @@ Environment variables: `MLCHECK_DECL_SECONDS` (time limit of one declaration, de
 `MLCHECK_BUDGET` (seconds after which no new module is started) with `MLCHECK_PROGRESS` (a file that
 gets the number of list lines done), `MLCHECK_SAVE` / `MLCHECK_LOAD` (save the checked environment as
 a Poly/ML saved state at the end / start from one), `MLCHECK_OUT` (results file: `M` module lines, `F` failures, `T` timeouts, `S` slow
-declarations), `MINHEAP` (default 2G).
+declarations), `MINHEAP` (default 2G), `MLCHECK_CERT=<file>` (a certificate of the run: terms, the
+facts of each declaration's check with their rules and premises, and the declarations' root facts;
+format in `cert.sml`; cheap projections off; not with `MLCHECK_LOAD`. Checked by
+`Semantic/cert_check.py`, read by `Semantic/gen_check.py --cert`), `MLCHECK_CERT_NAT_UNFOLD` (with
+a certificate: `Nat.add`, `sub`, `mul`, `pow`, `beq`, `ble` of literals up to this, result too, are
+unfolded by their definitions instead of computed, so the certificate proves them; default 16,
+0 always computes).
 
     ./make_lists.sh
     MLCHECK_OUT=C:/tmp/core.tsv ./run.sh lists/core.txt 4G 600

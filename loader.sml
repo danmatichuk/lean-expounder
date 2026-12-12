@@ -535,6 +535,15 @@ struct
                                     Name.name (k div 2) ^ ": " ^ Int.toString c ^ "\n")) top
     end
 
+  (* certificate records of declarations: a statement's root is its typing fact; a value's are
+     its typing fact, the equation of its inferred type with the declared one, and the
+     statement's typing fact *)
+  fun certStatement (name, kind, lps, t) =
+    if !Cert.on then Cert.decl (name, kind, lps, t, NONE, [tyFact t]) else ()
+  fun certValue (name, kind, lps, t, value) =
+    if !Cert.on then Cert.decl (name, kind, lps, t, SOME value, [tyFact value, Cert.get (tyOf value, t), tyFact t])
+    else ()
+
   fun decl (f: file) (modName: string) (sx: Sx.sx list) =
     let
       fun run name lps idxs body =
@@ -590,7 +599,8 @@ struct
       case sx of
         [Sx.A "axiom", n, l, Sx.I ty] =>
           let val name = Sx.str n val lps = lpsOf l in
-            run name lps [ty] (fn () => (add (name, lps, convType f ty, CAx); Ok))
+            run name lps [ty] (fn () =>
+              let val t = convType f ty in add (name, lps, t, CAx); certStatement (name, "axiom", lps, t); Ok end)
           end
       | [Sx.A "def", n, l, Sx.I ty, Sx.I v, hint] =>
           let val name = Sx.str n val lps = lpsOf l in
@@ -599,7 +609,9 @@ struct
                 val t = convType f ty
                 val value = conv f (v, emptyCtx)
               in
-                if defeq (tyOf value, t) then (add (name, lps, t, CDef {value = value, height = hintHeight hint}); Ok)
+                if defeq (tyOf value, t) then
+                  (certValue (name, "def", lps, t, value);
+                   add (name, lps, t, CDef {value = value, height = hintHeight hint}); Ok)
                 else (add (name, lps, t, CAx); Failed "value does not have the declared type")
               end)
           end
@@ -617,7 +629,10 @@ struct
                        if Level.isZero (GArr.sub (#levels f) l) then NoProof
                        else Failed "proof does not prove the statement"
                    | _ =>
-                       if inProof (fn () => defeq (tyOf (conv f (v, emptyCtx)), t)) then Ok
+                       if inProof (fn () =>
+                            let val value = conv f (v, emptyCtx) in
+                              defeq (tyOf value, t) andalso (certValue (name, "thm", lps, t, value); true)
+                            end) then Ok
                        else Failed "proof does not prove the statement")
               end handle e as TypeError _ => (addAnyway (name, lps, ty, CThm); raise e)
                        | e as TC.Timeout => (addAnyway (name, lps, ty, CThm); raise e))
@@ -627,14 +642,18 @@ struct
             run name lps [ty, v] (fn () =>
               let val t = convType f ty val value = conv f (v, emptyCtx) in
                 add (name, lps, t, COpq);
-                if defeq (tyOf value, t) then Ok else Failed "value does not have the declared type"
+                if defeq (tyOf value, t) then (certValue (name, "opaque", lps, t, value); Ok)
+                else Failed "value does not have the declared type"
               end)
           end
       | [Sx.A "quot", n, l, Sx.I ty] =>
           let
             val name = Sx.str n val lps = lpsOf l
             val k = case name of "Quot" => 0 | "Quot.mk" => 1 | "Quot.lift" => 2 | _ => 3
-          in run name lps [ty] (fn () => (add (name, lps, convType f ty, CQuot k); Trusted)) end
+          in
+            run name lps [ty] (fn () =>
+              let val t = convType f ty in add (name, lps, t, CQuot k); certStatement (name, "quot", lps, t); Trusted end)
+          end
       | [Sx.A "ind", n, l, Sx.I ty, Sx.I np, Sx.I ni, Sx.Lst ctors, Sx.I isRec] =>
           let val name = Sx.str n val lps = lpsOf l in
             run name lps [ty] (fn () =>
@@ -645,6 +664,7 @@ struct
                 add (name, lps, t, CInd {np = np, ni = ni, ctors = map (Name.intern o Sx.str) ctors,
                                          isRec = isRec = 1, level = level});
                 block := !block @ [Name.intern name];
+                certStatement (name, "ind", lps, t);
                 Ok
               end)
           end
@@ -654,6 +674,7 @@ struct
               let val t = convType f ty in
                 add (name, lps, t, CCtor {ind = Name.intern (Sx.str ind), np = np, nf = nf});
                 checkCtor (t, Sx.str ind, np, nf);
+                certStatement (name, "ctor", lps, t);
                 Ok
               end)
           end
@@ -682,6 +703,7 @@ struct
                                    {np = np, ni = ni, nmot = nmot, nmin = nmin, k = k = 1, rules = rs}))
                    before dropProofTier f)
                   handle e => (dropProofTier f; raise e);
+                  certStatement (name, "rec", lps, t);
                   Ok
                 end)
           end

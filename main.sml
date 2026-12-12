@@ -110,6 +110,7 @@ struct
       val _ = Util.loadFactor := valOf (Int.fromString (env "MLCHECK_LOAD_FACTOR" "2"))
       val _ = Config.instArgsSameFvs := env "MLCHECK_INST_ARGS" "fvs" <> "all"
       val _ = Config.cheapBeta := env "MLCHECK_CHEAP_BETA" "1" <> "0"
+      val _ = Config.certNatUnfold := valOf (Int.fromString (env "MLCHECK_CERT_NAT_UNFOLD" "16"))
       val _ = Config.nodeLimit := valOf (Int.fromString (env "MLCHECK_NODE_LIMIT" "6000000"))
       val _ = Config.appNodes := env "MLCHECK_APP_NODES" "0" = "1"
       val _ = Config.envCacheLimit := valOf (Int.fromString (env "MLCHECK_ENV_CACHE_LIMIT" "2000000"))
@@ -143,6 +144,12 @@ struct
       val _ = Config.traceEnterDepth := valOf (Int.fromString (env "MLCHECK_TRACE_ENTER_DEPTH" "12"))
       val _ = Config.traceEnterMax := valOf (Int.fromString (env "MLCHECK_TRACE_ENTER_MAX" "3000"))
       val _ = Config.profileDecl := env "MLCHECK_PROFILE" ""
+      (* MLCHECK_CERT=<file>: write the certificate of the run (cert.sml); cheap projections are
+         not recorded, so they are off. From an empty environment only (no MLCHECK_LOAD): the
+         facts of a loaded state's caches are not known *)
+      val _ = case OS.Process.getEnv "MLCHECK_CERT" of
+                SOME path => (Cert.openFile path; Config.cheapProj := false)
+              | NONE => ()
       val _ = Config.gcDecls := valOf (Int.fromString (env "MLCHECK_GC_DECLS" "0"))
       val completed =
         ((* MLCHECK_PROFILE_TIME=<file>: the run under Poly/ML's time profiler, the profile to the file *)
@@ -157,6 +164,7 @@ struct
              end;
           if !Config.profileDecl = "*" then Loader.printProfile 60 else ();
          if !Config.appNodes then Loader.printAppNodes 25 else ();
+         Cert.close ();
          true)
         handle e => (print ("uncaught exception: " ^ exnMessage e ^ "\n"); false)
     in

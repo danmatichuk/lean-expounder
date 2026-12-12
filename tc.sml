@@ -136,6 +136,8 @@ struct
     map (fn (s, f) => (Name.intern s, f))
       [("Nat.beq", fn (a: int, b) => a = b), ("Nat.ble", fn (a, b) => a <= b)]
   val nLog2 = Name.intern "Nat.log2"
+  val certNatUnfoldable =
+    map Name.intern ["Nat.add", "Nat.sub", "Nat.mul", "Nat.pow", "Nat.beq", "Nat.ble"]
 
   val natConst = ref NONE
   fun natTy () =
@@ -324,9 +326,17 @@ struct
           (case knownTy t of
              NONE => ()
            | SOME u =>
+               (* r : u from t : u and t == r *)
+               (if !Cert.on then
+                  Cert.typing ("conv", r, u, fn () =>
+                    [case Cert.tyKnown t of SOME i => i | NONE => Cert.miss ("type", t, u), Cert.get (t, r)], [], [])
+                else ();
                if not (isEnv r) then setTy (r, SOME u)
                else if !Config.inProof andalso gen u < gen r then IHT.insert tyTmp (tid r, u)
-               else (promoteEnv u; setTy (r, SOME u)))
+               else (promoteEnv u; setTy (r, SOME u))))
+
+  (* betaMems, defined with the type slot below (certificates) *)
+  val betaMemsHook : (term * term list -> int list) ref = ref (fn _ => [])
 
   fun unfold t =
     let val (f, args) = spine t
@@ -336,7 +346,11 @@ struct
                 | _ => ()
     in
       case valueOf f of
-        SOME v => let val r = beta (v, args) in inheritTy (t, r); SOME r end
+        SOME v =>
+          let val r = beta (v, args) in
+            (* delta: the constant's value (levels instantiated) applied to the arguments, beta reduced *)
+            Cert.step ("delta", t, r, fn () => !betaMemsHook (v, args)); inheritTy (t, r); SOME r
+          end
       | NONE => NONE
     end
 
@@ -357,6 +371,10 @@ struct
   (* Lean's cheap_beta_reduce: (fun x1 .. xk => b) a1 .. an with b not mentioning the xi, or b
      one of them, reduced; else e unchanged *)
   fun cheapBetaReduce e =
+    let val r = cheapBetaReduce0 e in
+      if !Cert.on andalso tid r <> tid e then Cert.step ("beta", e, r, fn () => !betaMemsHook (spine e)) else (); r
+    end
+  and cheapBetaReduce0 e =
     case node e of
       App _ =>
         let val (f0, args) = spine e in
@@ -406,7 +424,41 @@ struct
       Sort l => l
     | _ => err ("not a type: " ^ toString 4 t)
 
+  (* the typing fact of x (certificates) *)
+  and tyFact x =
+    (ignore (tyOf x);
+     case Cert.tyKnown x of SOME i => i | NONE => Cert.miss ("type", x, x))
+  and whnfFact x = Cert.get (x, whnf x)
+  (* the fact a == b, proved here if it was not (certificates: side conditions that the checker
+     itself never needed, e.g. the argument types of a redex made by reduction) *)
+  and eqFact (a, b) =
+    case Cert.find (a, b) of
+      SOME i => i
+    | NONE => (ignore (defeq (a, b)); Cert.get (a, b))
+  (* f applied to args, its lambdas taking them: for each argument taken, [a : A, dom == A],
+     dom the lambda's domain with the earlier arguments substituted (certificates: the
+     memberships a beta step needs in the model) *)
+  and betaMems (f, args) =
+    let
+      fun go (f, a :: rest, sigma, acc) =
+            (case node f of
+               Lam (v, b) => bind (v, b, a, rest, sigma, acc)
+             | Pi (v, b) => bind (v, b, a, rest, sigma, acc)
+             | _ => rev acc)
+        | go (_, [], _, acc) = rev acc
+      and bind (v, b, a, rest, sigma, acc) =
+            let val dom = substMany sigma (varTy v) val ta = tyOf a
+            in go (b, rest, (varId v, a) :: sigma, eqFact (dom, ta) :: tyFact a :: acc) end
+    in go (f, args, [], []) end
+
+  (* the memberships of a constant's arguments, in the domains of its type: a constructor's or a
+     recursor's application in proj and iota *)
+  and constMems (c, args) = betaMems (tyOf c, args)
+
   and infer t =
+    let val u = infer0 t in if !Cert.on then tyCert (t, u) else (); u end
+
+  and infer0 t =
     case node t of
       Sort l => mkSort (Level.succ l)
     | Const (c, ls) => constType (c, ls)
@@ -421,9 +473,52 @@ struct
     | Lit _ => natTy ()
     | Proj (s, i, e) => projType (s, i, e)
 
-  (* the type of field i of e, a structure s *)
-  and projType (s, i, e) =
+  (* the typing fact of t : u, u just inferred (certificates); its premises from what the
+     inference computed (cached), by rule:
+       sort, const, var, lit: no premises;
+       app: [f : F, F == Pi, a : A', dom == A'] (the argument checked here if it was not);
+       var: none, or for a let-bound variable [value : X, X == the variable's type];
+       lam: [b : B, B == B'] (B' the cheap beta reduct of B);
+       pi: [dom : S1, S1 == Sort, body : S2, S2 == Sort];
+       let: [b : B];
+       proj: [e : E, E == whnf E, then the whnf facts of the constructor type's walk] *)
+  and tyCert (t, u) =
+    let fun ty (rule, premF) = Cert.typing (rule, t, u, premF, [], []) in
+      case node t of
+        Sort _ => ty ("sort", Cert.nil')
+      | Const _ => ty ("const", Cert.nil')
+      | Var (_, a, NONE) => ty ("var", Cert.nil')
+      | Var (_, a, SOME x) =>
+          (* a let-bound variable: [value : X, X == declared type] *)
+          ty ("var", fn () => [tyFact x, eqFact (tyOf x, a)])
+      | Lit _ => ty ("lit", Cert.nil')
+      | App (f, a) =>
+          let val tf = tyOf f val w = whnf tf in
+            ty ("app", fn () =>
+              [tyFact f, Cert.get (tf, w)] @
+              (case node w of
+                 Pi (v, _) => [tyFact a, eqFact (varTy v, tyOf a)]
+               | _ => []))
+          end
+      | Lam (_, b) =>
+          let val tb = tyOf b val cb = if !Config.cheapBeta then cheapBetaReduce tb else tb
+          in ty ("lam", fn () => [tyFact b, Cert.get (tb, cb)]) end
+      | Pi (v, b) =>
+          ty ("pi", fn () => [tyFact (varTy v), whnfFact (tyOf (varTy v)), tyFact b, whnfFact (tyOf b)])
+      | Let (_, b) => ty ("let", fn () => [tyFact b])
+      | Proj (s, i, e) =>
+          (* [e : T, T == S ps, memberships of ps in S's type's domains, the walk's whnf steps] *)
+          ty ("proj", fn () => [tyFact e, whnfFact (tyOf e)] @ constMems (spine (whnf (tyOf e)))
+                               @ #2 (projTypeF (s, i, e)))
+    end
+
+  and projType x = #1 (projTypeF x)
+
+  (* the type of field i of e, a structure s; with the whnf facts of the walk (certificates) *)
+  and projTypeF (s, i, e) =
     let
+      val steps = ref []
+      fun note t = if !Cert.on then steps := t :: !steps else ()
       val ety = whnf (tyOf e)
       val (h, args) = spine ety
       val (ls, I) = case node h of Const (c, ls) => (ls, c) | _ => err "projection of a non-structure"
@@ -436,13 +531,15 @@ struct
         case structLike I of SOME x => x | NONE => err "projection of a non-structure-like type"
       val _ = if i < nf andalso length args = np then () else err "projection: bad index or parameters"
       fun walk (t, k, args) =
+        (note t;
         case node (whnf t) of
           Pi (v, b) =>
             (case args of
                a :: rest => walk (inst1 (b, v, a), k, rest)
              | [] => if k = i then varTy v else walk (inst1 (b, v, mkProj (s, k, e)), k + 1, []))
-        | _ => err "projection: constructor type"
-    in walk (constType (ctor, ls), 0, args) end
+        | _ => err "projection: constructor type")
+      val r = walk (constType (ctor, ls), 0, args)
+    in (r, if !Cert.on then map whnfFact (rev (!steps)) else []) end
 
   and isProp t = Level.isZeroL (sortOf (tyOf t)) handle TypeError _ => false
 
@@ -463,7 +560,16 @@ struct
                  case (if tid u = tid t then NONE else tfind (whnfCoreE, whnfCoreC) (tid u)) of
                    SOME r => (inheritTy (u, r); r)
                  | NONE => (case whnfStep u of SOME u' => (inheritTy (u, u'); loop u') | NONE => u)
-             val r = loop t
+             (* with a certificate: the terms passed, t == r as the chain of their steps *)
+             fun loopC (u, trail) =
+               if whnfCoreFinal u then (u, trail)
+               else
+                 case (if tid u = tid t then NONE else tfind (whnfCoreE, whnfCoreC) (tid u)) of
+                   SOME r => (inheritTy (u, r); (r, r :: trail))
+                 | NONE => (case whnfStep u of SOME u' => (inheritTy (u, u'); loopC (u', u' :: trail)) | NONE => (u, trail))
+             val r =
+               if !Cert.on then let val (r, trail) = loopC (t, [t]) in ignore (Cert.chain (rev trail)); r end
+               else loop t
            in tstore (whnfCoreE, whnfCoreC) (isEnv t, tid t, r); r end)
 
   and whnfCoreFinal t =
@@ -473,26 +579,51 @@ struct
     | _ => false
 
   (* one step of whnf_core, or NONE when there is none *)
+  (* Certificate rules of the steps: zeta (a let, or a let-bound variable, by its value);
+     proj [e == c] (field of the constructor application c); congFun [f0 == f] (the head of an
+     application reduced, the arguments kept; nums: their number); beta [a1 : A1, dom1 == A1, ...]
+     (the head's lambdas applied to the arguments, a premise pair per argument taken; delta has
+     the same, for the lambdas of the constant's value); iota, quot (below) *)
   and whnfStep t =
     (tick ();
      case node t of
-       Var (_, _, SOME v) => SOME v
-     | Let (v, b) => SOME (inst1 (b, v, varVal v))
-     | Proj (_, i, e) => reduceProj (i, e)
+       Var (_, _, SOME v) => (Cert.step ("zeta", t, v, Cert.nil'); SOME v)
+     | Let (v, b) => let val r = inst1 (b, v, varVal v) in Cert.step ("zeta", t, r, Cert.nil'); SOME r end
+     | Proj (_, i, e) => reduceProj (t, i, e)
      | App _ =>
          let
            val (f0, args) = spine t
            val f = whnfCore f0
          in
            case node f of
-             Lam _ => SOME (beta (f, args))
+             Lam _ =>
+               let val r = beta (f, args) in
+                 (if !Cert.on then
+                    let val t' = mkApps (f, args) in
+                      Cert.stepA ("congFun", t, t', fn () => [Cert.get (f0, f)], [], [length args]);
+                      Cert.step ("beta", t', r, fn () => betaMems (f, args));
+                      ignore (Cert.chain [t, t', r])
+                    end
+                  else ());
+                 SOME r
+               end
            | _ =>
                if tid f = tid f0 then reduceRec (f, args)
-               else SOME (mkApps (f, args))
+               else
+                 let val r = mkApps (f, args) in
+                   Cert.stepA ("congFun", t, r, fn () => [Cert.get (f0, f)], [], [length args]); SOME r
+                 end
          end
      | _ => NONE)
 
-  and reduceProj (i, e) = projOfCtor (i, whnf e)
+  and reduceProj (t, i, e) =
+    let val w = whnf e in
+      case projOfCtor (i, w) of
+        SOME r =>
+          ((* certificate: proj [e == c ps fs, memberships of ps fs in c's type's domains] *)
+           Cert.step ("proj", t, r, fn () => Cert.get (e, w) :: constMems (spine w)); SOME r)
+      | NONE => NONE
+    end
 
   (* field i of c, if c is a constructor application *)
   and projOfCtor (i, c) =
@@ -545,20 +676,26 @@ struct
       Const (c, ls) =>
         (case lookup c of
            SOME {lps, info = CRec r, ...} => (count (2 * c + 1); iota (r, f, lps, ls, args))
-         | SOME {info = CQuot 2, ...} => quotRed (args, 5, 3)
-         | SOME {info = CQuot 3, ...} => quotRed (args, 4, 3)
+         | SOME {info = CQuot 2, ...} => quotRed (f, args, 5, 3)
+         | SOME {info = CQuot 3, ...} => quotRed (f, args, 4, 3)
          | _ => NONE)
     | _ => NONE
 
-  and quotRed (args, qi, fi) =
+  (* certificate: quot [major == Quot.mk ...] *)
+  and quotRed (f, args, qi, fi) =
     if length args <= qi then NONE
     else
-      let val (h, margs) = spine (whnf (List.nth (args, qi))) in
+      let val m = whnf (List.nth (args, qi)) val (h, margs) = spine m in
         case node h of
           Const (c, _) =>
             if c = nQuotMk andalso length margs = 3 then
-              SOME (mkApps (mkApp (List.nth (args, fi), List.nth (margs, 2)),
-                            List.drop (args, qi + 1)))
+              let val r = mkApps (mkApp (List.nth (args, fi), List.nth (margs, 2)),
+                                  List.drop (args, qi + 1))
+              in
+                if !Cert.on then Cert.step ("quot", mkApps (f, args), r, fn () => [Cert.get (List.nth (args, qi), m)])
+                else ();
+                SOME r
+              end
             else NONE
         | _ => NONE
       end
@@ -575,11 +712,26 @@ struct
           val major1 = if k then toCtorWhenK (ind, rules, major0) else major0
           val major2 = whnf major1
           val major3 = case node major2 of Lit n => natLitToCtor n | _ => major2
+          val _ = Cert.step ("natLit", major2, major3, Cert.nil')
           val major =
             case ind of
               SOME I => if isCtorApp major3 then major3 else toCtorWhenStruct (I, major3)
             | NONE => major3
           val (mf, margs) = spine major
+          (* certificate: iota [major == constructor application, t : T, memberships of the
+             recursor's arguments before the major in its type's domains, memberships of the
+             constructor's arguments]: the recursor's rule for that constructor (nums: its
+             fields, the major's index), applied to the parameters, motives, minor premises and
+             fields, then to the remaining arguments *)
+          fun record (r, nf) =
+            if !Cert.on then
+              let val t = mkApps (f, args) in
+                Cert.stepA ("iota", t, r, fn () =>
+                              [Cert.chain [major0, major1, major2, major3, major], tyFact t]
+                              @ constMems (f, List.take (args, majorIdx)) @ constMems (mf, margs),
+                            [], [nf, majorIdx])
+              end
+            else ()
         in
           case node mf of
             Const (c, _) =>
@@ -599,7 +751,8 @@ struct
                          val pre = List.take (args, np + nmot + nmin)
                          val fields = List.drop (margs, nma - nf)
                          val rest = List.drop (args, majorIdx + 1)
-                       in SOME (mkApps (beta (rhs', pre @ fields), rest)) end
+                         val r = mkApps (beta (rhs', pre @ fields), rest)
+                       in record (r, nf); SOME r end
                    end
                | NONE => NONE)
           | _ => NONE
@@ -616,7 +769,16 @@ struct
               if c <> I orelse length targs < np then major
               else
                 let val m = mkApps (mkConst (ctor, ls), List.take (targs, np))
-                in if defeq (ty, tyOf m) then m else major end
+                in
+                  if defeq (ty, tyOf m) then
+                    (* certificate: pirr, premises as in defeq (K: a proof of a proposition with one
+                       constructor without fields) *)
+                    (Cert.step ("pirr", major, m, fn () =>
+                       [Cert.trans [Cert.get (tyOf major, ty), Cert.get (ty, tyOf m)], tyFact major, tyFact m,
+                        tyFact (tyOf major), whnfFact (tyOf (tyOf major))]);
+                     m)
+                  else major
+                end
           | _ => major
         end
     | toCtorWhenK (_, _, major) = major
@@ -635,7 +797,12 @@ struct
               else
                 let val m = mkApps (mkConst (ctor, ls),
                                     targs @ List.tabulate (nf, fn j => mkProj (I, j, major)))
-                in inheritTy (major, m); m end
+                in
+                  (* certificate: etaCtor [major : T, T == whnf T]: a value of a structure is the
+                     constructor applied to its projections *)
+                  Cert.step ("etaCtor", major, m, fn () => [tyFact major, whnfFact (tyOf major)]);
+                  inheritTy (major, m); m
+                end
           | _ => major
         end
 
@@ -648,7 +815,32 @@ struct
   (* as Lean's reduce_nat: not on terms with free variables (forcing their arguments to whnf
      would evaluate open Nat terms in unary, e.g. toNat x + 2^31). Let-bound variables do not
      count: Lean's kernel substitutes a let value into the body, so there they are no variables *)
+  (* certificate: nat [each argument == its whnf (a literal or Nat.zero)] *)
   and reduceNat t =
+    if !Cert.on andalso !Config.certNatUnfold > 0 andalso certUnfoldsNat t then NONE else
+    case reduceNat0 t of
+      SOME r =>
+        (Cert.step ("nat", t, r, fn () => map whnfFact (#2 (spine t)));
+         SOME r)
+    | NONE => NONE
+  (* in certificate mode: small arithmetic of structural definitions goes by the definitions *)
+  and certUnfoldsNat t =
+    let
+      val (h, args) = spine t
+      val lim = IntInf.fromInt (!Config.certNatUnfold)
+      fun small x = case natValue x of SOME n => n <= lim | NONE => false
+    in
+      case node h of
+        Const (c, []) =>
+          List.exists (fn d => d = c) certNatUnfoldable andalso length args = 2 andalso
+          List.all small args andalso null (freeLocals t) andalso
+          (case reduceNat0 t of
+             SOME r => (case node r of Lit n => n <= lim | _ => true)
+           | NONE => false)
+      | _ => false
+    end
+
+  and reduceNat0 t =
     if not (null (freeLocals t)) then NONE else
     let val (h, args) = spine t in
       case (node h, args) of
@@ -710,7 +902,17 @@ struct
                       SOME r => (inheritTy (t1, r); loop r)
                     | NONE => (case unfold t1 of SOME r => loop r | NONE => t1)
                   end
-                val r = loop t
+                (* with a certificate: the terms passed, t == r as the chain of their steps *)
+                fun loopC (t, trail) =
+                  let val t1 = whnfCore t in
+                    inheritTy (t, t1);
+                    case reduceNat t1 of
+                      SOME r => (inheritTy (t1, r); loopC (r, r :: t1 :: trail))
+                    | NONE => (case unfold t1 of SOME r => loopC (r, r :: t1 :: trail) | NONE => (t1, t1 :: trail))
+                  end
+                val r =
+                  if !Cert.on then let val (r, trail) = loopC (t, [t]) in ignore (Cert.chain (rev trail)); r end
+                  else loop t
               in tstore (whnfE, whnfC) (isEnv t, tid t, r); r end))
 
   (* ---- definitional equality ---- *)
@@ -742,17 +944,29 @@ struct
         r
       end
     else defeq0 (t, s)
+  (* Certificate rules of definitional equality (premises in brackets):
+       sort (Sort a == Sort b, a and b equal levels); levels (c.{ls} == c.{ms}, equal levels);
+       binder [domains, bodies] (aux: the variable the bodies are in);
+       pirr [types equal, t : T, s : S, T : U, U == Sort 0] (proof irrelevance);
+       congApp [heads, arguments...]; congProj [structures];
+       eta [type of s == Pi, domains, body == s x] (aux: x);
+       etaStruct [types, proj j t == field j of s ...];
+       natSucc [n-1 == x] (literal n == Nat.succ x); natLit (0 == Nat.zero);
+       unit [type == whnf, whnf == type of s, t : _, s : _];
+       trans, sym: the rest (reductions on either side, union-find classes) *)
+  and ufParent x = case IHT.find ufE x of SOME p => SOME p | NONE => IHT.find ufC x
   and defeq0 (t, s) =
     tid t = tid s orelse
     (case (node t, node s) of
-       (Sort a, Sort b) => Level.eq (a, b)
+       (Sort a, Sort b) => Level.eq (a, b) andalso Cert.ok ("sort", t, s, Cert.nil')
      | (Lit n, Lit m) => n = m
      | _ =>
          let
            val rt = repAll (tid t)
            val rs = repAll (tid s)
          in
-           if rt = rs then (hit defeqH; true)
+           if rt = rs andalso Cert.sameClass (t, s, ufParent) then (hit defeqH; true)
+           else if rt = rs then defeqCore (t, s)
            else
              (* a failure is a fact about the two classes (if t /= s, then t' /= s' for every t' in
                 t's class and s' in s's), so it is keyed by the representatives; after a merge the
@@ -766,10 +980,10 @@ struct
                       if b then
                         (if envMode (isEnv t andalso isEnv s) andalso IHT.count ufC = 0 then
                            let val a = repE (tid t) val c = repE (tid s)
-                           in if a = c then () else IHT.insert ufE (a, c) end
+                           in if a = c then () else (Cert.link (a, t, s, ufParent); IHT.insert ufE (a, c)) end
                          else
                            let val a = repAll (tid t) val c = repAll (tid s)
-                           in if a = c then () else IHT.insert ufC (a, c) end)
+                           in if a = c then () else (Cert.link (a, t, s, ufParent); IHT.insert ufC (a, c)) end)
                       else bstore (defeqE, defeqC) (isEnv t andalso isEnv s, key, false);
                       b
                     end)
@@ -777,16 +991,22 @@ struct
          end)
 
   and binderEq (t, v1, b1, s, v2, b2) =
-    defeq (varTy v1, varTy v2) andalso
-    (if tid v1 = tid v2 then defeq (b1, b2)
-     else if not (member (varId v1, fvs s)) then defeq (b1, inst1 (b2, v2, v1))
-     else
-       let val x = mkVar (freshId (), varTy v1, NONE)
-       in defeq (inst1 (b1, v1, x), inst1 (b2, v2, x)) end)
+    let
+      fun bodies (x, c1, c2) =
+        defeq (c1, c2) andalso
+        Cert.okA ("binder", t, s, fn () => [Cert.get (varTy v1, varTy v2), Cert.get (c1, c2)], [x], [])
+    in
+      defeq (varTy v1, varTy v2) andalso
+      (if tid v1 = tid v2 then bodies (v1, b1, b2)
+       else if not (member (varId v1, fvs s)) then bodies (v1, b1, inst1 (b2, v2, v1))
+       else
+         let val x = mkVar (freshId (), varTy v1, NONE)
+         in bodies (x, inst1 (b1, v1, x), inst1 (b2, v2, x)) end)
+    end
 
   and quick (t, s) =
     case (node t, node s) of
-      (Sort a, Sort b) => SOME (Level.eq (a, b))
+      (Sort a, Sort b) => SOME (Level.eq (a, b) andalso Cert.ok ("sort", t, s, Cert.nil'))
     | (Lit n, Lit m) => SOME (n = m)
     | (Lam (v1, b1), Lam (v2, b2)) => SOME (binderEq (t, v1, b1, s, v2, b2))
     | (Pi (v1, b1), Pi (v2, b2)) => SOME (binderEq (t, v1, b1, s, v2, b2))
@@ -798,7 +1018,10 @@ struct
        SOME b => b
      | NONE =>
          let val ty = tyOf t in
-           if isProp ty then defeq (ty, tyOf s)
+           if isProp ty then
+             defeq (ty, tyOf s) andalso
+             Cert.ok ("pirr", t, s, fn () =>
+               [Cert.get (ty, tyOf s), tyFact t, tyFact s, tyFact ty, whnfFact (tyOf ty)])
            else
              let
                val t1 = whnfCoreCheap t
@@ -807,6 +1030,7 @@ struct
                if tid t1 <> tid t orelse tid s1 <> tid s then
                  (tid t1 = tid s1 orelse
                   (case quick (t1, s1) of SOME b => b | NONE => lazyDelta (t1, s1)))
+                 andalso Cert.okVia (t, s, t1, s1)
                else lazyDelta (t1, s1)
              end
          end)
@@ -816,7 +1040,8 @@ struct
       val t1 = whnfCoreCheap t
       val s1 = whnfCoreCheap s
     in
-      tid t1 = tid s1 orelse (case quick (t1, s1) of SOME b => b | NONE => lazyDelta (t1, s1))
+      (tid t1 = tid s1 orelse (case quick (t1, s1) of SOME b => b | NONE => lazyDelta (t1, s1)))
+      andalso Cert.okVia (t, s, t1, s1)
     end
 
   (* t and s with the same height: are the arguments compared before unfolding? Lean's kernel:
@@ -879,45 +1104,57 @@ struct
       case (node f, node g) of
         (Const (c, ls), Const (d, ms)) =>
           c = d andalso length xs = length ys andalso
-          ListPair.allEq Level.eq (ls, ms) andalso ListPair.allEq defeq (xs, ys)
+          ListPair.allEq Level.eq (ls, ms) andalso ListPair.allEq defeq (xs, ys) andalso
+          Cert.ok ("congApp", t, s, fn () =>
+            (Cert.step ("levels", f, g, Cert.nil'); Cert.get (f, g) :: ListPair.map Cert.get (xs, ys)))
       | _ => false
     end
 
+  (* both sides unfolded, then compared *)
+  and stepBoth (t, s) =
+    let val t' = valOf (unfold t) val s' = valOf (unfold s)
+    in step (t', s') andalso Cert.okVia (t, s, t', s') end
+  and stepL (t, s) = let val t' = valOf (unfold t) in step (t', s) andalso Cert.okVia (t, s, t', s) end
+  and stepR (t, s) = let val s' = valOf (unfold s) in step (t, s') andalso Cert.okVia (t, s, t, s') end
+
   and lazyDelta (t, s) =
     case reduceNat t of
-      SOME t' => defeq (t', s)
+      SOME t' => defeq (t', s) andalso Cert.okVia (t, s, t', s)
     | NONE =>
     case reduceNat s of
-      SOME s' => defeq (t, s')
+      SOME s' => defeq (t, s') andalso Cert.okVia (t, s, t, s')
     | NONE =>
         (case (deltaHeight t, deltaHeight s) of
            (NONE, NONE) => stuck (t, s)
-         | (SOME _, NONE) => step (valOf (unfold t), s)
-         | (NONE, SOME _) => step (t, valOf (unfold s))
+         | (SOME _, NONE) => stepL (t, s)
+         | (NONE, SOME _) => stepR (t, s)
          | (SOME ht, SOME hs) =>
-             if ht < hs then step (t, valOf (unfold s))
-             else if hs < ht then step (valOf (unfold t), s)
+             if ht < hs then stepR (t, s)
+             else if hs < ht then stepL (t, s)
              (* the arguments first only under a regular definition, as Lean's kernel: under an
                 abbreviation (structure projections, instances) unequal arguments can still give
                 equal results (re (a) = re (b) with a <> b), and proving the arguments unequal
                 cost seconds (realPairWeil_harmonicPoly) *)
              else if argsFirst (ht, t, s) then
-               sameHeadArgs (t, s) orelse step (valOf (unfold t), valOf (unfold s))
+               sameHeadArgs (t, s) orelse stepBoth (t, s)
              else if argsBounded (t, s) then
-               bounded (fn () => sameHeadArgs (t, s)) orelse step (valOf (unfold t), valOf (unfold s))
-             else step (valOf (unfold t), valOf (unfold s)))
+               bounded (fn () => sameHeadArgs (t, s)) orelse stepBoth (t, s)
+             else stepBoth (t, s))
 
   and stuck (t, s) =
     (case (node t, node s) of
        (Const (c, ls), Const (d, ms)) =>
-         c = d andalso ListPair.allEq Level.eq (ls, ms)
+         c = d andalso ListPair.allEq Level.eq (ls, ms) andalso Cert.ok ("levels", t, s, Cert.nil')
      | (Proj (_, i, e), Proj (_, j, f)) =>
-         i = j andalso (if !Config.cheapProj then lazyDeltaProj (i, e, f) else defeq (e, f))
+         i = j andalso
+         (if !Config.cheapProj then lazyDeltaProj (i, e, f)
+          else defeq (e, f) andalso Cert.ok ("congProj", t, s, fn () => [Cert.get (e, f)]))
      | _ => false)
     orelse
     (* whnf_core again, now with projections reduced through whnf *)
     let val t' = whnfCore t val s' = whnfCore s in
-      if tid t' <> tid t orelse tid s' <> tid s then defeq (t', s') else stuckWhnf (t, s)
+      if tid t' <> tid t orelse tid s' <> tid s then defeq (t', s') andalso Cert.okVia (t, s, t', s')
+      else stuckWhnf (t, s)
     end
 
   (* e.i =?= f.i: e and f unfolded lazily side by side until they are equal, or neither unfolds;
@@ -964,21 +1201,32 @@ struct
         let
           val (f, xs) = spine t
           val (g, ys) = spine s
-        in length xs = length ys andalso defeq (f, g) andalso ListPair.allEq defeq (xs, ys) end
+        in
+          length xs = length ys andalso defeq (f, g) andalso ListPair.allEq defeq (xs, ys) andalso
+          Cert.ok ("congApp", t, s, fn () => Cert.get (f, g) :: ListPair.map Cert.get (xs, ys))
+        end
     | _ => false
 
   and etaExp (t, s) =
     case (node t, node s) of
       (Lam (v, b), Lam _) => false
     | (Lam (v, b), _) =>
-        (case node (whnf (tyOf s)) of
-           Pi (w, _) =>
-             defeq (varTy v, varTy w) andalso
-             (if not (member (varId v, fvs s)) then defeq (b, mkApp (s, v))
-              else
-                let val x = mkVar (freshId (), varTy v, NONE)
-                in defeq (inst1 (b, v, x), mkApp (s, x)) end)
-         | _ => false)
+        let
+          val ts = tyOf s
+          val w0 = whnf ts
+          fun body (w, x, c, sx) =
+            defeq (c, sx) andalso
+            Cert.okA ("eta", t, s, fn () => [Cert.get (ts, w0), Cert.get (varTy v, varTy w), Cert.get (c, sx)], [x], [])
+        in
+          case node w0 of
+            Pi (w, _) =>
+              defeq (varTy v, varTy w) andalso
+              (if not (member (varId v, fvs s)) then body (w, v, b, mkApp (s, v))
+               else
+                 let val x = mkVar (freshId (), varTy v, NONE)
+                 in body (w, x, inst1 (b, v, x), mkApp (s, x)) end)
+          | _ => false
+        end
     | _ => false
 
   and etaStruct (t, s) =
@@ -989,7 +1237,10 @@ struct
              SOME _ =>
                length args = np + nf andalso defeq (tyOf t, tyOf s) andalso
                List.all (fn j => defeq (mkProj (ind, j, t), List.nth (args, np + j)))
-                 (List.tabulate (nf, fn j => j))
+                 (List.tabulate (nf, fn j => j)) andalso
+               Cert.ok ("etaStruct", t, s, fn () =>
+                 Cert.get (tyOf t, tyOf s) ::
+                 List.tabulate (nf, fn j => Cert.get (mkProj (ind, j, t), List.nth (args, np + j))))
            | NONE => false)
       | NONE => false
     end
@@ -999,8 +1250,10 @@ struct
       Lit n =>
         let val (h, args) = spine s in
           case (node h, args) of
-            (Const (c, []), [x]) => c = nSucc andalso n > 0 andalso defeq (mkLit (n - 1), x)
-          | (Const (c, []), []) => c = nZero andalso n = 0
+            (Const (c, []), [x]) =>
+              c = nSucc andalso n > 0 andalso defeq (mkLit (n - 1), x) andalso
+              Cert.ok ("natSucc", t, s, fn () => [Cert.get (mkLit (n - 1), x)])
+          | (Const (c, []), []) => c = nZero andalso n = 0 andalso Cert.ok ("natLit", t, s, Cert.nil')
           | _ => false
         end
     | _ => false
@@ -1010,8 +1263,11 @@ struct
       case node (headOf ty) of
         Const (I, _) =>
           (case structLike I of
-             SOME (_, _, 0) => defeq (ty, tyOf s)
+             SOME (_, _, 0) =>
+               defeq (ty, tyOf s) andalso
+               Cert.ok ("unit", t, s, fn () => [whnfFact (tyOf t), Cert.get (ty, tyOf s), tyFact t, tyFact s])
            | _ => false)
       | _ => false
     end
+  val _ = betaMemsHook := betaMems
 end

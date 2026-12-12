@@ -46,6 +46,10 @@ struct
   (* MLCHECK_CHEAP_BETA=0 turns off: the inferred type of a lambda's body is beta reduced where that is cheap,
      as Lean's kernel does (cheap_beta_reduce in infer_lambda) *)
   val cheapBeta = ref true
+  (* in certificate mode, Nat.add, sub, mul, pow, beq and ble of literals up to this (and with a
+     result up to it) are unfolded by their definitions rather than computed, so the certificate
+     proves them definitionally (MLCHECK_CERT_NAT_UNFOLD; 0: always computed) *)
+  val certNatUnfold = ref 16
   val skipProofs = ref false                 (* theorems by their statements only (a base for later modules) *)
 
   (* time limit of a declaration, counted in whnf, defeq, substitution and level instantiation *)
