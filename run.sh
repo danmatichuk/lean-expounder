@@ -1,5 +1,6 @@
 #!/bin/bash
 # Checks module files in order, in one environment, with plain Poly/ML (no Isabelle).
+# Deprecated: c/run.sh (the C port) takes the same arguments and environment.
 #   run.sh <list file> [heap, e.g. 4G] [time limit of the run in seconds]
 # The list file names one module file per line (absolute paths), dependencies first.
 # One GC thread: with parallel GC threads the run failed at random with "Run out of store".
@@ -12,6 +13,14 @@ heap="${2:-4G}"
 limit="${3:-600}"
 export MLCHECK_OUT="${MLCHECK_OUT:-$here/results.tsv}"
 cd "$here"
+# MLCHECK_CERT_REUSE=1 with an existing certificate: the run checks what it lacks and writes its
+# records to <cert>.part, appended to the certificate afterwards if the run succeeds
+base=""
+if [ "$MLCHECK_CERT_REUSE" = 1 ] && [ -n "$MLCHECK_CERT" ] && [ -f "$MLCHECK_CERT" ]; then
+  base="$MLCHECK_CERT"
+  export MLCHECK_CERT_BASE="$base"
+  export MLCHECK_CERT="$base.part"
+fi
 # MLCHECK_SAVE=<file>: save the checked environment at the end (Poly/ML saved state);
 # MLCHECK_LOAD=<file>: start from such a state instead of an empty environment.
 if [ -n "$MLCHECK_LOAD" ]; then
@@ -20,4 +29,9 @@ if [ -n "$MLCHECK_LOAD" ]; then
 else
   timeout "$limit" "$POLY" -q --minheap "${MINHEAP:-2G}" --maxheap "$heap" --gcthreads 1 --eval 'use "load.sml"; Main.main ();' </dev/null
 fi
-echo "exit $?"
+rc=$?
+if [ -n "$base" ]; then
+  if [ "$rc" = 0 ] && [ -f "$base.part" ]; then cat "$base.part" >> "$base"; fi
+  rm -f "$base.part"
+fi
+echo "exit $rc"

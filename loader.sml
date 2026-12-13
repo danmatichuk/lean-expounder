@@ -539,9 +539,9 @@ struct
      its typing fact, the equation of its inferred type with the declared one, and the
      statement's typing fact *)
   fun certStatement (name, kind, lps, t) =
-    if !Cert.on then Cert.decl (name, kind, lps, t, NONE, [tyFact t]) else ()
+    if !Cert.on andalso not (Cert.isDone name) then Cert.decl (name, kind, lps, t, NONE, [tyFact t]) else ()
   fun certValue (name, kind, lps, t, value) =
-    if !Cert.on then Cert.decl (name, kind, lps, t, SOME value, [tyFact value, Cert.get (tyOf value, t), tyFact t])
+    if !Cert.on andalso not (Cert.isDone name) then Cert.decl (name, kind, lps, t, SOME value, [tyFact value, Cert.get (tyOf value, t), tyFact t])
     else ()
 
   fun decl (f: file) (modName: string) (sx: Sx.sx list) =
@@ -595,7 +595,25 @@ struct
          what follows can be checked relative to it *)
       fun addAnyway (name, lps, tyi, info) =
         (add (name, lps, convType f tyi, info) handle TypeError _ => () | TC.Timeout => () | Unknown _ => ())
+      (* a definition, theorem or opaque constant that the certificate appended to has already
+         (MLCHECK_CERT_REUSE): added as it is, unchecked *)
+      fun done name lps tyi idxs info =
+        run name lps idxs (fn () =>
+          (add (name, lps, convType f tyi, info ()); Cert.skipped := !Cert.skipped + 1; Ok))
+      val isDone =
+        case sx of
+          Sx.A k :: n :: _ => (k = "def" orelse k = "thm" orelse k = "opaque") andalso Cert.isDone (Sx.str n)
+        | _ => false
     in
+      if isDone then
+        (case sx of
+          [Sx.A "def", n, l, Sx.I ty, Sx.I v, hint] =>
+            done (Sx.str n) (lpsOf l) ty [ty, v]
+              (fn () => CDef {value = conv f (v, emptyCtx), height = hintHeight hint})
+        | [Sx.A "thm", n, l, Sx.I ty, _] => done (Sx.str n) (lpsOf l) ty [ty] (fn () => CThm)
+        | [Sx.A "opaque", n, l, Sx.I ty, _] => done (Sx.str n) (lpsOf l) ty [ty] (fn () => COpq)
+        | _ => print ("    unknown declaration form\n"))
+      else
       case sx of
         [Sx.A "axiom", n, l, Sx.I ty] =>
           let val name = Sx.str n val lps = lpsOf l in

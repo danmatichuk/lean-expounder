@@ -1,0 +1,145 @@
+/* The driver (main.sml): checks a list of module files in order, in one environment. */
+#include "mlc.h"
+
+static const char *envs(const char *v, const char *d) { const char *s = getenv(v); return s ? s : d; }
+static long envl(const char *v, long d) { const char *s = getenv(v); return s ? strtol(s, NULL, 10) : d; }
+
+/* SML's Real.toString */
+static void realStr(char *buf, size_t n, double x) {
+  char t[64]; snprintf(t, sizeof t, "%.12g", x);
+  char o[64]; size_t k = 0;
+  bool hasDot = strchr(t, '.') || strchr(t, 'e');
+  for (char *p = t; *p && k < sizeof o - 1; p++) {
+    if (*p == '-') o[k++] = '~';
+    else if (*p == 'e') { o[k++] = 'E'; if (p[1] == '+') p++; }
+    else o[k++] = *p;
+  }
+  o[k] = 0;
+  if (!hasDot) snprintf(buf, n, "%s.0", o); else snprintf(buf, n, "%s", o);
+}
+static double memMB(void) { extern size_t g_scratch_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes) / 1048576.0; }
+
+int main(int argc, char **argv) {
+  char here; g_stack_base = &here;
+  setvbuf(stdout, NULL, _IOFBF, 1 << 16);
+  memset(&cfg, 0, sizeof cfg);
+  const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");
+  cfg.declTime = (double)envl("MLCHECK_DECL_SECONDS", 30);
+  cfg.tempLimit = envl("MLCHECK_TEMP_LIMIT", 1000000);
+  cfg.verbose = strcmp(envs("MLCHECK_VERBOSE", "0"), "1") == 0;
+  const char *outPath = envs("MLCHECK_OUT", "results.tsv");
+  cfg.instArgsSameFvs = strcmp(envs("MLCHECK_INST_ARGS", "fvs"), "all") != 0;
+  cfg.cheapBeta = strcmp(envs("MLCHECK_CHEAP_BETA", "1"), "0") != 0;
+  cfg.certNatUnfold = envl("MLCHECK_CERT_NAT_UNFOLD", 16);
+  cfg.nodeLimit = envl("MLCHECK_NODE_LIMIT", 6000000);
+  cfg.envCacheLimit = envl("MLCHECK_ENV_CACHE_LIMIT", 2000000);
+  cfg.errDepth = (int)envl("MLCHECK_ERR_DEPTH", 6);
+  cfg.abbrevArgs = strcmp(envs("MLCHECK_ABBREV_ARGS", ""), "1") == 0;
+  cfg.inheritTypes = strcmp(envs("MLCHECK_INHERIT_TYPES", "1"), "0") != 0;
+  const char *ar = envs("MLCHECK_ARGS_RULE", "table");
+  cfg.argsRule = strcmp(ar, "lean") == 0 ? 1 : strcmp(ar, "all") == 0 ? 2 : 0;
+  cfg.stackLimit = (size_t)envl("MLCHECK_STACK_MB", 1536) * 1048576;
+  cfg.heapLimit = (size_t)envl("MLCHECK_HEAP_MB", 12288) * 1048576;
+  level_init(); term_init(); tc_init();
+  mkSort(lv_zero);   /* node 0, as Cert.dummy in the SML version */
+  const char *classes = getenv("MLCHECK_CLASSES");
+  if (classes) {
+    FILE *in = fopen(classes, "rb"); int n = 0; char line[4096];
+    if (in) {
+      while (fgets(line, sizeof line, in)) {
+        size_t k = strlen(line); while (k && (line[k - 1] == '\n' || line[k - 1] == '\r')) line[--k] = 0;
+        if (k) { im_update(&tc_classes, (uint64_t)name_intern(line), 1); n++; }
+      }
+      fclose(in);
+    }
+    printf("classes: %d from %s\n", n, classes);
+  }
+  const char *certPath = getenv("MLCHECK_CERT");
+  { extern bool g_ctrace; g_ctrace = strcmp(envs("MLCHECK_CTRACE", ""), "1") == 0; }
+  if (certPath) cert_open(certPath);
+
+  /* the list */
+  FILE *lf = fopen(list, "rb");
+  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return 0; }
+  char **lines = NULL; int nl = 0, cl = 0; char buf[8192];
+  while (fgets(buf, sizeof buf, lf)) {
+    size_t k = 0; char clean[8192];
+    for (char *p = buf; *p; p++) if (*p != '\n' && *p != '\r') clean[k++] = *p;
+    clean[k] = 0;
+    if (!k) continue;
+    if (nl == cl) { cl = cl ? 2 * cl : 64; lines = xrealloc(lines, cl * sizeof(char *)); }
+    lines[nl++] = xstrdup(clean);
+  }
+  fclose(lf);
+  FILE *outS = fopen(outPath, "w");
+  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return 0; }
+  double t0 = now_sec();
+  long tot[5] = {0};
+  const char *budgetS = getenv("MLCHECK_BUDGET");
+  double budget = budgetS ? strtod(budgetS, NULL) : -1;
+  int doneCount = 0;
+  Handler h;
+  if (TRY(h)) {
+    for (int li = 0; li < nl; li++) {
+      if (budget >= 0 && now_sec() - t0 > budget) break;
+      const char *line = lines[li];
+      bool skip = strncmp(line, "statements ", 11) == 0;
+      const char *path = skip ? line + 11 : line;
+      cfg.skipProofs = skip;
+      const char *b = path + strlen(path);
+      while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
+      char m[4096]; snprintf(m, sizeof m, "%s", b);
+      size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
+      if (skip) strncat(m, " [statements only]", sizeof m - strlen(m) - 1);
+      g_nresults = 0;
+      double t1 = now_sec();
+      Handler hm;
+      if (TRY(hm)) { load_module(path, m); try_pop(&hm); }
+      else {
+        if (g_ex == EX_FAIL) printf("  module %s: reader failure %s\n", m, g_exmsg ? g_exmsg : "");
+        else if (g_ex == EX_FAIL + 100) printf("  module %s: cannot read\n", m);
+        else rethrow();
+      }
+      double dt = now_sec() - t1;
+      long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
+      for (int k = 0; k < g_nresults; k++) switch (g_results[k].kind) {
+        case O_OK: ok++; break; case O_FAILED: fl++; break; case O_TIMEDOUT: to++; break;
+        case O_TRUSTED: tr++; break; case O_NOPROOF: np++; break; default: break;
+      }
+      tot[0] += ok; tot[1] += fl; tot[2] += to; tot[3] += tr; tot[4] += np;
+      printf("%s: %d decls, %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.2f s; nodes perm %llu env-cache %llu temp %llu; heap %.0f MB\n",
+             m, g_nresults, ok, fl, to, tr, np, dt, (unsigned long long)permCount(), (unsigned long long)envGenCount(),
+             (unsigned long long)tempCount(), memMB());
+      char rs[64]; realStr(rs, sizeof rs, dt);
+      fprintf(outS, "M\t%s\t%d\t%ld\t%ld\t%ld\t%ld\t%ld\t%s\n", m, g_nresults, ok, fl, to, tr, np, rs);
+      for (int k = 0; k < g_nresults; k++) {
+        Result *r = &g_results[k];
+        realStr(rs, sizeof rs, r->secs);
+        if (r->kind == O_OK) { if (r->secs > 1.0) fprintf(outS, "S\t%s\t%s\t%s\n", m, r->name, rs); }
+        else if (r->kind == O_FAILED) {
+          for (char *p = r->msg; *p; p++) if (*p == '\n' || *p == '\t') *p = ' ';
+          fprintf(outS, "F\t%s\t%s\t%s\t%s\n", m, r->name, rs, r->msg);
+        } else if (r->kind == O_TIMEDOUT) fprintf(outS, "T\t%s\t%s\t%s\n", m, r->name, rs);
+        free(r->name); free(r->msg);
+      }
+      g_nresults = 0;
+      fflush(outS); fflush(stdout);
+      doneCount++;
+    }
+    const char *prog = getenv("MLCHECK_PROGRESS");
+    if (prog) { FILE *p = fopen(prog, "wb"); if (p) { fprintf(p, "%d\n", doneCount); fclose(p); } }
+    double dt = now_sec() - t0;
+    printf("TOTAL: %d modules; %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.1f s; proof tier dropped %ld times, environment caches %ld times; timeouts at the stack limit: %ld, at the node limit: %ld, for a too large Nat: %ld, at the heap limit: %ld (full GCs for the heap check: 0); failures checked again with empty caches: %ld then ok, %ld again failed; nodes made %llu, constructions that found the node %llu\n",
+           doneCount, tot[0], tot[1], tot[2], tot[3], tot[4], dt, cfg.clears, cfg.envClears, cfg.stackStops, cfg.nodeStops,
+           cfg.bigNatStops, cfg.heapStops, cfg.retried, cfg.retryFail, (unsigned long long)g_built, (unsigned long long)g_found);
+    stats_report();
+    fclose(outS);
+    cert_close();
+    try_pop(&h);
+  } else {
+    printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
+           g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
+  }
+  fflush(stdout);
+  return 0;
+}

@@ -169,10 +169,24 @@ struct
   val ufE : int IHT.t = IHT.new 4096
   val ufC : int IHT.t = IHT.new 4096
   fun repE x = case IHT.find ufE x of SOME p => repE p | NONE => x
+  (* the representative, with path compression in the proof tier: a chain of ufC links holds
+     only ufC links (ufE links are made only while ufC is empty), so x's parent p, once
+     compressed itself, links directly to the representative r; x is then linked to r, its link
+     fact composed (Cert.compress). Without it classes grow into long chains (thousands of links
+     in Lean.Syntax's encodings) that every find walks *)
   fun repAll x =
     case IHT.find ufE x of
       SOME p => repAll p
-    | NONE => (case IHT.find ufC x of SOME p => repAll p | NONE => x)
+    | NONE =>
+        (case IHT.find ufC x of
+           NONE => x
+         | SOME p =>
+             let val r = repAll p in
+               (if r <> p andalso IHT.find ufC p = SOME r then
+                  (Cert.compress (x, p); IHT.update ufC (x, r))
+                else ());
+               r
+             end)
   fun newInst () : (int * int * int, term) HT.t =
     HT.new (fn (a, b, c) => Util.fin (Util.mix (Util.mix (Util.w a, Util.w b), Util.w c)),
             op =) 4096

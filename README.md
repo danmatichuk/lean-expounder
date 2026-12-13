@@ -1,5 +1,10 @@
 # mlcheck: an experimental Lean kernel checker in Standard ML, on SAWCore-style terms
 
+> **Deprecated.** The C port in [`c/`](c/README.md) replaces this version: the same interface,
+> outcomes and certificates (byte-identical), 3 to 4 times faster in a fifth of the memory. The
+> semantic embedding takes its certificates from it (`Semantic/sem_certify.py`). The SML sources
+> stay as the reference the port was made from; new work goes into `c/`.
+
 A standalone type checker, in plain Poly/ML, for the Lean declarations that our exporter writes
 as s-expression module files (`lean/Dump.lean`, used by `cic-tools3/ConeModules.lean`).
 It reads a `.sexp` module and says, for each declaration, whether it type checks. It does not use

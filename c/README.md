@@ -1,0 +1,60 @@
+# mlcheck in C
+
+The mlcheck to use: the SML version (`../*.sml`) is deprecated. For the semantic embedding,
+`Semantic/sem_certify.py` runs it to write the certificates that `sem_module` reads.
+
+A one-to-one port of the SML mlcheck to C11, including the union-find path compression of the
+certificate's link facts. It has the same interface, the same outcomes
+and the same certificates: on addcomm and on Init.Prelude the certificates are byte-identical to the
+SML ones.
+
+## Build
+
+    ./build.sh        # gcc from /c/msys64/ucrt64/bin, -O2, GMP linked statically, 2 GB stack reserve
+
+## Run
+
+    ./run.sh <list file> [heap: ignored] [time limit in seconds]
+    ./mlcheck.exe <list file>             # or MLCHECK_LIST=<list file>
+
+The list file is the same as for `../run.sh`: one module file per line, dependencies first, and
+`statements <file>` lines. Console lines (per declaration, TOTAL, `certificate: ...`), the TSV in
+`MLCHECK_OUT` (M/S/F/T lines) and the certificate format are as in the SML version. `MLCHECK_CERT_REUSE=1`
+works as in `../run.sh`: the run reads the existing certificate (`MLCHECK_CERT_BASE`), writes
+`<cert>.part`, and the part is appended when the run succeeds.
+
+## Environment variables
+
+Same meaning as in the SML version:
+`MLCHECK_DECL_SECONDS`, `MLCHECK_TEMP_LIMIT`, `MLCHECK_VERBOSE`, `MLCHECK_OUT`, `MLCHECK_INST_ARGS`,
+`MLCHECK_CHEAP_BETA`, `MLCHECK_CERT_NAT_UNFOLD`, `MLCHECK_NODE_LIMIT`, `MLCHECK_ENV_CACHE_LIMIT`,
+`MLCHECK_ERR_DEPTH`, `MLCHECK_ABBREV_ARGS`, `MLCHECK_INHERIT_TYPES`, `MLCHECK_ARGS_RULE`,
+`MLCHECK_CLASSES`, `MLCHECK_CERT`, `MLCHECK_CERT_BASE`, `MLCHECK_CERT_REUSE` (in run.sh),
+`MLCHECK_BUDGET`, `MLCHECK_PROGRESS`.
+
+New in the C version:
+
+- `MLCHECK_STACK_MB` (default 1536): the recursion depth limit, checked as stack use. Going over it
+  gives the same outcome as Poly's stack overflow does in SML.
+- `MLCHECK_HEAP_MB` (default 12288): the limit on the checker's own arenas and nodes.
+- `MLCHECK_MEMDEBUG=1`: prints the memory used by nodes, variable sets, arenas and tables at the end.
+- `MLCHECK_CTRACE=1`: prints every certificate fact made and linked, and every defeq call. The same
+  lines from an SML copy with trace prints were used to diff the two versions.
+
+## Not implemented
+
+- Tracing and profiling knobs: `MLCHECK_TRACE*`, `MLCHECK_PROFILE*`, `MLCHECK_PROFILE_TIME`,
+  `MLCHECK_VARCHECK`, `MLCHECK_APP_NODES`.
+- `MLCHECK_GC_DECLS`, `MLCHECK_SAVE` / `MLCHECK_LOAD` (Poly heap save and load),
+  `MLCHECK_LOAD_FACTOR`.
+- `MLCHECK_CHEAP_PROJ` and `MLCHECK_ARGS_BUDGET` (off by default in SML; the C version always runs
+  the default rules).
+
+## Known differences
+
+- Nodes are never freed: dropping a cache tier clears its tables, but the nodes stay allocated. Memory
+  is still far below the SML version's (see the measurements in the port report).
+- Stack and heap limits are the C ones above, not Poly's; a declaration near a limit may end
+  differently.
+- The "full GCs for the heap check" count in the statistics is always 0; heap MB means the C arenas.
+- Variable ids are int32 and node ids uint32.
