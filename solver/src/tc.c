@@ -1,0 +1,1171 @@
+/* The environment, whnf, type inference and definitional equality (tc.sml), one to one. */
+#include "mlc.h"
+
+static IMap env;              /* name -> CDecl* */
+static IMap inspects;         /* def -> inspected parameter (k >= 0) or ~(k+1) */
+IMap tc_classes;
+static IMap classProjs;
+const int abbrevHeight = 1000000000;
+
+CDecl *lookup(int c) { uint64_t v; return im_find(&env, (uint64_t)c, &v) ? (CDecl *)(uintptr_t)v : NULL; }
+CDecl *declOf(int c) { CDecl *d = lookup(c); if (!d) raise_unknown(c); return d; }
+
+static int recKind(int k) { return -(k + 1); }
+
+/* ---- classifyDef ---- */
+typedef struct { Term **vs; int n; } Peel;
+static int cd_index(Peel *p, Term *e) { for (int k = 0; k < p->n; k++) if (p->vs[k] == e) return k; return -1; }
+#define NONE_I INT32_MIN
+static int cd_toRec(int e) { return e >= 0 ? recKind(e) : e; }
+static int cd_shape(Peel *p, Term *t);
+static int cd_recOn(Peel *p, Spine *s, int k) {
+  if (s->n <= k) return NONE_I;
+  Term *a = s->args[k];
+  int j = cd_index(p, a);
+  if (j >= 0) return recKind(j);
+  int r = cd_shape(p, a);
+  return r == NONE_I ? NONE_I : cd_toRec(r);
+}
+static int cd_shape(Peel *p, Term *t) {
+  Spine s = spine(t);
+  Term *h = s.h;
+  if (h->kind == K_PROJ) {
+    int j = cd_index(p, h->u.pj.e);
+    if (j >= 0) return im_find(&tc_classes, (uint64_t)h->u.pj.s, NULL) ? NONE_I : j;
+    int r = cd_shape(p, h->u.pj.e);
+    return r == NONE_I ? NONE_I : cd_toRec(r);
+  }
+  if (h->kind == K_CONST) {
+    CDecl *d = lookup(h->x);
+    if (!d) return NONE_I;
+    if (d->kind == C_REC) return cd_recOn(p, &s, d->np + d->nmot + d->nmin + d->ni);
+    if (d->kind == C_DEF) {
+      uint64_t ev;
+      if (!im_find(&inspects, (uint64_t)h->x, &ev)) return NONE_I;
+      int e = (int)(int64_t)ev;
+      if (e >= 0) {
+        if (s.n <= e) return NONE_I;
+        Term *a = s.args[e];
+        int j = cd_index(p, a);
+        if (j >= 0) return j;
+        int r = cd_shape(p, a);
+        return r == NONE_I ? NONE_I : cd_toRec(r);
+      }
+      return cd_recOn(p, &s, -e - 1);
+    }
+    return NONE_I;
+  }
+  return NONE_I;
+}
+static void classifyDef(int c, Term *value) {
+  size_t m = smark();
+  Peel p; int n = 0; Term *t = value;
+  while (t->kind == K_LAM) { n++; t = t->u.c.b; }
+  p.vs = salloc((n ? n : 1) * sizeof(Term *)); p.n = n;
+  t = value; for (int k = 0; k < n; k++) { p.vs[k] = t->u.c.a; t = t->u.c.b; }
+  Term *body = t;
+  int e = cd_shape(&p, body);
+  if (e != NONE_I) im_update(&inspects, (uint64_t)c, (uint64_t)(int64_t)e);
+  Term *h = headOf(body);
+  if (h->kind == K_PROJ) {
+    int j = cd_index(&p, h->u.pj.e);
+    if (j >= 0 && im_find(&tc_classes, (uint64_t)h->u.pj.s, NULL)) im_update(&classProjs, (uint64_t)c, (uint64_t)j);
+  }
+  srelease(m);
+}
+void addDecl(int c, CDecl *d) {
+  im_update(&env, (uint64_t)c, (uint64_t)(uintptr_t)d);
+  if (d->kind == C_DEF) classifyDef(c, d->value);
+}
+
+static int nNat, nZero, nSucc, nTrue, nFalse, nQuotMk, nLog2;
+static int nAdd, nSub, nMul, nDiv, nMod, nGcd, nPow, nLand, nLor, nXor, nShl, nShr, nBeq, nBle;
+static Term *natConst = NULL;
+static Term *natTy(void) { if (!natConst) { natConst = mkConst(nNat, ll_empty); promote(natConst); } return natConst; }
+
+/* ---- caches ---- */
+static IMap whnfE, whnfCoreE, defeqE, unfoldE, tyTmp, whnfC, whnfCoreC, defeqC, unfoldC, ufE, ufC, localsC;
+static KMap instC, instE;
+typedef struct { const char *name; uint64_t h, m; } Counter;
+static Counter cWhnf = {"whnf"}, cWhnfCore = {"whnf_core"}, cDefeq = {"defeq"}, cInst = {"instantiate"},
+               cUnfold = {"unfold (level instance of a value)"}, cTy = {"type slot (infer)"};
+void stats_report(void) {
+  Counter *all[] = {&cWhnf, &cWhnfCore, &cDefeq, &cInst, &cUnfold, &cTy};
+  for (int i = 0; i < 6; i++) {
+    uint64_t t = all[i]->h + all[i]->m;
+    if (t) printf("  cache %s: %llu hits / %llu lookups (%llu%%)\n", all[i]->name, (unsigned long long)all[i]->h,
+                  (unsigned long long)t, (unsigned long long)(100 * all[i]->h / t));
+  }
+}
+static bool tfind(IMap *e, IMap *tm, uint64_t k, Term **r) {
+  uint64_t v;
+  if (im_find(e, k, &v) || im_find(tm, k, &v)) { *r = (Term *)(uintptr_t)v; return true; }
+  return false;
+}
+static bool envMode(bool keyEnv) { return keyEnv && !cfg.inProof; }
+static void tstore(IMap *e, IMap *tm, bool keyEnv, uint64_t k, Term *r) {
+  if (envMode(keyEnv)) { promoteEnv(r); im_insert(e, k, (uint64_t)(uintptr_t)r); }
+  else im_insert(tm, k, (uint64_t)(uintptr_t)r);
+}
+void clearCaches(void) {
+  im_clear(&whnfC); im_clear(&whnfCoreC); im_clear(&defeqC); im_clear(&unfoldC); km_clear(&instC);
+  im_clear(&localsC); im_clear(&ufC); im_clear(&tyTmp);
+}
+uint64_t cacheEntries(void) {
+  return whnfC.cnt + whnfCoreC.cnt + defeqC.cnt + unfoldC.cnt + instC.cnt + tyTmp.cnt + ufC.cnt;
+}
+void clearEnvCaches(void) {
+  im_clear(&whnfE); im_clear(&whnfCoreE); im_clear(&defeqE); im_clear(&unfoldE); km_clear(&instE);
+  im_clear(&ufE); im_clear(&ufC);
+  clearEnvGen();
+}
+uint64_t envEntries(void) { return whnfE.cnt + whnfCoreE.cnt + defeqE.cnt + unfoldE.cnt + instE.cnt + ufE.cnt; }
+
+static uint32_t repE(uint32_t x) { uint64_t p; while (im_find(&ufE, x, &p)) x = (uint32_t)p; return x; }
+/* the representative, with path compression in ufC as tc.sml's repAll: on the way back from the
+   representative r, a ufC link x -> p whose p now links to r directly is replaced by x -> r, its
+   fact by the composite (cert_compress); innermost links first, as the SML recursion does */
+static uint32_t *ra_x, *ra_p; static size_t ra_cap;
+static uint32_t repAll(uint32_t x) {
+  uint64_t p; size_t n = 0;
+  for (;;) {
+    if (im_find(&ufE, x, &p)) { x = (uint32_t)p; continue; }
+    if (im_find(&ufC, x, &p)) {
+      if (n == ra_cap) {
+        ra_cap = ra_cap ? 2 * ra_cap : 256;
+        ra_x = xrealloc(ra_x, ra_cap * sizeof *ra_x); ra_p = xrealloc(ra_p, ra_cap * sizeof *ra_p);
+      }
+      ra_x[n] = x; ra_p[n] = (uint32_t)p; n++; x = (uint32_t)p; continue;
+    }
+    break;
+  }
+  uint32_t r = x;
+  while (n > 0) {
+    n--;
+    uint32_t cx = ra_x[n], cp = ra_p[n];
+    if (r != cp && im_find(&ufC, cp, &p) && (uint32_t)p == r) { cert_compress(cx, cp); im_update(&ufC, cx, r); }
+  }
+  return r;
+}
+static bool ufParent(uint32_t x, uint32_t *p) {
+  uint64_t v;
+  if (im_find(&ufE, x, &v) || im_find(&ufC, x, &v)) { *p = (uint32_t)v; return true; }
+  return false;
+}
+
+void tc_init(void) {
+  im_init(&env, 65536); im_init(&inspects, 4096); im_init(&tc_classes, 4096); im_init(&classProjs, 4096);
+  IMap *ms[] = {&whnfE, &whnfCoreE, &defeqE, &unfoldE, &tyTmp, &whnfC, &whnfCoreC, &defeqC, &unfoldC, &ufE, &ufC, &localsC};
+  for (int i = 0; i < 12; i++) im_init(ms[i], 4096);
+  km_init(&instC, 4096); km_init(&instE, 4096);
+  nNat = name_intern("Nat"); nZero = name_intern("Nat.zero"); nSucc = name_intern("Nat.succ");
+  nTrue = name_intern("Bool.true"); nFalse = name_intern("Bool.false"); nQuotMk = name_intern("Quot.mk");
+  nLog2 = name_intern("Nat.log2");
+  nAdd = name_intern("Nat.add"); nSub = name_intern("Nat.sub"); nMul = name_intern("Nat.mul"); nDiv = name_intern("Nat.div");
+  nMod = name_intern("Nat.mod"); nGcd = name_intern("Nat.gcd"); nPow = name_intern("Nat.pow"); nLand = name_intern("Nat.land");
+  nLor = name_intern("Nat.lor"); nXor = name_intern("Nat.xor"); nShl = name_intern("Nat.shiftLeft"); nShr = name_intern("Nat.shiftRight");
+  nBeq = name_intern("Nat.beq"); nBle = name_intern("Nat.ble");
+}
+
+/* b[v := a], cached by (b, v, a) */
+Term *inst1(Term *b, Term *v, Term *a) {
+  int32_t i = varId(v);
+  if (!fvs_member(i, b->fvs)) return b;
+  uint64_t k1 = pair_key(b->id, (uint32_t)i), k2 = a->id, rv;
+  if (km_find(&instE, k1, k2, &rv) || km_find(&instC, k1, k2, &rv)) { cInst.h++; return (Term *)(uintptr_t)rv; }
+  cInst.m++;
+  SigmaE s = { i, a };
+  Term *r = substMany(&s, 1, b);
+  if (envMode(isEnv(b) && isEnv(a))) { promoteEnv(r); km_insert(&instE, k1, k2, (uint64_t)(uintptr_t)r); }
+  else km_insert(&instC, k1, k2, (uint64_t)(uintptr_t)r);
+  return r;
+}
+
+
+/* f applied to args, the lambdas of f taken by the arguments at once */
+static Term *beta(Term *f, Term **args, int n) {
+  if (f->kind == K_LAM && n == 1) return inst1(f->u.c.b, f->u.c.a, args[0]);
+  size_t m = smark();
+  int k = 0; Term *body = f;
+  while (k < n && body->kind == K_LAM) { k++; body = body->u.c.b; }
+  SigmaE *sig = salloc((k ? k : 1) * sizeof(SigmaE));
+  Term *g = f;
+  for (int j = 0; j < k; j++) { sig[k - 1 - j].i = varId(g->u.c.a); sig[k - 1 - j].t = args[j]; g = g->u.c.b; }
+  Term *r = substMany(sig, k, body);
+  r = mkApps(r, args + k, n - k);
+  srelease(m);
+  return r;
+}
+
+LSubst *levelSubst(const int *lps, int nlps, LevelList *ls) {
+  if (nlps != ls->n) err("wrong number of universe levels");
+  LSubst *s = salloc((nlps ? nlps : 1) * sizeof(LSubst));
+  for (int i = 0; i < nlps; i++) { s[i].p = lps[i]; s[i].l = ls->l[i]; }
+  return s;
+}
+
+static Term *valueOf(Term *f) {
+  if (f->kind != K_CONST) return NULL;
+  CDecl *d = lookup(f->x);
+  if (!d || d->kind != C_DEF) return NULL;
+  Term *r;
+  if (tfind(&unfoldE, &unfoldC, f->id, &r)) { cUnfold.h++; return r; }
+  cUnfold.m++;
+  size_t m = smark();
+  LSubst *s = levelSubst(d->lps, d->nlps, f->u.ls);
+  r = instLevels(s, d->nlps, d->value);
+  srelease(m);
+  tstore(&unfoldE, &unfoldC, isEnv(f), f->id, r);
+  return r;
+}
+
+static bool deltaHeight(Term *t, int *h) {
+  Term *x = headOf(t);
+  if (x->kind != K_CONST) return false;
+  CDecl *d = lookup(x->x);
+  if (d && d->kind == C_DEF) { *h = d->height; return true; }
+  return false;
+}
+
+/* the free variables of a term that have no value, memo by nonce */
+static Fvs *freeLocals(Term *t) {
+  if (!t->fvs) return NULL;
+  uint64_t v;
+  if (im_find(&localsC, t->id, &v)) return (Fvs *)(uintptr_t)v;
+  Fvs *r = NULL;
+  switch (t->kind) {
+    case K_VAR:
+      if (!t->u.c.b) r = fvs_union(fvs_single(t->x), freeLocals(t->u.c.a));
+      else { Fvs *a = freeLocals(t->u.c.a); r = fvs_union(a, freeLocals(t->u.c.b)); }
+      break;
+    case K_APP: { Fvs *a = freeLocals(t->u.c.a); r = fvs_union(a, freeLocals(t->u.c.b)); break; }
+    case K_LAM: case K_PI: case K_LET: {
+      Term *bv = t->u.c.a;
+      Fvs *a = freeLocals(varTy(bv));
+      Fvs *x = bv->u.c.b ? freeLocals(bv->u.c.b) : NULL;
+      Fvs *b = freeLocals(t->u.c.b);
+      r = fvs_union(fvs_union(a, x), fvs_remove(bv->x, b));
+      break;
+    }
+    case K_PROJ: r = freeLocals(t->u.pj.e); break;
+    default: break;
+  }
+  im_insert(&localsC, t->id, (uint64_t)(uintptr_t)r);
+  return r;
+}
+
+static Term *knownTy(Term *t) {
+  if (t->ty) return t->ty;
+  uint64_t v;
+  if (isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
+  return NULL;
+}
+static void placeTy(Term *r, Term *u) {
+  if (!isEnv(r)) r->ty = u;
+  else if (cfg.inProof && u->gen < r->gen) im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
+  else { promoteEnv(u); r->ty = u; }
+}
+/* r was reached from t by reduction: a known type of t is passed on */
+static void inheritTy(Term *t, Term *r) {
+  if (t == r || !cfg.inheritTypes) return;
+  if (knownTy(r)) return;
+  Term *u = knownTy(t);
+  if (!u) return;
+  if (cert_on) {
+    int p[2], i;
+    p[0] = cert_tyKnown(t, &i) ? i : cert_miss("type", t, u);
+    p[1] = cert_get(t, r);
+    cert_typing("conv", r, u, p, 2);
+  }
+  placeTy(r, u);
+}
+
+static IVec betaMems(Term *f, Term **args, int n);
+
+static Term *unfold(Term *t) {
+  size_t m = smark();
+  Spine s = spine(t);
+  Term *v = valueOf(s.h);
+  Term *r = NULL;
+  if (v) {
+    r = beta(v, s.args, s.n);
+    if (cert_on) { IVec p = betaMems(v, s.args, s.n); cert_eq("delta", t, r, p.v, p.n, NULL, 0, NULL, 0); }
+    inheritTy(t, r);
+  }
+  srelease(m);
+  return r;
+}
+
+static CDecl *ctorInfo(Term *t) {
+  if (t->kind != K_CONST) return NULL;
+  CDecl *d = lookup(t->x);
+  return d && d->kind == C_CTOR ? d : NULL;
+}
+static bool isCtorApp(Term *t) { return ctorInfo(headOf(t)) != NULL; }
+/* structure-like: the inductive, its constructor and its number of fields */
+static CDecl *structLike(int I, int *ctor, int *nf) {
+  CDecl *d = lookup(I);
+  if (!d) raise_unknown(I);
+  if (d->kind == C_IND && d->ni == 0 && d->nctors == 1 && !d->isRec) {
+    CDecl *c = lookup(d->ctors[0]);
+    if (c && c->kind == C_CTOR) { *ctor = d->ctors[0]; *nf = c->nf; return d; }
+    raise_unknown(d->ctors[0]);
+  }
+  return NULL;
+}
+
+/* Lean's cheap_beta_reduce */
+static Term *cheapBetaReduce0(Term *e) {
+  if (e->kind != K_APP) return e;
+  size_t m = smark();
+  Spine s = spine(e);
+  Term *r = e;
+  if (s.h->kind == K_LAM) {
+    int k = 0; Term *b = s.h;
+    while (b->kind == K_LAM && k < s.n) { k++; b = b->u.c.b; }
+    bool any = false; Term *g = s.h;
+    for (int j = 0; j < k; j++) { if (fvs_member(varId(g->u.c.a), b->fvs)) any = true; g = g->u.c.b; }
+    if (!any) r = mkApps(b, s.args + k, s.n - k);
+    else if (b->kind == K_VAR && !b->u.c.b) {
+      /* the innermost binder with that id first */
+      int found = -1; g = s.h;
+      for (int j = 0; j < k; j++) { if (varId(g->u.c.a) == b->x) found = j; g = g->u.c.b; }
+      if (found >= 0) r = mkApps(s.args[found], s.args + k, s.n - k);
+    }
+  }
+  srelease(m);
+  return r;
+}
+static Term *cheapBetaReduce(Term *e) {
+  Term *r = cheapBetaReduce0(e);
+  if (cert_on && r != e) {
+    size_t m = smark();
+    Spine s = spine(e);
+    IVec p = betaMems(s.h, s.args, s.n);
+    cert_eq("beta", e, r, p.v, p.n, NULL, 0, NULL, 0);
+    srelease(m);
+  }
+  return r;
+}
+
+/* ---------------- the type slot ---------------- */
+static Term *infer(Term *t);
+Term *tyOf(Term *t) {
+  if (t->ty) { cTy.h++; return t->ty; }
+  uint64_t v;
+  if (isEnv(t) && im_find(&tyTmp, t->id, &v)) { cTy.h++; return (Term *)(uintptr_t)v; }
+  cTy.m++;
+  Term *u = infer(t);
+  placeTy(t, u);
+  return u;
+}
+Term *constType(int c, LevelList *ls) {
+  CDecl *d = declOf(c);
+  size_t m = smark();
+  LSubst *s = levelSubst(d->lps, d->nlps, ls);
+  Term *r = instLevels(s, d->nlps, d->ty);
+  srelease(m);
+  return r;
+}
+Level *sortOf(Term *t) {
+  Term *w = whnf(t);
+  if (w->kind == K_SORT) return w->u.l;
+  char *s = term_str(4, t); Str b; str_init(&b); str_add(&b, "not a type: "); str_add(&b, s); free(s);
+  char msg[4096]; snprintf(msg, sizeof msg, "%s", b.s); str_free(&b);
+  err(msg);
+}
+int tyFact(Term *x) {
+  tyOf(x);
+  int i;
+  if (cert_tyKnown(x, &i)) return i;
+  return cert_miss("type", x, x);
+}
+static int whnfFact(Term *x) { Term *w = whnf(x); return cert_get(x, w); }
+static int eqFact(Term *a, Term *b) {
+  int i;
+  if (cert_find(a, b, &i)) return i;
+  defeq(a, b);
+  return cert_get(a, b);
+}
+/* per argument taken by f's binders: [a : A, dom == A] (the calls in the SML order) */
+static IVec betaMems(Term *f, Term **args, int n) {
+  IVec acc = {0};
+  SigmaE *sig = salloc((n ? n : 1) * sizeof(SigmaE));
+  int j = 0;
+  while (j < n && (f->kind == K_LAM || f->kind == K_PI)) {
+    Term *v = f->u.c.a, *a = args[j];
+    Term *dom = substMany(sig + (n - j), j, varTy(v));
+    Term *ta = tyOf(a);
+    int e = eqFact(dom, ta);
+    int y = tyFact(a);
+    iv_push(&acc, y); iv_push(&acc, e);
+    sig[n - 1 - j].i = varId(v); sig[n - 1 - j].t = a;
+    j++; f = f->u.c.b;
+  }
+  return acc;
+}
+static IVec constMems(Term *c, Term **args, int n) { return betaMems(tyOf(c), args, n); }
+static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b.v[k]); }
+
+static Term *projTypeF(int s, int i, Term *e, IVec *steps);
+Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
+
+static Term *infer0(Term *t) {
+  switch (t->kind) {
+    case K_SORT: return mkSort(lv_succ(t->u.l));
+    case K_CONST: return constType(t->x, t->u.ls);
+    case K_VAR: return varTy(t);
+    case K_APP: {
+      Term *w = whnf(tyOf(t->u.c.a));
+      if (w->kind == K_PI) return inst1(w->u.c.b, w->u.c.a, t->u.c.b);
+      err("application of a non-function");
+    }
+    case K_LAM: {
+      Term *tb = tyOf(t->u.c.b);
+      return mkPi(t->u.c.a, cfg.cheapBeta ? cheapBetaReduce(tb) : tb);
+    }
+    case K_PI: {
+      Level *a = sortOf(tyOf(varTy(t->u.c.a)));
+      Level *b = sortOf(tyOf(t->u.c.b));
+      return mkSort(lv_imax(a, b));
+    }
+    case K_LET: return inst1(tyOf(t->u.c.b), t->u.c.a, varVal(t->u.c.a));
+    case K_LIT: return natTy();
+    case K_PROJ: return projType(t->u.pj.s, t->x, t->u.pj.e);
+  }
+  return NULL;
+}
+static void tyCert(Term *t, Term *u) {
+  size_t m = smark();
+  IVec P = {0};
+  const char *rule = NULL;
+  switch (t->kind) {
+    case K_SORT: rule = "sort"; break;
+    case K_CONST: rule = "const"; break;
+    case K_LIT: rule = "lit"; break;
+    case K_VAR:
+      rule = "var";
+      if (t->u.c.b) { Term *x = t->u.c.b; iv_push(&P, tyFact(x)); iv_push(&P, eqFact(tyOf(x), varTy(t))); }
+      break;
+    case K_APP: {
+      Term *f = t->u.c.a, *a = t->u.c.b;
+      Term *tf = tyOf(f), *w = whnf(tf);
+      rule = "app";
+      iv_push(&P, tyFact(f)); iv_push(&P, cert_get(tf, w));
+      if (w->kind == K_PI) { iv_push(&P, tyFact(a)); Term *ta = tyOf(a); iv_push(&P, eqFact(varTy(w->u.c.a), ta)); }
+      break;
+    }
+    case K_LAM: {
+      Term *tb = tyOf(t->u.c.b);
+      Term *cb = cfg.cheapBeta ? cheapBetaReduce(tb) : tb;
+      rule = "lam";
+      iv_push(&P, tyFact(t->u.c.b)); iv_push(&P, cert_get(tb, cb));
+      break;
+    }
+    case K_PI: {
+      Term *d = varTy(t->u.c.a), *b = t->u.c.b;
+      rule = "pi";
+      iv_push(&P, tyFact(d)); iv_push(&P, whnfFact(tyOf(d))); iv_push(&P, tyFact(b)); iv_push(&P, whnfFact(tyOf(b)));
+      break;
+    }
+    case K_LET: rule = "let"; iv_push(&P, tyFact(t->u.c.b)); break;
+    case K_PROJ: {
+      Term *e = t->u.pj.e;
+      rule = "proj";
+      iv_push(&P, tyFact(e)); iv_push(&P, whnfFact(tyOf(e)));
+      Spine s = spine(whnf(tyOf(e)));
+      iv_cat(&P, constMems(s.h, s.args, s.n));
+      IVec st = {0};
+      projTypeF(t->u.pj.s, t->x, e, &st);
+      iv_cat(&P, st);
+      break;
+    }
+  }
+  cert_typing(rule, t, u, P.v, P.n);
+  srelease(m);
+}
+static Term *infer(Term *t) { Term *u = infer0(t); if (cert_on) tyCert(t, u); return u; }
+
+/* the type of field i of e, a structure s; with the whnf facts of the walk (certificates) */
+static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
+  size_t m = smark();
+  Term *ety = whnf(tyOf(e));
+  Spine sp = spine(ety);
+  if (sp.h->kind != K_CONST) err("projection of a non-structure");
+  int I = sp.h->x; LevelList *ls = sp.h->u.ls;
+  if (I != s) err("projection: wrong structure");
+  CDecl *di = lookup(I);
+  if (di && di->kind == C_IND && di->nctors == 1 && !lookup(di->ctors[0])) raise_unknown(di->ctors[0]);
+  int ctor, nf;
+  CDecl *sd = structLike(I, &ctor, &nf);
+  if (!sd) err("projection of a non-structure-like type");
+  if (!(i < nf && sp.n == sd->np)) err("projection: bad index or parameters");
+  Term **notes = NULL; int nn = 0, cn = 0;
+  Term *t = constType(ctor, ls);
+  int k = 0, ai = 0;
+  Term *r;
+  for (;;) {
+    if (cert_on) {
+      if (nn == cn) { cn = cn ? 2 * cn : 16; Term **x = salloc(cn * sizeof(Term *)); if (nn) memcpy(x, notes, nn * sizeof(Term *)); notes = x; }
+      notes[nn++] = t;
+    }
+    Term *w = whnf(t);
+    if (w->kind != K_PI) err("projection: constructor type");
+    Term *v = w->u.c.a, *b = w->u.c.b;
+    if (ai < sp.n) { t = inst1(b, v, sp.args[ai]); ai++; }
+    else if (k == i) { r = varTy(v); break; }
+    else { t = inst1(b, v, mkProj(s, k, e)); k++; }
+  }
+  if (cert_on) {
+    /* the whnf facts of the walk (made in certificate mode even when not asked for, as in SML) */
+    int *fs = xmalloc((nn ? nn : 1) * sizeof(int));
+    for (int j = 0; j < nn; j++) fs[j] = whnfFact(notes[j]);
+    srelease(m);
+    if (steps) for (int j = 0; j < nn; j++) iv_push(steps, fs[j]);
+    free(fs);
+    return r;
+  }
+  srelease(m);
+  return r;
+}
+
+bool isProp(Term *t) {
+  Handler h; volatile bool r = false;
+  if (TRY(h)) { r = lv_isZeroL(sortOf(tyOf(t))); try_pop(&h); }
+  else { if (g_ex != EX_TYPE) rethrow(); r = false; }
+  return r;
+}
+
+/* ---------------- weak head normal forms ---------------- */
+static bool whnfCoreFinal(Term *t) {
+  switch (t->kind) {
+    case K_SORT: case K_PI: case K_LAM: case K_LIT: case K_CONST: return true;
+    case K_VAR: return t->u.c.b == NULL;
+    default: return false;
+  }
+}
+static Term *whnfStep(Term *t);
+typedef struct { Term **v; int n, cap; } TVec;
+static void tv_push(TVec *v, Term *x) {
+  if (v->n == v->cap) { int nc = v->cap ? 2 * v->cap : 16; Term **nv = salloc(nc * sizeof(Term *)); if (v->n) memcpy(nv, v->v, v->n * sizeof(Term *)); v->v = nv; v->cap = nc; }
+  v->v[v->n++] = x;
+}
+Term *whnfCore(Term *t) {
+  if (whnfCoreFinal(t)) return t;
+  Term *r;
+  if (tfind(&whnfCoreE, &whnfCoreC, t->id, &r)) { cWhnfCore.h++; return r; }
+  cWhnfCore.m++;
+  size_t m = smark();
+  TVec trail = {0};
+  if (cert_on) tv_push(&trail, t);
+  Term *u = t;
+  for (;;) {
+    if (whnfCoreFinal(u)) { r = u; break; }
+    Term *c;
+    if (u != t && tfind(&whnfCoreE, &whnfCoreC, u->id, &c)) { inheritTy(u, c); r = c; if (cert_on) tv_push(&trail, c); break; }
+    Term *u2 = whnfStep(u);
+    if (!u2) { r = u; break; }
+    inheritTy(u, u2);
+    if (cert_on) tv_push(&trail, u2);
+    u = u2;
+  }
+  if (cert_on) cert_chain(trail.v, trail.n);
+  srelease(m);
+  tstore(&whnfCoreE, &whnfCoreC, isEnv(t), t->id, r);
+  return r;
+}
+
+static Term *projOfCtor(int i, Term *c) {
+  Term *r = NULL;
+  size_t m = smark();
+  Spine s = spine(c);
+  CDecl *d = ctorInfo(s.h);
+  if (d && s.n == d->np + d->nf) {
+    if (d->np + i >= s.n || i < 0) raise_subscript();
+    r = s.args[d->np + i];
+  }
+  srelease(m);
+  return r;
+}
+static Term *reduceProj(Term *t, int i, Term *e) {
+  Term *w = whnf(e);
+  Term *r = projOfCtor(i, w);
+  if (r && cert_on) {
+    size_t m = smark();
+    IVec P = {0};
+    iv_push(&P, cert_get(e, w));
+    Spine s = spine(w);
+    iv_cat(&P, constMems(s.h, s.args, s.n));
+    cert_eq("proj", t, r, P.v, P.n, NULL, 0, NULL, 0);
+    srelease(m);
+  }
+  return r;
+}
+static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
+  if (n <= qi) return NULL;
+  Term *m0 = whnf(args[qi]);
+  size_t mk_ = smark();
+  Spine s = spine(m0);
+  Term *r = NULL;
+  if (s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) {
+    r = mkApps(mkApp(args[fi], s.args[2]), args + qi + 1, n - qi - 1);
+    if (cert_on) { int p = cert_get(args[qi], m0); cert_eq("quot", mkApps(f, args, n), r, &p, 1, NULL, 0, NULL, 0); }
+  }
+  srelease(mk_);
+  return r;
+}
+static Term *natLitToCtor(Term *lit) {
+  if (mpz_sgn(lit->u.n) == 0) return mkConst(nZero, ll_empty);
+  mpz_t k; mpz_init(k); mpz_sub_ui(k, lit->u.n, 1);
+  Term *l = mkLit(k); mpz_clear(k);
+  return mkApp(mkConst(nSucc, ll_empty), l);
+}
+static Term *toCtorWhenK(CDecl *rec, Term *major) {
+  if (rec->recInd < 0 || rec->nrules != 1) return major;
+  int I = rec->recInd, ctor = rec->rules[0].ctor;
+  Term *ty = whnf(tyOf(major));
+  size_t m = smark();
+  Spine s = spine(ty);
+  CDecl *di = lookup(I);
+  Term *res = major;
+  if (s.h->kind == K_CONST && di && di->kind == C_IND) {
+    if (!(s.h->x != I || s.n < di->np)) {
+      Term *mm = mkApps(mkConst(ctor, s.h->u.ls), s.args, di->np);
+      if (defeq(ty, tyOf(mm))) {
+        if (cert_on) {
+          IVec P = {0};
+          int l[2]; l[0] = cert_get(tyOf(major), ty); l[1] = cert_get(ty, tyOf(mm));
+          iv_push(&P, cert_trans(l, 2)); iv_push(&P, tyFact(major)); iv_push(&P, tyFact(mm));
+          iv_push(&P, tyFact(tyOf(major))); iv_push(&P, whnfFact(tyOf(tyOf(major))));
+          cert_eq("pirr", major, mm, P.v, P.n, NULL, 0, NULL, 0);
+        }
+        res = mm;
+      }
+    }
+  }
+  srelease(m);
+  return res;
+}
+static Term *toCtorWhenStruct(int I, Term *major) {
+  int ctor, nf;
+  CDecl *d = structLike(I, &ctor, &nf);
+  if (!d) return major;
+  Term *ty = whnf(tyOf(major));
+  size_t m = smark();
+  Spine s = spine(ty);
+  Term *res = major;
+  if (s.h->kind == K_CONST) {
+    if (!(s.h->x != I || s.n != d->np || isProp(ty))) {
+      Term **as = salloc((s.n + nf + 1) * sizeof(Term *));
+      for (int j = 0; j < s.n; j++) as[j] = s.args[j];
+      for (int j = 0; j < nf; j++) as[s.n + j] = mkProj(I, j, major);
+      Term *mm = mkApps(mkConst(ctor, s.h->u.ls), as, s.n + nf);
+      if (cert_on) { int p[2]; p[0] = tyFact(major); p[1] = whnfFact(tyOf(major)); cert_eq("etaCtor", major, mm, p, 2, NULL, 0, NULL, 0); }
+      inheritTy(major, mm);
+      res = mm;
+    }
+  }
+  srelease(m);
+  return res;
+}
+static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
+  int majorIdx = rec->np + rec->nmot + rec->nmin + rec->ni;
+  if (n <= majorIdx) return NULL;
+  Term *major0 = args[majorIdx];
+  Term *major1 = rec->k ? toCtorWhenK(rec, major0) : major0;
+  Term *major2 = whnf(major1);
+  Term *major3 = major2->kind == K_LIT ? natLitToCtor(major2) : major2;
+  if (cert_on) cert_eq("natLit", major2, major3, NULL, 0, NULL, 0, NULL, 0);
+  Term *major = rec->recInd >= 0 ? (isCtorApp(major3) ? major3 : toCtorWhenStruct(rec->recInd, major3)) : major3;
+  size_t m = smark();
+  Spine ms = spine(major);
+  Term *r = NULL;
+  if (ms.h->kind == K_CONST) {
+    Rule *rule = NULL;
+    for (int j = 0; j < rec->nrules; j++) if (rec->rules[j].ctor == ms.h->x) { rule = &rec->rules[j]; break; }
+    if (rule && ms.n >= rule->nf) {
+      uint64_t key = pair_key(rule->rhs->id, f->id);
+      Term *rhs2;
+      if (!tfind(&unfoldE, &unfoldC, key, &rhs2)) {
+        LSubst *s = levelSubst(rec->lps, rec->nlps, ls);
+        rhs2 = instLevels(s, rec->nlps, rule->rhs);
+        tstore(&unfoldE, &unfoldC, isEnv(f), key, rhs2);
+      }
+      int npre = rec->np + rec->nmot + rec->nmin;
+      Term **pa = salloc((npre + rule->nf + 1) * sizeof(Term *));
+      for (int j = 0; j < npre; j++) pa[j] = args[j];
+      for (int j = 0; j < rule->nf; j++) pa[npre + j] = ms.args[ms.n - rule->nf + j];
+      r = mkApps(beta(rhs2, pa, npre + rule->nf), args + majorIdx + 1, n - majorIdx - 1);
+      if (cert_on) {
+        Term *t = mkApps(f, args, n);
+        IVec P = {0};
+        Term *ch[5] = {major0, major1, major2, major3, major};
+        iv_push(&P, cert_chain(ch, 5));
+        iv_push(&P, tyFact(t));
+        iv_cat(&P, constMems(f, args, majorIdx));
+        iv_cat(&P, constMems(ms.h, ms.args, ms.n));
+        int nums[2] = {rule->nf, majorIdx};
+        cert_eq("iota", t, r, P.v, P.n, NULL, 0, nums, 2);
+      }
+    }
+  }
+  srelease(m);
+  return r;
+}
+static Term *reduceRec(Term *f, Term **args, int n) {
+  if (f->kind != K_CONST) return NULL;
+  CDecl *d = lookup(f->x);
+  if (!d) return NULL;
+  if (d->kind == C_REC) return iota(d, f, f->u.ls, args, n);
+  if (d->kind == C_QUOT && d->quot == 2) return quotRed(f, args, n, 5, 3);
+  if (d->kind == C_QUOT && d->quot == 3) return quotRed(f, args, n, 4, 3);
+  return NULL;
+}
+
+/* one step of whnf_core, or NULL */
+static Term *whnfStep(Term *t) {
+  tick();
+  switch (t->kind) {
+    case K_VAR:
+      if (t->u.c.b) { if (cert_on) cert_eq("zeta", t, t->u.c.b, NULL, 0, NULL, 0, NULL, 0); return t->u.c.b; }
+      return NULL;
+    case K_LET: {
+      Term *r = inst1(t->u.c.b, t->u.c.a, varVal(t->u.c.a));
+      if (cert_on) cert_eq("zeta", t, r, NULL, 0, NULL, 0, NULL, 0);
+      return r;
+    }
+    case K_PROJ: return reduceProj(t, t->x, t->u.pj.e);
+    case K_APP: {
+      size_t m = smark();
+      Spine s = spine(t);
+      Term *f0 = s.h, *f = whnfCore(f0), *r;
+      if (f->kind == K_LAM) {
+        r = beta(f, s.args, s.n);
+        if (cert_on) {
+          Term *t2 = mkApps(f, s.args, s.n);
+          int p = cert_get(f0, f), nums = s.n;
+          cert_eq("congFun", t, t2, &p, 1, NULL, 0, &nums, 1);
+          IVec bm = betaMems(f, s.args, s.n);
+          cert_eq("beta", t2, r, bm.v, bm.n, NULL, 0, NULL, 0);
+          Term *ch[3] = {t, t2, r};
+          cert_chain(ch, 3);
+        }
+      } else if (f == f0) r = reduceRec(f, s.args, s.n);
+      else {
+        r = mkApps(f, s.args, s.n);
+        if (cert_on) { int p = cert_get(f0, f), nums = s.n; cert_eq("congFun", t, r, &p, 1, NULL, 0, &nums, 1); }
+      }
+      srelease(m);
+      return r;
+    }
+    default: return NULL;
+  }
+}
+
+/* the value of a Nat literal or Nat.zero after whnf */
+static bool natValue(Term *t, mpz_t out) {
+  Term *w = whnf(t);
+  if (w->kind == K_LIT) { mpz_set(out, w->u.n); return true; }
+  if (w->kind == K_CONST && w->u.ls->n == 0 && w->x == nZero) { mpz_set_ui(out, 0); return true; }
+  return false;
+}
+static long log2z(const mpz_t x) { return mpz_sgn(x) <= 0 ? 0 : (long)mpz_sizeinbase(x, 2) - 1; }
+static Term *reduceNat0(Term *t) {
+  if (freeLocals(t)) return NULL;
+  size_t m = smark();
+  Spine s = spine(t);
+  Term *r = NULL;
+  Term *h = s.h;
+  if (h->kind == K_CONST && h->u.ls->n == 0) {
+    int c = h->x;
+    mpz_t x, y, z; mpz_inits(x, y, z, NULL);
+    if (s.n == 1) {
+      if (c == nSucc) { if (natValue(s.args[0], x)) { mpz_add_ui(z, x, 1); r = mkLit(z); } }
+      else if (c == nLog2) { if (natValue(s.args[0], x)) { mpz_set_ui(z, mpz_sgn(x) <= 0 ? 0 : log2z(x)); r = mkLit(z); } }
+    } else if (s.n == 2) {
+      bool bin = c == nAdd || c == nSub || c == nMul || c == nDiv || c == nMod || c == nGcd || c == nPow ||
+                 c == nLand || c == nLor || c == nXor || c == nShl || c == nShr;
+      bool pred = c == nBeq || c == nBle;
+      if (bin) {
+        if (natValue(s.args[0], x) && natValue(s.args[1], y)) {
+          if (log2z(x) > 1048576 || log2z(y) > 1048576)
+            printf("    [big nat] %s of %ld and %ld bits\n", name_str(c), log2z(x), log2z(y));
+          bool some = true;
+          if (c == nAdd) mpz_add(z, x, y);
+          else if (c == nSub) { if (mpz_cmp(x, y) > 0) mpz_sub(z, x, y); else mpz_set_ui(z, 0); }
+          else if (c == nMul) mpz_mul(z, x, y);
+          else if (c == nDiv) { if (mpz_sgn(y) == 0) mpz_set_ui(z, 0); else mpz_fdiv_q(z, x, y); }
+          else if (c == nMod) { if (mpz_sgn(y) == 0) mpz_set(z, x); else mpz_fdiv_r(z, x, y); }
+          else if (c == nGcd) mpz_gcd(z, x, y);
+          else if (c == nPow) {
+            if (mpz_cmp_ui(y, 16777216) > 0) some = false;
+            else {
+              unsigned long b = mpz_get_ui(y);
+              if (mpz_cmp_ui(x, 1) > 0 && (double)(log2z(x) + 1) * (double)b > 268435456.0) {
+                printf("    [big nat] Nat.pow of a %ld-bit number to the %lu\n", log2z(x) + 1, b);
+                cfg.bigNatStops++;
+                mpz_clears(x, y, z, NULL);
+                raise_timeout();
+              }
+              mpz_pow_ui(z, x, b);
+            }
+          }
+          else if (c == nLand) mpz_and(z, x, y);
+          else if (c == nLor) mpz_ior(z, x, y);
+          else if (c == nXor) mpz_xor(z, x, y);
+          else if (c == nShl) { if (mpz_cmp_ui(y, 16777216) > 0) some = false; else mpz_mul_2exp(z, x, mpz_get_ui(y)); }
+          else { if (mpz_cmp_ui(y, 16777216) > 0) mpz_set_ui(z, 0); else mpz_fdiv_q_2exp(z, x, mpz_get_ui(y)); }
+          if (some) {
+            if (mpz_sgn(z) > 0 && log2z(z) > 67108864) {
+              printf("    [big nat] %s: a result of %ld bits\n", name_str(c), log2z(z));
+              cfg.bigNatStops++;
+              mpz_clears(x, y, z, NULL);
+              raise_timeout();
+            }
+            r = mkLit(z);
+          }
+        }
+      } else if (pred) {
+        if (natValue(s.args[0], x) && natValue(s.args[1], y)) {
+          bool b = c == nBeq ? mpz_cmp(x, y) == 0 : mpz_cmp(x, y) <= 0;
+          r = mkConst(b ? nTrue : nFalse, ll_empty);
+        }
+      }
+    }
+    mpz_clears(x, y, z, NULL);
+  }
+  srelease(m);
+  return r;
+}
+/* in certificate mode: small arithmetic of structural definitions goes by the definitions */
+static bool certUnfoldsNat(Term *t) {
+  size_t m = smark();
+  Spine s = spine(t);
+  bool r = false;
+  if (s.h->kind == K_CONST && s.h->u.ls->n == 0) {
+    int c = s.h->x;
+    if ((c == nAdd || c == nSub || c == nMul || c == nPow || c == nBeq || c == nBle) && s.n == 2) {
+      mpz_t x; mpz_init(x);
+      bool small = true;
+      for (int j = 0; j < 2 && small; j++) small = natValue(s.args[j], x) && mpz_cmp_si(x, cfg.certNatUnfold) <= 0;
+      mpz_clear(x);
+      if (small && !freeLocals(t)) {
+        Term *q = reduceNat0(t);
+        if (q) r = q->kind == K_LIT ? mpz_cmp_si(q->u.n, cfg.certNatUnfold) <= 0 : true;
+      }
+    }
+  }
+  srelease(m);
+  return r;
+}
+static Term *reduceNat(Term *t) {
+  if (cert_on && cfg.certNatUnfold > 0 && certUnfoldsNat(t)) return NULL;
+  Term *r = reduceNat0(t);
+  if (r && cert_on) {
+    size_t m = smark();
+    Spine s = spine(t);
+    int *p = salloc((s.n ? s.n : 1) * sizeof(int));
+    for (int j = 0; j < s.n; j++) p[j] = whnfFact(s.args[j]);
+    cert_eq("nat", t, r, p, s.n, NULL, 0, NULL, 0);
+    srelease(m);
+  }
+  return r;
+}
+
+Term *whnf(Term *t) {
+  switch (t->kind) {
+    case K_SORT: case K_PI: case K_LAM: case K_LIT: return t;
+    case K_VAR: if (!t->u.c.b) return t; break;
+    default: break;
+  }
+  Term *r;
+  if (tfind(&whnfE, &whnfC, t->id, &r)) { cWhnf.h++; return r; }
+  cWhnf.m++;
+  size_t m = smark();
+  TVec trail = {0};
+  if (cert_on) tv_push(&trail, t);
+  Term *u = t;
+  for (;;) {
+    Term *t1 = whnfCore(u);
+    inheritTy(u, t1);
+    Term *x = reduceNat(t1);
+    if (x) { inheritTy(t1, x); if (cert_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
+    x = unfold(t1);
+    if (x) { if (cert_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
+    if (cert_on) tv_push(&trail, t1);
+    r = t1; break;
+  }
+  if (cert_on) cert_chain(trail.v, trail.n);
+  srelease(m);
+  tstore(&whnfE, &whnfC, isEnv(t), t->id, r);
+  return r;
+}
+
+/* ---------------- definitional equality ---------------- */
+static bool defeqCore(Term *t, Term *s);
+static bool ok0(const char *rule, Term *t, Term *s) { if (cert_on) cert_eq(rule, t, s, NULL, 0, NULL, 0, NULL, 0); return true; }
+static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert_eq(rule, t, s, P->v, P->n, NULL, 0, NULL, 0); return true; }
+static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
+
+extern bool g_ctrace;
+static bool defeq0(Term *t, Term *s) {
+  if (g_ctrace) printf("DEFEQ %u %u\n", t->id, s->id);
+  if (t == s) return true;
+  if (t->kind == K_SORT && s->kind == K_SORT) return lv_eq(t->u.l, s->u.l) && ok0("sort", t, s);
+  if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
+  uint32_t rt = repAll(t->id), rs = repAll(s->id);
+  if (rt == rs && cert_sameClass(t, s, ufParent)) { cDefeq.h++; return true; }
+  if (rt == rs) return defeqCore(t, s);
+  uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
+  if (im_find(&defeqE, key, &v) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
+  cDefeq.m++;
+  bool b = defeqCore(t, s);
+  if (b) {
+    if (envMode(isEnv(t) && isEnv(s)) && ufC.cnt == 0) {
+      uint32_t a = repE(t->id), c = repE(s->id);
+      if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufE, a, c); }
+    } else {
+      uint32_t a = repAll(t->id), c = repAll(s->id);
+      if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufC, a, c); }
+    }
+  } else {
+    if (envMode(isEnv(t) && isEnv(s))) im_insert(&defeqE, key, 0); else im_insert(&defeqC, key, 0);
+  }
+  return b;
+}
+bool defeq(Term *t, Term *s) { return defeq0(t, s); }
+
+static bool binderEq(Term *t, Term *v1, Term *b1, Term *s, Term *v2, Term *b2) {
+  if (!defeq(varTy(v1), varTy(v2))) return false;
+  Term *x, *c1, *c2;
+  if (v1 == v2) { x = v1; c1 = b1; c2 = b2; }
+  else if (!fvs_member(varId(v1), s->fvs)) { x = v1; c1 = b1; c2 = inst1(b2, v2, v1); }
+  else { x = mkVar(freshId(), varTy(v1), NULL); c1 = inst1(b1, v1, x); c2 = inst1(b2, v2, x); }
+  if (!defeq(c1, c2)) return false;
+  if (cert_on) {
+    int p[2]; p[0] = cert_get(varTy(v1), varTy(v2)); p[1] = cert_get(c1, c2);
+    cert_eq("binder", t, s, p, 2, &x, 1, NULL, 0);
+  }
+  return true;
+}
+/* -1: no answer */
+static int quick(Term *t, Term *s) {
+  if (t->kind == K_SORT && s->kind == K_SORT) return lv_eq(t->u.l, s->u.l) && ok0("sort", t, s);
+  if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
+  if ((t->kind == K_LAM && s->kind == K_LAM) || (t->kind == K_PI && s->kind == K_PI))
+    return binderEq(t, t->u.c.a, t->u.c.b, s, s->u.c.a, s->u.c.b);
+  return -1;
+}
+static bool lazyDelta(Term *t, Term *s);
+static bool defeqCore(Term *t, Term *s) {
+  tick();
+  int q = quick(t, s);
+  if (q >= 0) return q;
+  Term *ty = tyOf(t);
+  if (isProp(ty)) {
+    Term *ts = tyOf(s);
+    if (!defeq(ty, ts)) return false;
+    if (cert_on) {
+      size_t m = smark(); IVec P = {0};
+      iv_push(&P, cert_get(ty, tyOf(s))); iv_push(&P, tyFact(t)); iv_push(&P, tyFact(s));
+      iv_push(&P, tyFact(ty)); iv_push(&P, whnfFact(tyOf(ty)));
+      okP("pirr", t, s, &P); srelease(m);
+    }
+    return true;
+  }
+  Term *t1 = whnfCore(t), *s1 = whnfCore(s);
+  if (t1 != t || s1 != s) {
+    bool b;
+    if (t1 == s1) b = true;
+    else { int q2 = quick(t1, s1); b = q2 >= 0 ? q2 : lazyDelta(t1, s1); }
+    return b && okVia(t, s, t1, s1);
+  }
+  return lazyDelta(t1, s1);
+}
+static bool step(Term *t, Term *s) {
+  Term *t1 = whnfCore(t), *s1 = whnfCore(s);
+  bool b;
+  if (t1 == s1) b = true;
+  else { int q = quick(t1, s1); b = q >= 0 ? q : lazyDelta(t1, s1); }
+  return b && okVia(t, s, t1, s1);
+}
+static bool argsFirst(int h, Term *t, Term *s) {
+  if (h < abbrevHeight || cfg.abbrevArgs) return true;
+  if (cfg.argsRule == 1) return false;
+  if (cfg.argsRule == 2) return true;
+  Term *hd = headOf(t);
+  if (hd->kind != K_CONST) return true;
+  int c = hd->x;
+  uint64_t v;
+  bool r;
+  size_t m = smark();
+  if (cfg.instArgsSameFvs && im_find(&classProjs, (uint64_t)c, &v)) {
+    int j = (int)v;
+    Spine xs = spine(t), ys = spine(s);
+    r = xs.n <= j || ys.n <= j || fvs_equal(xs.args[j]->fvs, ys.args[j]->fvs);
+  } else if (!im_find(&inspects, (uint64_t)c, &v)) r = true;
+  else {
+    int k = (int)(int64_t)v;
+    if (k < 0) r = false;
+    else {
+      Spine xs = spine(t), ys = spine(s);
+      if (xs.n <= k || ys.n <= k) r = true;
+      else { Term *a = xs.args[k], *b = ys.args[k]; r = a == b || repAll(a->id) == repAll(b->id); }
+    }
+  }
+  srelease(m);
+  return r;
+}
+static bool levelsEq(LevelList *a, LevelList *b) {
+  int n = a->n < b->n ? a->n : b->n;
+  for (int i = 0; i < n; i++) if (!lv_eq(a->l[i], b->l[i])) return false;
+  return a->n == b->n;
+}
+static bool sameHeadArgs(Term *t, Term *s) {
+  size_t m = smark();
+  Spine xs = spine(t), ys = spine(s);
+  bool r = false;
+  if (xs.h->kind == K_CONST && ys.h->kind == K_CONST) {
+    r = xs.h->x == ys.h->x && xs.n == ys.n && levelsEq(xs.h->u.ls, ys.h->u.ls);
+    for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+    if (r && cert_on) {
+      ok0("levels", xs.h, ys.h);
+      IVec P = {0};
+      iv_push(&P, cert_get(xs.h, ys.h));
+      for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+      okP("congApp", t, s, &P);
+    }
+  }
+  srelease(m);
+  return r;
+}
+static bool stepBoth(Term *t, Term *s) { Term *t2 = unfold(t); Term *s2 = unfold(s); return step(t2, s2) && okVia(t, s, t2, s2); }
+static bool stepL(Term *t, Term *s) { Term *t2 = unfold(t); return step(t2, s) && okVia(t, s, t2, s); }
+static bool stepR(Term *t, Term *s) { Term *s2 = unfold(s); return step(t, s2) && okVia(t, s, t, s2); }
+static bool stuck(Term *t, Term *s);
+static bool lazyDelta(Term *t, Term *s) {
+  Term *x = reduceNat(t);
+  if (x) return defeq(x, s) && okVia(t, s, x, s);
+  x = reduceNat(s);
+  if (x) return defeq(t, x) && okVia(t, s, t, x);
+  int ht, hs;
+  bool dt = deltaHeight(t, &ht), ds = deltaHeight(s, &hs);
+  if (!dt && !ds) return stuck(t, s);
+  if (dt && !ds) return stepL(t, s);
+  if (!dt && ds) return stepR(t, s);
+  if (ht < hs) return stepR(t, s);
+  if (hs < ht) return stepL(t, s);
+  if (argsFirst(ht, t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
+  return stepBoth(t, s);
+}
+static bool stuckWhnf(Term *t, Term *s);
+static bool stuck(Term *t, Term *s) {
+  if (t->kind == K_CONST && s->kind == K_CONST) {
+    if (t->x == s->x && levelsEq(t->u.ls, s->u.ls) && ok0("levels", t, s)) return true;
+  } else if (t->kind == K_PROJ && s->kind == K_PROJ) {
+    if (t->x == s->x && defeq(t->u.pj.e, s->u.pj.e)) {
+      if (cert_on) { int p = cert_get(t->u.pj.e, s->u.pj.e); cert_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0); }
+      return true;
+    }
+  }
+  Term *t2 = whnfCore(t), *s2 = whnfCore(s);
+  if (t2 != t || s2 != s) return defeq(t2, s2) && okVia(t, s, t2, s2);
+  return stuckWhnf(t, s);
+}
+static bool appEq(Term *t, Term *s) {
+  if (t->kind != K_APP || s->kind != K_APP) return false;
+  size_t m = smark();
+  Spine xs = spine(t), ys = spine(s);
+  bool r = xs.n == ys.n && defeq(xs.h, ys.h);
+  for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+  if (r && cert_on) {
+    IVec P = {0};
+    iv_push(&P, cert_get(xs.h, ys.h));
+    for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+    okP("congApp", t, s, &P);
+  }
+  srelease(m);
+  return r;
+}
+static bool etaExp(Term *t, Term *s) {
+  if (t->kind != K_LAM || s->kind == K_LAM) return false;
+  Term *v = t->u.c.a, *b = t->u.c.b;
+  Term *ts = tyOf(s), *w0 = whnf(ts);
+  if (w0->kind != K_PI) return false;
+  Term *w = w0->u.c.a;
+  if (!defeq(varTy(v), varTy(w))) return false;
+  Term *x, *c, *sx;
+  if (!fvs_member(varId(v), s->fvs)) { x = v; c = b; sx = mkApp(s, v); }
+  else { x = mkVar(freshId(), varTy(v), NULL); c = inst1(b, v, x); sx = mkApp(s, x); }
+  if (!defeq(c, sx)) return false;
+  if (cert_on) {
+    int p[3]; p[0] = cert_get(ts, w0); p[1] = cert_get(varTy(v), varTy(w)); p[2] = cert_get(c, sx);
+    cert_eq("eta", t, s, p, 3, &x, 1, NULL, 0);
+  }
+  return true;
+}
+static bool etaStruct(Term *t, Term *s) {
+  size_t m = smark();
+  Spine sp = spine(s);
+  CDecl *ci = ctorInfo(sp.h);
+  bool r = false;
+  if (ci) {
+    int ctor, nf;
+    if (structLike(ci->ind, &ctor, &nf)) {
+      int ind = ci->ind, np = ci->np; nf = ci->nf;
+      if (sp.n == np + nf) {
+        Term *tt = tyOf(t), *ts = tyOf(s);
+        r = defeq(tt, ts);
+        for (int j = 0; r && j < nf; j++) r = defeq(mkProj(ind, j, t), sp.args[np + j]);
+        if (r && cert_on) {
+          IVec P = {0};
+          iv_push(&P, cert_get(tyOf(t), tyOf(s)));
+          for (int j = 0; j < nf; j++) iv_push(&P, cert_get(mkProj(ind, j, t), sp.args[np + j]));
+          okP("etaStruct", t, s, &P);
+        }
+      }
+    }
+  }
+  srelease(m);
+  return r;
+}
+static bool natSucc(Term *t, Term *s) {
+  if (t->kind != K_LIT) return false;
+  size_t m = smark();
+  Spine sp = spine(s);
+  bool r = false;
+  if (sp.h->kind == K_CONST && sp.h->u.ls->n == 0) {
+    if (sp.n == 1) {
+      if (sp.h->x == nSucc && mpz_sgn(t->u.n) > 0) {
+        mpz_t k; mpz_init(k); mpz_sub_ui(k, t->u.n, 1); Term *l = mkLit(k); mpz_clear(k);
+        if (defeq(l, sp.args[0])) {
+          if (cert_on) {
+            /* the literal made again, as the SML premise does */
+            mpz_t k2; mpz_init(k2); mpz_sub_ui(k2, t->u.n, 1); Term *l2 = mkLit(k2); mpz_clear(k2);
+            int p = cert_get(l2, sp.args[0]); cert_eq("natSucc", t, s, &p, 1, NULL, 0, NULL, 0);
+          }
+          r = true;
+        }
+      }
+    } else if (sp.n == 0) r = sp.h->x == nZero && mpz_sgn(t->u.n) == 0 && ok0("natLit", t, s);
+  }
+  srelease(m);
+  return r;
+}
+static bool unitLike(Term *t, Term *s) {
+  Term *ty = whnf(tyOf(t));
+  Term *h = headOf(ty);
+  if (h->kind != K_CONST) return false;
+  int ctor, nf;
+  if (!structLike(h->x, &ctor, &nf) || nf != 0) return false;
+  if (!defeq(ty, tyOf(s))) return false;
+  if (cert_on) {
+    int p[4]; p[0] = whnfFact(tyOf(t)); p[1] = cert_get(ty, tyOf(s)); p[2] = tyFact(t); p[3] = tyFact(s);
+    cert_eq("unit", t, s, p, 4, NULL, 0, NULL, 0);
+  }
+  return true;
+}
+static bool stuckWhnf(Term *t, Term *s) {
+  return appEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
+         natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
+}

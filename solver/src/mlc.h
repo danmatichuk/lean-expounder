@@ -1,0 +1,281 @@
+/* mlcheck in C: shared declarations. A port of the Standard ML sources in ../ (util.sml,
+   config.sml, level.sml, term.sml, cert.sml, tc.sml, inductive.sml, loader.sml, main.sml); the
+   comments there describe the algorithms, which are kept one to one. */
+#ifndef MLC_H
+#define MLC_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <gmp.h>
+
+/* ---------------- exceptions (SML: TypeError, Unknown, Timeout, Subscript, Fail) ---------------- */
+enum { EX_TYPE = 1, EX_UNKNOWN, EX_TIMEOUT, EX_SUBSCRIPT, EX_FAIL };
+typedef struct Handler { void *jb[5]; struct Handler *prev; size_t smark; } Handler;
+extern Handler *g_handler;
+extern int g_ex;            /* kind of the exception in flight */
+extern char *g_exmsg;       /* its message (TypeError, Fail), malloc'd */
+extern int g_exconst;       /* its constant (Unknown) */
+void try_push(Handler *h);
+void try_pop(Handler *h);
+#define TRY(h) (try_push(&(h)), __builtin_setjmp((h).jb) == 0)
+_Noreturn void throw_ex(int kind);
+_Noreturn void rethrow(void);
+_Noreturn void err(const char *msg);
+_Noreturn void errf(const char *fmt, ...);
+_Noreturn void raise_unknown(int c);
+_Noreturn void raise_timeout(void);
+_Noreturn void raise_subscript(void);
+_Noreturn void raise_fail(const char *msg);
+_Noreturn void fatal(const char *fmt, ...);
+
+/* ---------------- memory ---------------- */
+/* scratch: a LIFO arena for what a call allocates and drops on return (SML lists, memo tables);
+   a handler restores its mark */
+void *salloc(size_t n);
+size_t smark(void);
+void srelease(size_t m);
+/* permanent: never freed */
+void *palloc(size_t n);
+void *xmalloc(size_t n);
+void *xcalloc(size_t n, size_t m);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+extern size_t g_palloc_bytes;
+
+/* growable string */
+typedef struct { char *s; size_t n, cap; } Str;
+void str_init(Str *b);
+void str_add(Str *b, const char *s);
+void str_addn(Str *b, const char *s, size_t n);
+void str_addf(Str *b, const char *fmt, ...);
+void str_free(Str *b);
+
+/* ---------------- hash maps ---------------- */
+/* integer keys (as IHT): insert overwrites (SML: shadows; find returns the newest) and counts,
+   update replaces */
+typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch; } IMap;
+void im_init(IMap *m, uint32_t cap);
+void im_init_s(IMap *m, uint32_t cap);   /* in the scratch arena */
+bool im_find(const IMap *m, uint64_t key, uint64_t *val);
+void im_insert(IMap *m, uint64_t key, uint64_t val);
+void im_update(IMap *m, uint64_t key, uint64_t val);
+void im_clear(IMap *m);
+void im_free(IMap *m);
+static inline uint64_t im_count(const IMap *m) { return m->cnt; }
+/* two-word keys */
+typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; } KMap;
+void km_init(KMap *m, uint32_t cap);
+bool km_find(const KMap *m, uint64_t k1, uint64_t k2, uint64_t *val);
+void km_insert(KMap *m, uint64_t k1, uint64_t k2, uint64_t val);
+void km_clear(KMap *m);
+static inline uint64_t mix64(uint64_t x) {
+  x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL; x ^= x >> 27; x *= 0x94d049bb133111ebULL; x ^= x >> 31; return x;
+}
+static inline uint64_t pair_key(uint64_t a, uint64_t b) { return (a << 32) | (b & 0xffffffffULL); }
+
+/* ---------------- names ---------------- */
+int name_intern(const char *s);
+int name_intern_n(const char *s, size_t n);
+const char *name_str(int i);
+
+/* ---------------- config ---------------- */
+typedef struct {
+  double declTime;
+  long tempLimit, envCacheLimit, nodeLimit;
+  bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
+  int argsRule;            /* 0 table, 1 lean, 2 all */
+  int errDepth;
+  long certNatUnfold;
+  long clears, envClears, retried, retryFail, stackStops, nodeStops, bigNatStops, heapStops;
+  long declNodes;
+  size_t stackLimit, heapLimit;
+} Config;
+extern Config cfg;
+extern bool g_has_deadline;
+extern double g_deadline;
+extern uint64_t g_ticks;
+extern char *g_stack_base;
+double now_sec(void);
+void tick_check(void);
+static inline void tick(void) {
+  g_ticks++;
+  if ((size_t)(g_stack_base - (char *)__builtin_frame_address(0)) > cfg.stackLimit && g_has_deadline) {
+    cfg.stackStops++; raise_timeout();
+  }
+  if ((g_ticks & 4095) == 0) tick_check();
+}
+
+/* ---------------- levels ---------------- */
+enum { L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM };
+typedef struct Level { int id; uint8_t kind; bool hp; struct Level *a, *b; int p; } Level;
+typedef struct LevelList { int n; uint32_t hash; Level *l[]; } LevelList;
+extern Level *lv_zero;
+void level_init(void);
+Level *lv_mk(int kind, Level *a, Level *b, int p);
+static inline Level *lv_succ(Level *a) { return lv_mk(L_SUCC, a, NULL, 0); }
+static inline Level *lv_max(Level *a, Level *b) { return lv_mk(L_MAX, a, b, 0); }
+static inline Level *lv_imax(Level *a, Level *b) { return lv_mk(L_IMAX, a, b, 0); }
+static inline Level *lv_param(int p) { return lv_mk(L_PARAM, NULL, NULL, p); }
+typedef struct { int p; Level *l; } LSubst;
+Level *lv_inst(const LSubst *s, int n, Level *l);
+bool lv_isZero(Level *l);
+bool lv_leq(Level *a, Level *b);
+bool lv_eq(Level *a, Level *b);
+bool lv_isZeroL(Level *l);
+void lv_toString(Str *b, Level *l);
+int lv_params(Level *l, int **out);   /* scratch */
+LevelList *ll_intern(Level **ls, int n);
+extern LevelList *ll_empty;
+
+/* ---------------- variable sets (sorted ids) ---------------- */
+typedef struct Fvs { int32_t n; int32_t v[]; } Fvs;   /* NULL: empty */
+static inline int fvs_len(const Fvs *f) { return f ? f->n : 0; }
+Fvs *fvs_single(int32_t i);
+Fvs *fvs_union(Fvs *a, Fvs *b);
+Fvs *fvs_remove(int32_t i, Fvs *a);
+bool fvs_member(int32_t i, const Fvs *a);
+bool fvs_subset(const Fvs *a, const Fvs *b);
+bool fvs_equal(const Fvs *a, const Fvs *b);
+Fvs *fvs_from(const int32_t *v, int n);   /* sorted, distinct */
+Fvs *fvs_copy(const Fvs *a);
+extern bool g_fvs_scratch;
+
+/* ---------------- terms ---------------- */
+enum { K_SORT, K_CONST, K_VAR, K_APP, K_LAM, K_PI, K_LET, K_LIT, K_PROJ };
+typedef struct Term Term;
+struct Term {
+  uint32_t id, hash;
+  uint8_t kind, gen, lp, pad;
+  int32_t x;            /* var id, proj field, const name */
+  Term *ty;             /* the type slot */
+  Fvs *fvs;
+  union {
+    struct { Term *a, *b; } c;           /* app f a, binders v b, var ty val */
+    struct { Term *e; int32_t s; } pj;   /* proj: structure name s, field x */
+    Level *l;                            /* sort */
+    LevelList *ls;                       /* const */
+    __mpz_struct n[1];                   /* lit */
+  } u;
+};
+#define T_KIND(t) ((t)->kind)
+static inline uint32_t tid(const Term *t) { return t->id; }
+static inline bool isPerm(const Term *t) { return t->gen == 2; }
+static inline bool isEnv(const Term *t) { return t->gen >= 1; }
+static inline int32_t varId(const Term *v) { return v->x; }
+static inline Term *varTy(const Term *v) { return v->u.c.a; }
+static inline Term *varValOpt(const Term *v) { return v->u.c.b; }
+Term *varVal(Term *v);
+extern uint64_t g_built, g_found;
+extern bool g_can_free;
+void term_init(void);
+Term *mkSort(Level *l);
+Term *mkConst(int c, LevelList *ls);
+Term *mkConstL(int c, Level **ls, int n);
+Term *mkVar(int32_t i, Term *ty, Term *val);
+Term *mkApp(Term *f, Term *a);
+Term *mkLam(Term *v, Term *b);
+Term *mkPi(Term *v, Term *b);
+Term *mkLet(Term *v, Term *b);
+Term *mkLit(const mpz_t n);
+Term *mkLitUi(unsigned long n);
+Term *mkProj(int s, int i, Term *e);
+Term *mkApps(Term *f, Term **args, int n);
+Term *lookupApp(Term *f, Term *a);        /* existing nodes only (checked constructors) */
+Term *lookupVar(int32_t i, Term *ty, Term *val);
+Term *lookupPi(Term *v, Term *b);
+Term *lookupProj(int s, int i, Term *e);
+int children(Term *t, Term *out[2]);
+typedef struct { Term *h; Term **args; int n; } Spine;
+Spine spine(Term *t);         /* args in scratch */
+Term *headOf(Term *t);
+void promote(Term *t);
+void promoteEnv(Term *t);
+void clearTemp(void);
+void clearEnvGen(void);
+uint64_t envGenCount(void);
+uint64_t tempCount(void);
+uint64_t permCount(void);
+int32_t freshId(void);
+typedef struct { int32_t i; Term *t; } SigmaE;
+Term *substMany(const SigmaE *sig, int n, Term *t);
+Term *instLevels(const LSubst *s, int n, Term *t);
+void term_toString(Str *b, int depth, Term *t);
+char *term_str(int depth, Term *t);   /* malloc'd */
+void reclaim(void);
+size_t term_bytes(void);
+
+/* ---------------- environment and checker (tc.c) ---------------- */
+enum { C_AX, C_DEF, C_THM, C_OPQ, C_IND, C_CTOR, C_REC, C_QUOT };
+typedef struct { int ctor, nf; Term *rhs; } Rule;
+typedef struct CDecl {
+  int *lps; int nlps;
+  Term *ty;
+  int kind;
+  /* def */ Term *value; int height;
+  /* ind */ int np, ni; int *ctors; int nctors; bool isRec; Level *level;
+  /* ctor */ int ind, nf;
+  /* rec */ int nmot, nmin; bool k; Rule *rules; int nrules; int recInd;   /* -1: none */
+  /* quot */ int quot;
+} CDecl;
+CDecl *lookup(int c);
+CDecl *declOf(int c);
+void addDecl(int c, CDecl *d);
+extern IMap tc_classes;
+extern const int abbrevHeight;
+void tc_init(void);
+Term *tyOf(Term *t);
+Term *whnf(Term *t);
+Term *whnfCore(Term *t);
+bool defeq(Term *t, Term *s);
+Level *sortOf(Term *t);
+bool isProp(Term *t);
+Term *inst1(Term *b, Term *v, Term *a);
+Term *projType(int s, int i, Term *e);
+Term *constType(int c, LevelList *ls);
+int tyFact(Term *x);
+LSubst *levelSubst(const int *lps, int nlps, LevelList *ls);
+void clearCaches(void);
+void clearEnvCaches(void);
+uint64_t cacheEntries(void);
+uint64_t envEntries(void);
+void stats_report(void);
+
+/* ---------------- inductive types (ind.c) ---------------- */
+void checkRec(const int *block, int nblock, int name, const int *recLps, int nrecLps, Term *ty,
+              int np, int ni, int nmot, int nmin, bool k, Rule *rules, int nrules);
+
+/* ---------------- certificates (cert.c) ---------------- */
+extern bool cert_on;
+typedef struct { int *v; int n, cap; } IVec;
+void iv_push(IVec *v, int x);   /* scratch-backed growth */
+void cert_open(const char *path);
+void cert_close(void);
+bool cert_isDone(const char *name);
+extern long cert_skipped;
+int cert_refl(Term *t);
+int cert_sym(int i);
+int cert_miss(const char *rule, Term *a, Term *b);
+bool cert_find(Term *a, Term *b, int *out);
+int cert_get(Term *a, Term *b);
+int cert_trans(const int *l, int n);
+void cert_compress(uint32_t x, uint32_t p);
+int cert_chain(Term **l, int n);
+int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
+void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+bool cert_tyKnown(Term *t, int *out);
+void cert_via(Term *a, Term *b, Term *a1, Term *b1);
+typedef bool (*ParentFn)(uint32_t x, uint32_t *p);
+void cert_link(uint32_t a, Term *t, Term *s, ParentFn parentOf);
+bool cert_sameClass(Term *t, Term *s, ParentFn parentOf);
+void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots);
+
+/* ---------------- loader / driver ---------------- */
+void load_module(const char *path, const char *modName);
+typedef enum { O_OK, O_FAILED, O_TIMEDOUT, O_TRUSTED, O_NOPROOF, O_DEFERRED } OutKind;
+typedef struct { char *name; OutKind kind; char *msg; double secs; } Result;
+extern Result *g_results; extern int g_nresults, g_capresults;
+
+#endif
