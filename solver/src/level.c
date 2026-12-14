@@ -330,7 +330,12 @@ int rl_site = -1, rl_owner = -1;
 bool rl_wantBlame = false;
 static Con *cons = NULL; static long ncons = 0, capcons = 0;
 long rl_mark(void) { return ncons; }
-void rl_undo(long m) { if (rl_on && m < ncons) ncons = m; }
+/* rl_commit: a result that later checks reuse without running again (a link between two classes
+   of convertible terms) was stored: the constraints so far stay, though an enclosing attempt
+   fails. MLCHECK_RL_NOCOMMIT=1: as before (unsound: a reused equation without its constraint) */
+static long rlFloor = 0;
+void rl_commit(void) { static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOCOMMIT") ? 1 : 0; if (rl_on && !off) rlFloor = ncons; }
+void rl_undo(long m) { if (m < rlFloor) m = rlFloor; if (rl_on && m < ncons) { extern bool g_ctrace; if (g_ctrace) printf("UNDO %ld (%ld) floor %ld\n", m, ncons, rlFloor); ncons = m; } }
 static IMap applyMemo; static Level **solLevel = NULL;
 /* unknowns of earlier units stay in terms that the caches keep: they stand for their solutions */
 static Level **frozen = NULL; static long nfrozen = 0, capfrozen = 0; static long curBase = 0;
@@ -351,7 +356,7 @@ void rl_begin(void) {
   }
   for (int i = 0; i < nunk; i++) { free(sol[i].v); sol[i].v = NULL; sol[i].n = sol[i].cap = 0; }
   for (int i = 0; i < capLastCon; i++) lastCon[i] = -1;
-  nunk = 0; ncons = 0;
+  nunk = 0; ncons = 0; rlFloor = 0;
   free(seedOf); seedOf = NULL; nseedOf = 0;
   free(solLevel); solLevel = NULL;
 }
@@ -385,6 +390,7 @@ Level *rl_source_max(Level *l) {
 void rl_log(int kind, Level *l, Level *r) {
   if (ncons == capcons) { capcons = capcons ? 2 * capcons : 4096; cons = xrealloc(cons, capcons * sizeof(Con)); }
   cons[ncons].kind = kind; cons[ncons].l = l; cons[ncons].r = r; cons[ncons].site = rl_site; cons[ncons].owner = rl_owner; ncons++;
+  { extern bool g_ctrace; if (g_ctrace) { Str x; str_init(&x); lv_toString(&x, l); str_add(&x, kind ? " <= " : " = "); lv_toString(&x, r); printf("CON %ld %s\n", ncons - 1, x.s); str_free(&x); } }
 }
 
 /* a term of a normal form: a parameter (p >= 0), the constant (p = -1), or an atom (p <= -2): an

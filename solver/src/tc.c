@@ -348,6 +348,7 @@ static void placeTy(Term *r, Term *u) {
   else if (cfg.inProof && u->gen < r->gen) im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
   else { promoteEnv(u); r->ty = u; }
 }
+static void tyCert(Term *t, Term *u);
 /* r was reached from t by reduction: a known type of t is passed on */
 static void inheritTy(Term *t, Term *r) {
   if (t == r || !cfg.inheritTypes) return;
@@ -360,7 +361,9 @@ static void inheritTy(Term *t, Term *r) {
   if (cert_on && !fvs_subset(cert_vars(t), cert_vars(r))) return;
   if (cert_on) {
     int p[2], i;
-    p[0] = cert_tyKnown(t, &i) ? i : cert_miss("type", t, u);
+    /* t's type can be known without its fact: from an earlier module or unit whose facts are gone */
+    if (!cert_tyKnown(t, &i)) { tyCert(t, u); if (!cert_tyKnown(t, &i)) i = cert_miss("type", t, u); }
+    p[0] = i;
     p[1] = cert_get(t, r);
     cert_typing("conv", r, u, p, 2);
     /* a proof reached by reduction is marked, as tyCert marks one */
@@ -440,6 +443,7 @@ static Term *cheapBetaReduce(Term *e) {
 }
 
 /* ---------------- the type slot ---------------- */
+static int eagerTy(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_LAZY_TY") ? 0 : 1; return e; }
 static Term *infer(Term *t);
 
 Term *tyOf(Term *t) {
@@ -495,7 +499,7 @@ int tyFact(Term *x) {
   int i;
   if (cert_tyKnown(x, &i)) return i;
   /* the type is known from an earlier module, whose facts are gone */
-  if (g_cert_forget) { tyCert(x, u); if (cert_tyKnown(x, &i)) return i; }
+  if (g_cert_forget || !eagerTy()) { tyCert(x, u); if (cert_tyKnown(x, &i)) return i; }
   return cert_miss("type", x, x);
 }
 static int whnfFact(Term *x) { Term *w = whnf(x); return cert_get(x, w); }
@@ -523,9 +527,13 @@ int subFact(Term *inf, Term *exp) {
   } else if (wi->kind == K_PI && we->kind == K_PI && wi != we) {
     int p[2];
     p[0] = eqFact(varTy(we->u.c.a), varTy(wi->u.c.a));
-    Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
-    p[1] = subFact(wi->u.c.b, be);
-    Term *x = wi->u.c.a;
+    /* the variable both bodies are opened with: inf's, unless its number is free in exp (then it
+       would stand for two variables in the fact): a fresh one, as binderEq */
+    Term *x, *bi, *be;
+    if (we->u.c.a == wi->u.c.a && !fvs_member(varId(wi->u.c.a), wi->fvs)) { x = wi->u.c.a; bi = wi->u.c.b; be = we->u.c.b; }
+    else if (!fvs_member(varId(wi->u.c.a), we->fvs) && !fvs_member(varId(wi->u.c.a), wi->fvs)) { x = wi->u.c.a; bi = wi->u.c.b; be = inst1(we->u.c.b, we->u.c.a, x); }
+    else { x = mkVar(freshId(), varTy(wi->u.c.a), NULL); bi = inst1(wi->u.c.b, wi->u.c.a, x); be = inst1(we->u.c.b, we->u.c.a, x); }
+    p[1] = subFact(bi, be);
     core = cert_sub("subPi", wi, we, p, 2, &x, 1);
   } else return eqFact(exp, inf);
   int q[3]; q[0] = cert_get(inf, wi); q[1] = core; q[2] = cert_get(exp, we);
@@ -681,7 +689,18 @@ static void tyCert(Term *t, Term *u) {
   cert_typing(rule, t, u, P.v, P.n);
   srelease(m);
 }
-static Term *infer(Term *t) { Term *u = infer0(t); if (cert_on) tyCert(t, u); return u; }
+/* MLCHECK_LAZY_TY (Shade's, main tree): the typing fact of an inferred type is made only when
+   tyFact asks for it; made at every inference, nearly all were never written (99.7% in
+   Mathlib.LinearAlgebra.TensorProduct.Tower). A proof is still marked here, as tyCert marks one */
+static Term *infer(Term *t) {
+  Term *u = infer0(t);
+  if (cert_on) {
+    if (eagerTy()) tyCert(t, u);
+    else if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ) && isProp(u))
+      cert_markProof(t);
+  }
+  return u;
+}
 
 /* the type of field i of e, a structure s; with the whnf facts of the walk (certificates) */
 static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
@@ -730,6 +749,13 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
 void cert_typeOf(Term *t) {
   Handler h;
   if (TRY(h)) { tyOf(t); try_pop(&h); }
+}
+/* t is a proof: its type is a proposition (isProp(t) says that t is one) */
+bool isProof(Term *t) {
+  Handler h; volatile bool r = false;
+  if (TRY(h)) { Term *u = tyOf(t); try_pop(&h); r = isProp(u); }
+  else { if (g_ex != EX_TYPE) rethrow(); r = false; }
+  return r;
 }
 bool isProp(Term *t) {
   Handler h; volatile bool r = false;
@@ -1048,6 +1074,18 @@ static Term *eqnRed(Term *f, Term **args, int n) {
     for (int j = 0; j < na; j++) la[j] = args[j];
     la[na] = major;
     Term *lhs = mkApps(f, la, na + 1);
+    /* relevelling: the theorem's constructor has the heights the recursor's levels give it, the
+       term's its own: the same up to heights (constraints, or cumulative places), and the major
+       is rewritten to the theorem's */
+    if (rl_on && T && e.n == 3 && e.args[1] != lhs) {
+      Spine le = spine(e.args[1]);
+      bool same = le.h == f && le.n == na + 1;
+      for (int j = 0; same && j < na; j++) same = le.args[j] == args[j];
+      if (same && defeq(major, le.args[na])) {
+        if (cert_on) { int l[2]; l[0] = chain; l[1] = cert_get(major, le.args[na]); chain = cert_trans(l, 2); }
+        lhs = e.args[1];
+      }
+    }
     if (T && e.n == 3 && e.args[1] == lhs) {
       res = mkApps(e.args[2], args + na + 1, n - na - 1);
       eqRuleSteps++;
@@ -1382,6 +1420,7 @@ static bool defeq0(Term *t, Term *s) {
   bool b = defeqCore(t, s);
   if (!b) rl_undo(rlm);
   if (b) {
+    { extern void rl_commit(void); rl_commit(); }
     if (envMode(isEnv(t) && isEnv(s)) && ufC.cnt == 0) {
       uint32_t a = repE(t->id), c = repE(s->id);
       if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufE, a, c); }

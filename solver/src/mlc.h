@@ -39,10 +39,27 @@ size_t smark(void);
 void srelease(size_t m);
 /* permanent: never freed */
 void *palloc(size_t n);
+#ifdef MEMSITES
+void *ms_malloc(size_t n, const char *f, int l);
+void *ms_calloc(size_t n, size_t m, const char *f, int l);
+void *ms_realloc(void *p, size_t n, const char *f, int l);
+char *ms_strdup(const char *s, const char *f, int l);
+void ms_free(void *p);
+void ms_dump(void);
+#define xmalloc(n) ms_malloc(n, __FILE__, __LINE__)
+#define xcalloc(n, m) ms_calloc(n, m, __FILE__, __LINE__)
+#define xrealloc(p, n) ms_realloc(p, n, __FILE__, __LINE__)
+#define xstrdup(s) ms_strdup(s, __FILE__, __LINE__)
+#define malloc(n) ms_malloc(n, __FILE__, __LINE__)
+#define calloc(n, m) ms_calloc(n, m, __FILE__, __LINE__)
+#define realloc(p, n) ms_realloc(p, n, __FILE__, __LINE__)
+#define free(p) ms_free(p)
+#else
 void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t m);
 void *xrealloc(void *p, size_t n);
 char *xstrdup(const char *s);
+#endif
 extern size_t g_palloc_bytes;
 
 /* growable string */
@@ -56,8 +73,11 @@ void str_free(Str *b);
 /* ---------------- hash maps ---------------- */
 /* integer keys (as IHT): insert overwrites (SML: shadows; find returns the newest) and counts,
    update replaces */
-typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch; } IMap;
-void im_init(IMap *m, uint32_t cap);
+typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch; const char *sf; int sl; } IMap;
+void (im_init)(IMap *m, uint32_t cap);
+#ifdef MEMSITES
+#define im_init(m, c) ((m)->sf = __FILE__, (m)->sl = __LINE__, (im_init)(m, c))
+#endif
 void im_init_s(IMap *m, uint32_t cap);   /* in the scratch arena */
 bool im_find(const IMap *m, uint64_t key, uint64_t *val);
 void im_insert(IMap *m, uint64_t key, uint64_t val);
@@ -293,6 +313,7 @@ bool defeq(Term *t, Term *s);
 bool subtypeT(Term *inferred, Term *expected);
 Level *sortOf(Term *t);
 bool isProp(Term *t);
+bool isProof(Term *t);
 Term *inst1(Term *b, Term *v, Term *a);
 Term *projType(int s, int i, Term *e);
 Term *constType(int c, LevelList *ls);

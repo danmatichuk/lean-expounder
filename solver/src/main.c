@@ -17,7 +17,11 @@ static void realStr(char *buf, size_t n, double x) {
   o[k] = 0;
   if (!hasDot) snprintf(buf, n, "%s.0", o); else snprintf(buf, n, "%s", o);
 }
-static double memMB(void) { extern size_t g_scratch_bytes; if (getenv("MLCHECK_MEMDEBUG")) { extern size_t fvs_bytes(void); printf("[mem] fvs %.0f MB; ", fvs_bytes() / 1048576.0); } printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes) / 1048576.0; }
+static double memMB(void) { extern size_t g_scratch_bytes;
+#ifdef MEMSITES
+  ms_dump();
+#endif
+  if (getenv("MLCHECK_MEMDEBUG")) { extern size_t fvs_bytes(void); printf("[mem] fvs %.0f MB; ", fvs_bytes() / 1048576.0); } printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes) / 1048576.0; }
 
 int main(int argc, char **argv) {
   char here; g_stack_base = &here;

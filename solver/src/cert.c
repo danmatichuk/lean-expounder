@@ -22,6 +22,9 @@ static IMap eqF, tyF, linkF, reflF, symF, writtenT, writtenL, doneDecls, proofT,
 static long missing = 0, missingShown = 0, written = 0, reused = 0, transReused = 0, dirtyEq = 0;
 long cert_skipped = 0;
 static long lOff = 0, tOff = 0, fOff = 0;
+/* the facts forgotten within the module (cert_unitEnd): their numbers are not given again, the
+   table starts over; a fact's number in the file is its index + fOff + fEpoch */
+static long fEpoch = 0;
 
 static const char *R_REFL = "refl", *R_SYM = "sym", *R_TRANS = "trans", *R_MISSING = "missing";
 
@@ -109,6 +112,19 @@ static Fvs *hypsOf(const Fact *f) {
 
 /* MLCHECK_CERT_UNIT_FACTS=<n> (0: no limit): a unit of declarations (relevelling) that makes
    more facts than this fails, in place of filling the memory; the unit starts at cert_unit */
+/* the facts' own arrays (premises, auxiliary terms, numbers): in blocks that end with the module
+   when the facts do (MLCHECK_CERT_FORGET), else kept */
+typedef struct FBlock { struct FBlock *next; size_t used, size; } FBlock;
+static FBlock *fblocks = NULL;
+static void *falloc(size_t n) {
+  n = (n + 15) & ~(size_t)15;
+  if (!fblocks || fblocks->size - fblocks->used < n) {
+    size_t sz = n > (1u << 22) ? n : (1u << 22);
+    FBlock *b = xmalloc(sizeof(FBlock) + sz); b->next = fblocks; b->used = 0; b->size = sz; fblocks = b;
+  }
+  void *r = (char *)(fblocks + 1) + fblocks->used; fblocks->used += n; return r;
+}
+static void ffreeAll(void) { while (fblocks) { FBlock *b = fblocks; fblocks = b->next; free(b); } }
 static long unitFacts = -1; static int unitStart = 0;
 void cert_unit(void) { unitStart = nFacts; }
 static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums) {
@@ -128,9 +144,9 @@ static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *pre
   }
   Fact *f = &facts[nFacts];
   f->kind = kind; f->rule = rule; f->lhs = lhs; f->rhs = rhs;
-  f->nprem = np; f->prem = np ? palloc(np * sizeof(int)) : NULL; if (np) memcpy(f->prem, prem, np * sizeof(int));
-  f->naux = naux; f->aux = naux ? palloc(naux * sizeof(Term *)) : NULL; if (naux) memcpy(f->aux, aux, naux * sizeof(Term *));
-  f->nnums = nnums; f->nums = nnums ? palloc(nnums * sizeof(int)) : NULL; if (nnums) memcpy(f->nums, nums, nnums * sizeof(int));
+  f->nprem = np; f->prem = np ? falloc(np * sizeof(int)) : NULL; if (np) memcpy(f->prem, prem, np * sizeof(int));
+  f->naux = naux; f->aux = naux ? falloc(naux * sizeof(Term *)) : NULL; if (naux) memcpy(f->aux, aux, naux * sizeof(Term *));
+  f->nnums = nnums; f->nums = nnums ? falloc(nnums * sizeof(int)) : NULL; if (nnums) memcpy(f->nums, nums, nnums * sizeof(int));
   bool dirty;
   {
     size_t m = smark(); bool was = g_fvs_scratch; g_fvs_scratch = true;
@@ -268,7 +284,7 @@ static bool zeroProof(Term *t) {
     /* a proof without a typing fact (its type cached before the certificate) is one too: the
        declarations' terms have such nodes, which the facts' typings read as 0. One with a
        typing fact is one only as that fact was made (a proof's carries its type's sort) */
-    r = im_find(&proofT, t->id, NULL) || (!im_find(&tyF, t->id, NULL) && isProp(t));
+    r = im_find(&proofT, t->id, NULL) || (!im_find(&tyF, t->id, NULL) && isProof(t));
     /* provisional, for origins that lead back to t (levels instantiated back and forth) */
     im_update(&markM, t->id, r ? 1 : 2);
     if (r && im_find(&originM, t->id, &v)) r = zeroProof((Term *)(uintptr_t)v);
@@ -409,7 +425,78 @@ static void level(Level *l) {
   }
   pr(")\n");
 }
-static inline long tidS(Term *t) { return (long)t->id + tOff; }
+/* relevelling: terms that differ only in height unknowns are one term once the heights are
+   solved, and facts about them one fact (Init.Grind.AC: 2.1M terms written, 240k different;
+   1.5M of 1.8M facts repeated). What is written is keyed by its content: a term by its kind,
+   names, solved levels and its parts' written ids; a fact by its kind and its sides' written
+   ids. A repeated one is not written, its id stands for the first.
+   MLCHECK_CERT_NODEDUP=1: off */
+typedef struct { uint64_t h; long *k; int n; long v; } KEnt;
+typedef struct { KEnt *e; size_t cap, used; } KTab;
+static KTab termK, factK; static IMap canonT; static int *canonF = NULL; static int capCanonF = 0;
+static int dedupOn = -1; static long dupTerms = 0, dupFacts = 0;
+static bool dedup(void) { if (dedupOn < 0) dedupOn = rl_on && !getenv("MLCHECK_CERT_NODEDUP"); return dedupOn; }
+static uint64_t khash(const long *k, int n) {
+  uint64_t h = 1469598103934665603ull;
+  for (int i = 0; i < n; i++) { h ^= (uint64_t)k[i]; h *= 1099511628211ull; h ^= h >> 29; }
+  return h ? h : 1;
+}
+static KEnt *kslot(KTab *t, uint64_t h, const long *k, int n) {
+  for (size_t i = h & (t->cap - 1);; i = (i + 1) & (t->cap - 1)) {
+    KEnt *e = &t->e[i];
+    if (!e->h) return e;
+    if (e->h == h && e->n == n && memcmp(e->k, k, n * sizeof(long)) == 0) return e;
+  }
+}
+/* the value stored for the key, or v stored for it now (found: which) */
+static long kget(KTab *t, const long *k, int n, long v, bool *found) {
+  if (!t->cap) { t->cap = 1 << 16; t->e = xmalloc(t->cap * sizeof(KEnt)); memset(t->e, 0, t->cap * sizeof(KEnt)); }
+  if (2 * (t->used + 1) > t->cap) {
+    KTab o = *t; t->cap = 2 * o.cap; t->e = xmalloc(t->cap * sizeof(KEnt)); memset(t->e, 0, t->cap * sizeof(KEnt));
+    for (size_t i = 0; i < o.cap; i++) if (o.e[i].h) *kslot(t, o.e[i].h, o.e[i].k, o.e[i].n) = o.e[i];
+    free(o.e);
+  }
+  uint64_t h = khash(k, n); KEnt *e = kslot(t, h, k, n);
+  if (e->h) { *found = true; return e->v; }
+  e->h = h; e->n = n; e->k = xmalloc(n * sizeof(long)); memcpy(e->k, k, n * sizeof(long)); e->v = v; t->used++;
+  *found = false; return v;
+}
+static bool kfind(KTab *t, const long *k, int n, long *v) {
+  if (!t->cap) return false;
+  KEnt *e = kslot(t, khash(k, n), k, n);
+  if (!e->h) return false;
+  *v = e->v; return true;
+}
+static void kclear(KTab *t) {
+  for (size_t i = 0; i < t->cap; i++) if (t->e[i].h) free(t->e[i].k);
+  free(t->e); t->e = NULL; t->cap = t->used = 0;
+}
+static inline long tidS(Term *t) {
+  uint64_t c;
+  if (dedupOn > 0 && im_find(&canonT, t->id, &c)) return (long)c;
+  return (long)t->id + tOff;
+}
+/* is t a repetition of a written term? (its parts and levels are written) */
+static bool termDup(Term *t) {
+  if (!dedup() || t->kind == K_LIT) return false;
+  static bool init = false; if (!init) { im_init(&canonT, 4096); init = true; }
+  long buf[8], *k = buf; int n = 0;
+  int nl = t->kind == K_CONST ? t->u.ls->n : 0;
+  if (nl + 6 > 8) k = xmalloc((nl + 6) * sizeof(long));
+  k[n++] = t->kind;
+  switch (t->kind) {
+    case K_SORT: k[n++] = lvS(t->u.l)->id; break;
+    case K_CONST: k[n++] = t->x; for (int i = 0; i < nl; i++) k[n++] = lvS(t->u.ls->l[i])->id; break;
+    case K_VAR: k[n++] = t->x; k[n++] = tidS(t->u.c.a); if (t->u.c.b) k[n++] = tidS(t->u.c.b); break;
+    case K_PROJ: k[n++] = t->u.pj.s; k[n++] = t->x; k[n++] = tidS(t->u.pj.e); break;
+    default: k[n++] = tidS(t->u.c.a); k[n++] = tidS(t->u.c.b); break;
+  }
+  bool found; long own = (long)t->id + tOff;
+  long v = kget(&termK, k, n, own, &found);
+  if (k != buf) free(k);
+  if (found && v != own) { im_update(&canonT, t->id, (uint64_t)v); dupTerms++; return true; }
+  return false;
+}
 static void term(Term *t) {
   if (im_find(&writtenT, t->id, NULL)) return;
   im_insert(&writtenT, t->id, 1);
@@ -418,6 +505,7 @@ static void term(Term *t) {
   if (t->kind == K_SORT) level(t->u.l);
   if (t->kind == K_CONST) for (int i = 0; i < t->u.ls->n; i++) level(t->u.ls->l[i]);
   if (!out) return;
+  if (termDup(t)) return;
   /* every written proof marked: its type inferred, if no step of the check needed it */
   bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
   bool zero = proofKind && zeroProof(t);
@@ -444,6 +532,26 @@ static void term(Term *t) {
   else if (proofKind && im_find(&proofT, t->id, NULL)) fprintf(out, "(q %ld)\n", tidS(t));
 }
 
+static void term(Term *t);
+/* fact i's key if it holds by its sides alone (no variable of a premise beyond theirs) and is
+   proved; its sides are written */
+static bool factKey(int i, long k[3]) {
+  Fact *f = fact(i);
+  if (f->rule == R_MISSING) return false;
+  term(f->lhs); f = fact(i); term(f->rhs); f = fact(i);
+  size_t m = smark(); bool was = g_fvs_scratch; g_fvs_scratch = true;
+  bool clean = fvs_subset(hyps[i], fvs_union(cert_vars(f->lhs), cert_vars(f->rhs)));
+  g_fvs_scratch = was; srelease(m);
+  f = fact(i);
+  k[0] = f->kind; k[1] = tidS(f->lhs); k[2] = tidS(f->rhs);
+  return clean;
+}
+static void canonCap(void) {
+  if (capCanonF < capFacts) { canonF = xrealloc(canonF, capFacts * sizeof(int)); memset(canonF + capCanonF, 0, (capFacts - capCanonF) * sizeof(int)); capCanonF = capFacts; }
+}
+/* canonF: 0 for none; an index c as c + 1 if c >= 0, a fact of before the last forget (c < 0) as c */
+static inline int canonEnc(long c) { return (int)(c >= 0 ? c + 1 : c); }
+static inline long fidS(int i) { int x = dedupOn > 0 && i < capCanonF ? canonF[i] : 0; return x > 0 ? x - 1 : x < 0 ? x : i; }
 /* the facts reachable from i0 not yet written, premises first; an explicit stack */
 static void writeFact(int i0) {
   if (writtenF[i0]) reused++;
@@ -458,10 +566,19 @@ static void writeFact(int i0) {
       /* writing a term may infer its type, making facts: f is fetched again */
       term(f->lhs); f = fact(i); term(f->rhs); f = fact(i);
       for (int k = 0; k < f->naux; k++) { term(f->aux[k]); f = fact(i); }
-      writtenF[i] = 1; written++;
+      writtenF[i] = 1;
+      if (out && dedup()) {
+        long k[3]; canonCap(); canonF[i] = canonEnc(i);
+        if (factKey(i, k)) {
+          bool found; long v = kget(&factK, k, 3, i + fEpoch, &found);
+          if (found && v != i + fEpoch) { canonF[i] = canonEnc(v - fEpoch); dupFacts++; continue; }
+        }
+        f = fact(i);
+      }
+      written++;
       if (out) {
-        fprintf(out, "(%s %ld %s %ld %ld (", f->kind == F_EQ ? "e" : "y", i + fOff, f->rule, tidS(f->lhs), tidS(f->rhs));
-        for (int k = 0; k < f->nprem; k++) fprintf(out, k ? " %ld" : "%ld", f->prem[k] + fOff);
+        fprintf(out, "(%s %ld %s %ld %ld (", f->kind == F_EQ ? "e" : "y", i + fOff + fEpoch, f->rule, tidS(f->lhs), tidS(f->rhs));
+        for (int k = 0; k < f->nprem; k++) fprintf(out, k ? " %ld" : "%ld", fidS(f->prem[k]) + fOff + fEpoch);
         pr(") (");
         for (int k = 0; k < f->naux; k++) fprintf(out, k ? " %ld" : "%ld", tidS(f->aux[k]));
         pr(") (");
@@ -469,6 +586,12 @@ static void writeFact(int i0) {
         pr("))\n");
       }
     } else {
+      /* a repetition of a written fact: neither it nor its premises are written */
+      if (out && dedup()) {
+        long k[3], v;
+        if (factKey(i, k) && kfind(&factK, k, 3, &v) && v != i + fEpoch) { canonCap(); canonF[i] = canonEnc(v - fEpoch); writtenF[i] = 1; dupFacts++; continue; }
+        f = fact(i);
+      }
       /* (i, true) below the unwritten premises, the first premise on top */
       if (n + f->nprem + 1 > cap) { while (n + f->nprem + 1 > cap) cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
       st[n++] = 2 * i + 1;
@@ -487,7 +610,7 @@ void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Ter
   fprintf(out, ") %ld", tidS(ty));
   if (value) fprintf(out, " %ld", tidS(value));
   pr(" (");
-  for (int k = 0; k < nroots; k++) fprintf(out, k ? " %ld" : "%ld", roots[k] + fOff);
+  for (int k = 0; k < nroots; k++) fprintf(out, k ? " %ld" : "%ld", fidS(roots[k]) + fOff + fEpoch);
   pr("))\n");
 }
 
@@ -563,11 +686,26 @@ static void forgetFacts(void) {
    boundaries): between two units of a module, once n facts were made since the last time, the
    facts are forgotten as at a module boundary. The file and the numbering go on: what is
    written stays valid, later records get their facts again */
-void cert_unitEnd(void) {
+/* bad: the unit's heights have no solution. Its facts hold only under its constraints, so none
+   of them may serve a later unit: forgotten, with what the checker cached by them */
+/* after forgetFacts between two units: nothing refers to a fact by its index any more (the maps
+   are empty, the unit's declarations are written), so the table and the facts' arrays start over;
+   only with MLCHECK_CERT_FORGET (MLCHECK_CERT_REBASE=0: not) */
+static void rebase(void) {
+  static int on = -1;
+  if (on < 0) { const char *e = getenv("MLCHECK_CERT_REBASE"); on = getenv("MLCHECK_CERT_FORGET") && !(e && e[0] == '0') ? 1 : 0; }
+  if (!on || nFacts == 0) return;
+  fEpoch += nFacts; nFacts = 0; unitStart = 0; forgotAt = 0;
+  ffreeAll();
+  if (writtenF) memset(writtenF, 0, capFacts);
+  if (canonF) memset(canonF, 0, capCanonF * sizeof(int));
+}
+void cert_unitEnd(bool bad) {
   static long lim = -1;
+  if (cert_on && bad) { forgetFacts(); forgotAt = nFacts; rebase(); return; }
   if (lim < 0) { const char *e = getenv("MLCHECK_CERT_FORGET_FACTS"); lim = e && getenv("MLCHECK_CERT_FORGET") ? atol(e) : 0; }
   if (!cert_on || lim <= 0 || nFacts - forgotAt <= lim) return;
-  forgetFacts(); forgotAt = nFacts;
+  forgetFacts(); forgotAt = nFacts; rebase();
 }
 void cert_switch(const char *path) {
   if (!cert_on) { cert_open(path); return; }
@@ -575,6 +713,7 @@ void cert_switch(const char *path) {
   im_free(&writtenT); im_free(&writtenL);
   im_init(&writtenT, 4096); im_init(&writtenL, 1024);
   if (writtenF) memset(writtenF, 0, capFacts);
+  if (dedupOn > 0) { kclear(&termK); kclear(&factK); im_clear(&canonT); if (canonF) memset(canonF, 0, capCanonF * sizeof(int)); }
   /* MLCHECK_CERT_FORGET=1: the facts end with the module too (their table was most of the memory
      of a run over many modules: 6 of 8 GB after 200 modules of Init), and with them what the
      checker knows by them (caches, classes of convertible terms). A type known from before
@@ -585,7 +724,14 @@ void cert_switch(const char *path) {
     /* (run with MLCHECK_RL_NORECYCLE=1 and without MLCHECK_FREE_DROPPED=0: the temporary terms
        and their variable sets are then in the generation freed here, and nowhere before) */
     forgetFacts();
-    nFacts = 0; unitStart = 0; forgotAt = 0;
+    nFacts = 0; unitStart = 0; forgotAt = 0; fEpoch = 0;
+    ffreeAll();
+    /* what was noted of terms by their numbers: mostly of temporary terms, which are gone; a
+       proof is known again by its type (zeroProof) or marked again with its typing fact */
+    im_clear(&markM); im_clear(&proofT); im_clear(&originM);
+    /* the tables of a module with very many facts are not kept at that size */
+    if (capFacts > (1 << 20)) { free(facts); free(hyps); free(writtenF); facts = NULL; hyps = NULL; writtenF = NULL; capFacts = 0; }
+    if (capCanonF > (1 << 20)) { free(canonF); canonF = NULL; capCanonF = 0; }
   }
   out = fopen(path, "w");
   if (!out) fatal("cannot write the certificate %s", path);
@@ -596,6 +742,7 @@ void cert_close(void) {
   fclose(out); out = NULL;
   printf("certificate: %d facts made, %ld written, %ld roots written before, %ld missing, %ld chains found made, %ld chains through other variables",
          nFacts, written, reused, missing, transReused, dirtyEq);
+  if (dedupOn > 0) printf(", %ld terms and %ld facts not written as repetitions", dupTerms, dupFacts);
   if (cert_skipped > 0) printf(", %ld declarations certified before", cert_skipped);
   printf("\n");
 }

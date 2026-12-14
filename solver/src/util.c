@@ -42,10 +42,12 @@ _Noreturn void fatal(const char *fmt, ...) {
 
 /* ---------------- memory ---------------- */
 size_t g_palloc_bytes = 0;
+#ifndef MEMSITES
 void *xmalloc(size_t n) { void *p = malloc(n ? n : 1); if (!p) fatal("out of memory (%zu bytes)", n); return p; }
 void *xcalloc(size_t n, size_t m) { void *p = calloc(n ? n : 1, m ? m : 1); if (!p) fatal("out of memory"); return p; }
 void *xrealloc(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) fatal("out of memory (%zu bytes)", n); return p; }
 char *xstrdup(const char *s) { size_t n = strlen(s); char *r = xmalloc(n + 1); memcpy(r, s, n + 1); return r; }
+#endif
 
 /* permanent bump arena */
 static char *p_cur = NULL, *p_end = NULL;
@@ -107,10 +109,14 @@ void str_free(Str *b) { free(b->s); b->s = NULL; }
 static void im_alloc(IMap *m, uint32_t cap) {
   m->cap = cap; m->used = 0;
   if (m->scratch) { m->k = salloc(cap * sizeof(uint64_t)); m->v = salloc(cap * sizeof(uint64_t)); }
+#ifdef MEMSITES
+  else { m->k = ms_malloc(cap * sizeof(uint64_t), m->sf ? m->sf : "imap", m->sl); m->v = ms_malloc(cap * sizeof(uint64_t), m->sf ? m->sf : "imap", m->sl); }
+#else
   else { m->k = xmalloc(cap * sizeof(uint64_t)); m->v = xmalloc(cap * sizeof(uint64_t)); }
+#endif
   memset(m->k, 0xff, cap * sizeof(uint64_t));
 }
-void im_init(IMap *m, uint32_t cap) { uint32_t c = 16; while (c < cap) c *= 2; m->scratch = false; m->cnt = 0; im_alloc(m, c); }
+void (im_init)(IMap *m, uint32_t cap) { uint32_t c = 16; while (c < cap) c *= 2; m->scratch = false; m->cnt = 0; im_alloc(m, c); }
 void im_init_s(IMap *m, uint32_t cap) { uint32_t c = 16; while (c < cap) c *= 2; m->scratch = true; m->cnt = 0; im_alloc(m, c); }
 bool im_find(const IMap *m, uint64_t key, uint64_t *val) {
   uint32_t mask = m->cap - 1, i = (uint32_t)mix64(key) & mask;

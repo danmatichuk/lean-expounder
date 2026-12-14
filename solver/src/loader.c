@@ -1019,7 +1019,7 @@ static void rl_close(void) {
       ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds);
     }
   }
-  int bad;
+  int bad; bool certBad = false;
   if (ns > 0) {
     Str rq; str_init(&rq);
     rlQuiet = true; bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rq); rlQuiet = false;
@@ -1034,7 +1034,7 @@ static void rl_close(void) {
     /* the statement alone: if it has a solution, the proof is what fails (to be proved again) */
     Str rep2; str_init(&rep2);
     int bad2 = rl_solve_prefix(rlStmtMark, &rep2);
-    if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; }
+    if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; certBad = true; }
     else { rlBadUnits++; printf("    %s: HEIGHTS (statement) %d constraints fail:%s\n", rlFirst, bad2, rep2.s ? rep2.s : ""); fflush(stdout); }
     str_free(&rep2);
   }
@@ -1097,12 +1097,12 @@ static void rl_close(void) {
     if (d->kind == C_DEF) rl_checkPatched("value", d->value);
     if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) rl_checkPatched("rule", d->rules[k].rhs);
   }
-  certFlush(!bad);
+  certFlush(!bad && !certBad);   /* a proof whose heights fail has no certificate, though its statement stands */
   expFlush(!bad);
   g_padConsts = false;
   nrlAdded = 0; rlGroup = false; rlStmtMark = -1;
   rl_drop();
-  { extern void cert_unitEnd(void); cert_unitEnd(); }
+  { extern void cert_unitEnd(bool); cert_unitEnd(bad || certBad); }
   rl_begin();
 }
 static void rl_open(File *f, const char *kind, const char *name) {
