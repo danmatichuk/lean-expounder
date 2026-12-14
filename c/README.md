@@ -40,6 +40,20 @@ New in the C version:
 - `MLCHECK_MEMDEBUG=1`: prints the memory used by nodes, variable sets, arenas and tables at the end.
 - `MLCHECK_CTRACE=1`: prints every certificate fact made and linked, and every defeq call. The same
   lines from an SML copy with trace prints were used to diff the two versions.
+- `MLCHECK_ONLY=<name>`: checks only that declaration; the others are taken as trusted.
+- `MLCHECK_CERT_DIR=<dir>`: one certificate per module that is not trusted, `<dir>/<module>.cert`.
+- `MLCHECK_KEEP_TERMS` (default 1): the temporary tier's hash table is never cleared, so a term
+  made again is the same node, and a certificate states it once. `MLCHECK_TEMP_LIMIT` then bounds
+  only the caches. With 0, the table is cleared past that limit, as in the SML version: the nodes
+  stay allocated either way, and re-made terms are written again (BitVec.Lemmas: 709 MB
+  of certificate against 397 MB, and slower).
+- `MLCHECK_UNFOLDS=1`: counts delta and iota steps per constant and prints the 25 most frequent of
+  each at the end. With `MLCHECK_UNFOLDS_OF=<constant>`, every unfolding of that constant is
+  printed, with the defeq problem that led to it (lazy delta, whnf or an equation rule) and the
+  first place where its two sides differ; `MLCHECK_UNFOLDS_SHOW=<n>` prints the n-th unfolding of
+  every constant. Use them with `MLCHECK_ONLY` on a slow declaration. `MLCHECK_UNFOLDS_STOP=<n>`
+  traps at the n-th unfolding of `MLCHECK_UNFOLDS_OF`, for a backtrace:
+  `gdb -batch -ex run -ex "bt 60" --args ./mlcheck.exe <list>` (gdb from MSYS2 UCRT64).
 
 ## Not implemented
 

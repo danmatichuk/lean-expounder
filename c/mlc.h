@@ -85,6 +85,7 @@ const char *name_str(int i);
 typedef struct {
   double declTime;
   long tempLimit, envCacheLimit, nodeLimit;
+  bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
   int argsRule;            /* 0 table, 1 lean, 2 all */
   int errDepth;
@@ -226,6 +227,8 @@ void addDecl(int c, CDecl *d);
 extern IMap tc_classes;
 extern const int abbrevHeight;
 void tc_init(void);
+void tc_addEqRule(int thm);
+extern long eqRuleSteps, eqRuleMisses;
 Term *tyOf(Term *t);
 Term *whnf(Term *t);
 Term *whnfCore(Term *t);
@@ -253,6 +256,7 @@ typedef struct { int *v; int n, cap; } IVec;
 void iv_push(IVec *v, int x);   /* scratch-backed growth */
 void cert_open(const char *path);
 void cert_close(void);
+void cert_switch(const char *path);
 bool cert_isDone(const char *name);
 extern long cert_skipped;
 int cert_refl(Term *t);
@@ -263,8 +267,13 @@ int cert_get(Term *a, Term *b);
 int cert_trans(const int *l, int n);
 void cert_compress(uint32_t x, uint32_t p);
 int cert_chain(Term **l, int n);
+Fvs *cert_vars(Term *t);
 int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+void cert_markProof(Term *t);
+void cert_levelOrigin(Term *inst, Term *generic);
+bool cert_hasOrigin(Term *t);
+void cert_typeOf(Term *t);
 bool cert_tyKnown(Term *t, int *out);
 void cert_via(Term *a, Term *b, Term *a1, Term *b1);
 typedef bool (*ParentFn)(uint32_t x, uint32_t *p);

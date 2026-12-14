@@ -21,11 +21,14 @@ static double memMB(void) { extern size_t g_scratch_bytes; if (getenv("MLCHECK_M
 
 int main(int argc, char **argv) {
   char here; g_stack_base = &here;
+  /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
+  if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");
   cfg.declTime = (double)envl("MLCHECK_DECL_SECONDS", 30);
   cfg.tempLimit = envl("MLCHECK_TEMP_LIMIT", 1000000);
+  cfg.keepTerms = strcmp(envs("MLCHECK_KEEP_TERMS", "1"), "0") != 0;
   cfg.verbose = strcmp(envs("MLCHECK_VERBOSE", "0"), "1") == 0;
   const char *outPath = envs("MLCHECK_OUT", "results.tsv");
   cfg.instArgsSameFvs = strcmp(envs("MLCHECK_INST_ARGS", "fvs"), "all") != 0;
@@ -57,6 +60,9 @@ int main(int argc, char **argv) {
   const char *certPath = getenv("MLCHECK_CERT");
   { extern bool g_ctrace; g_ctrace = strcmp(envs("MLCHECK_CTRACE", ""), "1") == 0; }
   if (certPath) cert_open(certPath);
+  /* with MLCHECK_CERT_DIR, certificates are on from the start (trusted modules before the first
+     checked one load as they do in a certified run), the first one nowhere */
+  else if (getenv("MLCHECK_CERT_DIR")) cert_open("NUL");
 
   /* the list */
   FILE *lf = fopen(list, "rb");
@@ -83,13 +89,24 @@ int main(int argc, char **argv) {
     for (int li = 0; li < nl; li++) {
       if (budget >= 0 && now_sec() - t0 > budget) break;
       const char *line = lines[li];
+      /* "statements <path>": theorems by their statements; "trusted <path>": every declaration
+         added unchecked, nothing of it in the certificate (a part's earlier parts) */
+      extern bool g_trustModule;
       bool skip = strncmp(line, "statements ", 11) == 0;
-      const char *path = skip ? line + 11 : line;
+      bool trust = strncmp(line, "trusted ", 8) == 0;
+      const char *path = skip ? line + 11 : trust ? line + 8 : line;
       cfg.skipProofs = skip;
+      g_trustModule = trust;
       const char *b = path + strlen(path);
       while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
       char m[4096]; snprintf(m, sizeof m, "%s", b);
       size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
+      /* MLCHECK_CERT_DIR=<dir>: a certificate for each module checked, <dir>/<module>.cert */
+      const char *certDir = getenv("MLCHECK_CERT_DIR");
+      if (certDir && !trust) {
+        char cp[4200]; snprintf(cp, sizeof cp, "%s/%s.cert", certDir, m);
+        cert_switch(cp);
+      }
       if (skip) strncat(m, " [statements only]", sizeof m - strlen(m) - 1);
       g_nresults = 0;
       double t1 = now_sec();
@@ -132,6 +149,7 @@ int main(int argc, char **argv) {
     printf("TOTAL: %d modules; %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.1f s; proof tier dropped %ld times, environment caches %ld times; timeouts at the stack limit: %ld, at the node limit: %ld, for a too large Nat: %ld, at the heap limit: %ld (full GCs for the heap check: 0); failures checked again with empty caches: %ld then ok, %ld again failed; nodes made %llu, constructions that found the node %llu\n",
            doneCount, tot[0], tot[1], tot[2], tot[3], tot[4], dt, cfg.clears, cfg.envClears, cfg.stackStops, cfg.nodeStops,
            cfg.bigNatStops, cfg.heapStops, cfg.retried, cfg.retryFail, (unsigned long long)g_built, (unsigned long long)g_found);
+    if (eqRuleSteps || eqRuleMisses) printf("equations of implemented recursors: %ld steps, %ld left sides that differed\n", eqRuleSteps, eqRuleMisses);
     stats_report();
     fclose(outS);
     cert_close();

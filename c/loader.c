@@ -704,6 +704,8 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
   const char *msg = out == O_FAILED ? (g_exmsg ? g_exmsg : "") : NULL;
   addResult(c->name, out, msg, dt);
+  if ((out == O_OK || out == O_TRUSTED || out == O_NOPROOF) && strncmp(c->name, "ImplAux.Iota.", 13) == 0)
+    tc_addEqRule(name_intern(c->name));
   if (cfg.verbose || !(out == O_OK || out == O_TRUSTED || out == O_NOPROOF) || dt > 2.0) {
     printf("    %s: ", c->name);
     switch (out) {
@@ -765,7 +767,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
 
 /* after a declaration: the proof tier dropped past its limit, the environment caches past theirs */
 static void maybeClear(File *f) {
-  if ((long)tempCount() > cfg.tempLimit || (long)cacheEntries() > cfg.tempLimit) {
+  if ((!cfg.keepTerms && (long)tempCount() > cfg.tempLimit) || (long)cacheEntries() > cfg.tempLimit) {
     clearTemp(); clearCaches(); forgetTemp(f); cfg.clears++;
   }
   if ((long)envEntries() > cfg.envCacheLimit || (long)envGenCount() > cfg.envCacheLimit) {
@@ -798,6 +800,11 @@ void load_module(const char *path, const char *modName) {
   if (TRY(h)) {
     ws();
     if (peekc() == '(') pos++; else raise_fail("module file: no (");
+    /* first the levels and expressions, which are only stored, and the declarations in order;
+       then the declarations, the equations of implemented recursors (ImplAux.Iota.*, rules for
+       whnf, see tc.c) first: each waits for what it refers to and is then checked before the
+       declarations that need its rule, which the module may list earlier */
+    Sx **decls = NULL; int ndecls = 0, capdecls = 0;
     for (;;) {
       ws();
       if (pos >= srclen || peekc() == ')') break;
@@ -806,7 +813,50 @@ void load_module(const char *path, const char *modName) {
       if (x->n >= 2 && isA(x->l[0], "L") && x->l[1]->k == SX_I) { addLevel(f, x->l[1]->i, x->l + 2, x->n - 2); }
       else if (x->n >= 2 && isA(x->l[0], "E") && x->l[1]->k == SX_I) { addExpr(f, x->l[1]->i, x->l + 2, x->n - 2); }
       else if (x->n >= 1 && isA(x->l[0], "size")) { }
-      else if (x->n >= 2 && isA(x->l[0], "ind")) {
+      else {
+        if (ndecls == capdecls) { capdecls = capdecls ? 2 * capdecls : 1024; decls = xrealloc(decls, capdecls * sizeof(Sx *)); }
+        decls[ndecls++] = x;
+      }
+    }
+    /* done: checked or waiting; eager: an equation, or pulled forward for one: what such a
+       declaration waits for is checked at once if the module declares it later (definitions,
+       theorems, opaques, axioms; not inductive types, which keep their groups) */
+    bool *done = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
+    bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
+    IMap posOf; im_init(&posOf, 1024);
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      if (x->n >= 2 && x->l[1]->k == SX_S && (isA(x->l[0], "def") || isA(x->l[0], "thm") || isA(x->l[0], "opaque") || isA(x->l[0], "axiom")))
+        im_update(&posOf, (uint64_t)name_intern(sx_str(x->l[1])), (uint64_t)q);
+    }
+    #define PULL_EAGER() do { \
+      bool found = true; \
+      while (found) { \
+        found = false; \
+        for (int k = 0; k < npending && !found; k++) { \
+          uint64_t pv, qv; \
+          if (!im_find(&posOf, (uint64_t)name_intern(pending[k].name), &pv) || !eager[pv]) continue; \
+          if (!im_find(&posOf, (uint64_t)pending[k].c, &qv) || done[qv]) continue; \
+          done[qv] = eager[qv] = true; found = true; \
+          prevInd = false; decl(f, modName, decls[qv]); maybeClear(f); drain(f, modName); \
+        } \
+      } \
+    } while (0)
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      /* the equations of implemented recursors, and those of the operations on Nat that the
+         checker computes on literals (ImplAux.NatOp), before the declarations that use them */
+      if (x->n >= 2 && isA(x->l[0], "thm") && x->l[1]->k == SX_S &&
+          (strncmp(sx_str(x->l[1]), "ImplAux.Iota.", 13) == 0 || strncmp(sx_str(x->l[1]), "ImplAux.NatOp.", 14) == 0)) {
+        done[q] = eager[q] = true; prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName);
+      }
+    }
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      if (done[q]) continue;
+      done[q] = true;
+      PULL_EAGER();
+      if (x->n >= 2 && isA(x->l[0], "ind")) {
         int cI = name_intern(sx_str(x->l[1]));
         if (!prevInd) groupCounter++;
         prevInd = true;
@@ -820,6 +870,9 @@ void load_module(const char *path, const char *modName) {
         continue;
       } else { prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName); continue; }
     }
+    PULL_EAGER();
+    #undef PULL_EAGER
+    free(done); free(eager); im_free(&posOf); free(decls);
     try_pop(&h);
   } else {
     free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);

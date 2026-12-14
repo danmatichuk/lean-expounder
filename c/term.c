@@ -93,9 +93,20 @@ static void tt_insert(TTable *t, Term *x) {
 uint64_t g_built = 0, g_found = 0;
 static uint32_t counter = 0;
 static int32_t freshCounter = 0;
+/* the ids below RENAME_TOP are the renamings of binders that substitution makes to avoid capture */
+#define RENAME_TOP (INT32_MIN + (1 << 30))
 int32_t freshId(void) {
-  if (freshCounter == INT32_MIN + 1) fatal("fresh variable ids exhausted");
+  if (freshCounter == RENAME_TOP + 1) fatal("fresh variable ids exhausted");
   return --freshCounter;
+}
+/* a binder i renamed to avoid capturing the variables of avoid and the free variables of its
+   body: a function of i and those sets, never a counter, so that the same substitution
+   gives the same term (and the equal terms of two unfoldings are shared, not alpha-equal) */
+static int32_t renameId(int32_t i, const Fvs *avoid, const Fvs *body) {
+  for (uint64_t k = 0;; k++) {
+    int32_t c = INT32_MIN + 1 + (int32_t)(mix64(((uint64_t)(uint32_t)i << 24) ^ k) & ((1u << 30) - 2));
+    if (!fvs_member(c, avoid) && !fvs_member(c, body)) return c;
+  }
 }
 
 /* node pool */
@@ -287,7 +298,10 @@ void term_init(void) {
 
 /* dropped tables: their nodes are not freed (a dropped node may still be referred to, as in the
    SML version, where only sharing is lost) */
-void clearTemp(void) { free(tempT.a); tt_init(&tempT, 65536); }
+/* the proof tier's table dropped: its nodes are never freed, so this saves only the table, and
+   a term made again gets a new id (its facts are then made and written again). With
+   cfg.keepTerms the table stays and the nodes are found; only the caches are dropped */
+void clearTemp(void) { if (cfg.keepTerms) return; free(tempT.a); tt_init(&tempT, 65536); }
 void clearEnvGen(void) {
   free(envT.a); tt_init(&envT, 65536);
   for (uint32_t i = 0; i < permT.cap; i++) {
@@ -320,7 +334,7 @@ static Term *subst_binder(SubstCtx *c, int kind, Term *v, Term *b) {
   Term *vo2 = vo ? subst_go(c, vo) : NULL;
   bool capture = fvs_member(i, c->rfv);
   bool same = !capture && ty2 == ty && (!vo || !vo2 || vo == vo2);
-  Term *v2 = same ? v : mkVar(capture ? freshId() : i, ty2, vo2);
+  Term *v2 = same ? v : mkVar(capture ? renameId(i, c->rfv, b->fvs) : i, ty2, vo2);
   bool shadow = false;
   for (int k = 0; k < c->n; k++) if (c->sig[k].i == i) { shadow = true; break; }
   Term *b2;
@@ -352,6 +366,10 @@ static Term *subst_go(SubstCtx *c, Term *t) {
   if (im_find(&c->memo, t->id, &r)) return (Term *)(uintptr_t)r;
   Term *x = subst_go1(c, t);
   im_insert(&c->memo, t->id, (uint64_t)(uintptr_t)x);
+  /* a substitution keeps whether a term is a proof: a level instance's reduct keeps its origin */
+  if (cert_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ)
+      && cert_hasOrigin(t))
+    cert_levelOrigin(x, t);
   return x;
 }
 Term *substMany(const SigmaE *sig, int n, Term *t) {
@@ -394,6 +412,8 @@ static Term *il_go(InstCtx *c, Term *t) {
   if (im_find(&c->memo, t->id, &r)) return (Term *)(uintptr_t)r;
   Term *x = il_go1(c, t);
   im_insert(&c->memo, t->id, (uint64_t)(uintptr_t)x);
+  if (cert_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ))
+    cert_levelOrigin(x, t);
   return x;
 }
 Term *instLevels(const LSubst *s, int n, Term *t) {
