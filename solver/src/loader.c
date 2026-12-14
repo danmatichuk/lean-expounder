@@ -75,8 +75,11 @@ typedef struct {
   int *used; int nused;
   int *lpar; int nlpar;
   Term *closed;
+  int cgen;                    /* relevelling: the unit that made closed */
+  uint8_t part;                /* relevelling: 0 not known, 1 no, 2 a partial application of a constant with levels */
   bool set;
 } Expr;
+static int rl_gen = 0;
 typedef struct {
   Level **levels; int nlevels, caplevels;
   Expr *ex; int nex, capex;
@@ -192,7 +195,7 @@ static Term *cApp(Term *f, Term *a) {
   if (w->kind == K_PI) {
     Term *v = w->u.c.a;
     Term *ta = tyOf(a);
-    if (!defeq(varTy(v), ta)) {
+    if (!subtypeT(ta, varTy(v))) {
       Str b; str_init(&b); char *s;
       str_add(&b, "argument type mismatch: ");
       s = term_str(cfg.errDepth - 1, a); str_add(&b, s); free(s);
@@ -215,7 +218,7 @@ static Term *cVar(int32_t i, Term *a, Term *vo) {
   Term *t = lookupVar(i, a, vo);
   if (t) return t;
   sortOf(tyOf(a));
-  if (vo && !defeq(tyOf(vo), a)) err("let value type mismatch");
+  if (vo && !subtypeT(tyOf(vo), a)) err("let value type mismatch");
   return mkVar(i, a, vo);
 }
 static Term *cPi(Term *v, Term *b) {
@@ -232,9 +235,145 @@ static Term *cProj(int s, int i, Term *e) {
   if (isProp(ety) && !isProp(fty)) err("projection of a proof to data");
   return mkProj(s, i, e);
 }
+/* relevelling: which level parameters of a constant occur outside a successor (as Sort u, which is Prop
+   at zero), in its type, value and rules, or as such a parameter of a constant there. The other ones are
+   used as Type u only: an argument for them may be raised also where Lean's level is zero. */
+static void sl_level(Level *l, bool under, CDecl *d) {
+  l = lv_lean(l);
+  switch (l->kind) {
+    case L_SUCC: sl_level(l->a, true, d); return;
+    case L_MAX: case L_IMAX: sl_level(l->a, under, d); sl_level(l->b, under, d); return;
+    case L_PARAM: if (!under) for (int q = 0; q < d->nlps; q++) if (d->lps[q] == l->p) d->sortLike[q] = 1; return;
+    default: return;
+  }
+}
+static const uint8_t *sortLikeOf(CDecl *d);
+static void sl_term(Term *t, CDecl *d, IMap *seen) {
+  uint64_t v;
+  if (!t || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_SORT) { sl_level(t->u.l, false, d); return; }
+  if (t->kind == K_CONST) {
+    if (t->u.ls->n == 0) return;
+    CDecl *cd = lookup(t->x);
+    const uint8_t *s = cd && cd != d ? sortLikeOf(cd) : NULL;
+    for (int k = 0; k < t->u.ls->n; k++) {
+      /* under a Type-only parameter of the callee (or of this constant itself) the argument is as under a successor */
+      bool typeOnly = cd == d || (s && k < cd->nlps && !s[k]);
+      sl_level(t->u.ls->l[k], typeOnly, d);
+    }
+    return;
+  }
+  if (t->kind == K_VAR) { sl_term(varTy(t), d, seen); if (varValOpt(t)) sl_term(varValOpt(t), d, seen); return; }
+  if (t->kind == K_PROJ) { sl_term(t->u.pj.e, d, seen); return; }
+  if (t->kind == K_LIT) return;
+  sl_term(t->u.c.a, d, seen); sl_term(t->u.c.b, d, seen);
+}
+static const uint8_t *sortLikeOf(CDecl *d) {
+  if (d->sortLike) return d->sortLike;
+  d->sortLike = palloc(d->nlps ? d->nlps : 1); memset(d->sortLike, 0, d->nlps ? d->nlps : 1);
+  if (d->nlps == 0) return d->sortLike;
+  IMap seen; im_init(&seen, 256);
+  sl_term(d->ty, d, &seen);
+  if (d->kind == C_DEF) sl_term(d->value, d, &seen);
+  if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) sl_term(d->rules[k].rhs, d, &seen);
+  im_free(&seen);
+  return d->sortLike;
+}
+/* ---- monomorphic mode ---- */
+typedef struct { int n, k; int *vals; } MonoInst;      /* n instances of k levels each */
+typedef struct { int nlps; bool recLarge; int arity; } MonoInfo;   /* arity: binders + 1 of an instance's type, 0 if none is declared yet */
+static IMap monoInsts, monoInfos, monoBases; static bool monoInit = false;
+static int monoVals[64]; static int monoN = 0; static LSubst monoSub[64]; static int monoNsub = 0;
+static int monoIndVals[64]; static int monoIndN = 0; static int monoBlockBase = -1;
+bool mono_large = false; bool mono_elimSym = false; Level *mono_elim = NULL; const char *mono_recSuffix = "";
+static char monoSfx[32];
+int mono_base(int name) { uint64_t v; return monoInit && im_find(&monoBases, (uint64_t)name, &v) ? (int)v : name; }
+static Level *numeral(int k) { Level *l = lv_zero; for (int i = 0; i < k; i++) l = lv_succ(l); return l; }
+static int mangleAs(int id, const int *vals, int n, bool recLarge) {
+  if (n == 0) return id;
+  Str b; str_init(&b);
+  int o = recLarge ? 1 : 0;
+  if (n > o) {
+    str_add(&b, "{");
+    for (int k = o; k < n; k++) { char t[16]; snprintf(t, sizeof t, "%s%d", k > o ? "," : "", vals[k]); str_add(&b, t); }
+    str_add(&b, "}");
+  }
+  str_add(&b, name_str(id));
+  if (recLarge) { char t[16]; snprintf(t, sizeof t, "@%d", vals[0]); str_add(&b, t); }
+  int r = name_intern(b.s); str_free(&b);
+  uint64_t v; if (!im_find(&monoBases, (uint64_t)r, &v)) im_insert(&monoBases, (uint64_t)r, (uint64_t)id);
+  return r;
+}
+static int mangle(int id, const int *vals, int n) {
+  uint64_t v; bool large = false;
+  if (im_find(&monoInfos, (uint64_t)id, &v)) large = ((MonoInfo *)(uintptr_t)v)->recLarge;
+  return mangleAs(id, vals, n, large);
+}
+static IMap monoStyles;
+static void monoLoad(void) {
+  if (monoInit) return;
+  monoInit = true; im_init(&monoStyles, 65536); im_init(&monoInsts, 65536); im_init(&monoInfos, 65536); im_init(&monoBases, 65536);
+  const char *p = getenv("MLCHECK_MONO");
+  if (!p) return;
+  FILE *in = fopen(p, "rb");
+  if (!in) { printf("cannot read %s\n", p); exit(1); }
+  mono_on = true;
+  char *line = xmalloc(1 << 16);
+  /* a line: name, tab, the levels of one instance separated by commas */
+  while (fgets(line, 1 << 16, in)) {
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    char *t = strchr(line, '\t'); if (!t) continue;
+    *t++ = 0;
+    int vals[64], k = 0;
+    while (*t && k < 64) { vals[k++] = atoi(t); char *q = strchr(t, ','); if (!q) break; t = q + 1; }
+    int id = name_intern(line); uint64_t v; MonoInst *mi;
+    if (im_find(&monoInsts, (uint64_t)id, &v)) mi = (MonoInst *)(uintptr_t)v;
+    else { mi = xmalloc(sizeof(MonoInst)); mi->n = 0; mi->k = k; mi->vals = NULL; im_insert(&monoInsts, (uint64_t)id, (uint64_t)(uintptr_t)mi); }
+    if (mi->k != k) continue;
+    mi->vals = xrealloc(mi->vals, (size_t)(mi->n + 1) * (k ? k : 1) * sizeof(int));
+    memcpy(mi->vals + (size_t)mi->n * k, vals, k * sizeof(int)); mi->n++;
+  }
+  fclose(in);
+  /* MLCHECK_MONO_STYLE=<file>: lines name, tab, one character per level parameter: 1 if the parameter
+     only occurs under a successor (as in Type u). Such a parameter is small at 0 only and stays a
+     parameter from 1 on; another one (Sort u) is small at 0 and 1. */
+  p = getenv("MLCHECK_MONO_STYLE");
+  if (p) {
+    in = fopen(p, "rb");
+    if (!in) { printf("cannot read %s\n", p); exit(1); }
+    while (fgets(line, 1 << 16, in)) {
+      size_t n = strlen(line);
+      while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+      char *t = strchr(line, '\t'); if (!t) continue;
+      *t++ = 0;
+      uint64_t bits = 0;
+      for (int k = 0; t[k] && k < 64; k++) if (t[k] == '1') bits |= (uint64_t)1 << k;
+      if (bits) im_insert(&monoStyles, (uint64_t)name_intern(line), bits);
+    }
+    fclose(in);
+  }
+  free(line);
+}
+/* MLCHECK_MONO_NONZERO: only zero is substituted; every other level stays a parameter (not zero) */
+static bool monoNonzero(void) { static int all = -1; if (all < 0) all = getenv("MLCHECK_MONO_NONZERO") ? 1 : 0; return all; }
+static bool monoTypeStyle(int id, int k) { uint64_t v; return k < 64 && im_find(&monoStyles, (uint64_t)id, &v) && ((v >> k) & 1); }
 static Term *cConst(int c, Level **ls, int n) {
   CDecl *d = declOf(c);
+  if (rl_on && d->nseeds > 0 && d->nlps == n + d->nseeds) {
+    /* height polymorphism: an unknown for each seed parameter */
+    Level **v = salloc(d->nlps * sizeof(Level *));
+    const uint8_t *s = sortLikeOf(d);
+    for (int k = 0; k < n; k++) v[k] = s[k] ? rl_source(ls[k]) : rl_source_max(ls[k]);
+    for (int k = n; k < d->nlps; k++) v[k] = rl_fresh();
+    return mkConstL(c, v, d->nlps);
+  }
   if (d->nlps != n) errf("wrong number of levels for %s", name_str(c));
+  if (rl_on && n > 0) {
+    const uint8_t *s = sortLikeOf(d);
+    for (int k = 0; k < n; k++) ls[k] = s[k] ? rl_source(ls[k]) : rl_source_max(ls[k]);
+  }
   return mkConstL(c, ls, n);
 }
 
@@ -259,12 +398,50 @@ static uint32_t usedId(const int *ks, int nks, const Ctx *vars) {
 }
 
 static Term *conv1(File *f, int i, const Ctx *ctx);
+/* relevelling: is node i a constant with levels applied to fewer arguments than its type has
+   binders?  Its later arguments can ask for other heights, so such a node is not shared. */
+static bool rl_partial(File *f, int i) {
+  Expr *e = exprAt(f, i);
+  if (e->part) return e->part == 2;
+  int n = 0, j = i;
+  while (exprAt(f, j)->r == RA) { n++; j = exprAt(f, j)->a; }
+  Expr *h = exprAt(f, j);
+  bool r = false;
+  if (h->r == RC && h->b > 0 && mono_on) {
+    /* the constant is declared per instance, all of the same arity */
+    uint64_t iv;
+    if (im_find(&monoInfos, (uint64_t)h->a, &iv) && ((MonoInfo *)(uintptr_t)iv)->arity) r = n < ((MonoInfo *)(uintptr_t)iv)->arity - 1;
+    else return false;   /* not loaded yet: asked again later */
+  } else if (h->r == RC && h->b > 0) {
+    CDecl *d = lookup(h->a);
+    if (d) {
+      if (!d->rlArity) { int k = 0; for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b) k++; d->rlArity = k + 1; }
+      r = n < d->rlArity - 1;
+    } else return false;   /* not loaded yet: asked again later */
+  }
+  exprAt(f, i)->part = r ? 2 : 1;
+  return r;
+}
+/* a level of the file; in monomorphic mode at the instance being run: the parameters that are 0 or 1
+   there are replaced, the others (2 or more) stay parameters */
+static Level *mlevelAt(File *f, int64_t i) {
+  Level *l = levelAt(f, i);
+  if (!mono_on) return l;
+  Level *r = monoNsub ? lv_inst(monoSub, monoNsub, l) : l;
+  int k = lv_closedNat(lv_lean(r));
+  return k >= 0 ? numeral(k) : lv_lean(r);
+}
+/* the class of a level argument: 0, 1, or 2 for anything larger */
+static int monoClass(Level *l) { int k = lv_closedNat(lv_lean(l)); return k >= 0 && k <= 1 ? k : 2; }
 static Term *conv(File *f, int i, const Ctx *ctx) {
   Expr *e = exprAt(f, i);
+  /* relevelling: a sort or a constant with levels gets its unknowns per reference, not per node */
+  if (rl_on && (e->r == RS || (e->r == RC && e->b > 0) || (e->r == RA && rl_partial(f, i)))) return conv1(f, i, ctx);
   if (e->loose == 0) {
-    if (e->closed) { if (!cfg.inProof) promote(e->closed); return e->closed; }
+    if (e->closed && (!(rl_on || mono_on) || e->cgen == rl_gen)) { if (!cfg.inProof) promote(e->closed); return e->closed; }
     Term *t = conv1(f, i, NULL);
     e = &f->ex[i];
+    e->cgen = rl_gen;
     if (cfg.inProof) {
       if (!isPerm(t)) {
         if (f->ntemp == f->captemp) { f->captemp = f->captemp ? 2 * f->captemp : 1024; f->tempIdx = xrealloc(f->tempIdx, f->captemp * sizeof(int)); }
@@ -286,11 +463,18 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
   tick();
   switch (e.r) {
     case RB: { const Ctx *c = ctx; for (int k = 0; k < e.a; k++) { if (!c) raise_subscript(); c = c->tail; } if (!c) raise_subscript(); return c->v; }
-    case RS: return mkSort(levelAt(f, e.a));
+    case RS: return mkSort(rl_source(mlevelAt(f, e.a)));
     case RC: {
       size_t m = smark();
       Level **ls = salloc((e.b ? e.b : 1) * sizeof(Level *));
-      for (int k = 0; k < e.b; k++) ls[k] = levelAt(f, e.lv[k]);
+      for (int k = 0; k < e.b; k++) ls[k] = mlevelAt(f, e.lv[k]);
+      if (mono_on && e.b > 0) {
+        int vals[64]; if (e.b > 64) raise_fail("too many levels");
+        int nl = 0;
+        for (int k = 0; k < e.b; k++) { vals[k] = monoClass(ls[k]); if (vals[k] == 1 && monoTypeStyle(e.a, k)) vals[k] = 2; if (monoNonzero() && (vals[k] == 1 || monoTypeStyle(e.a, k))) vals[k] = 2; if (vals[k] == 2) ls[nl++] = ls[k]; }
+        Term *r = cConst(mangle(e.a, vals, e.b), ls, nl);
+        srelease(m); return r;
+      }
       Term *r = cConst(e.a, ls, e.b);
       srelease(m); return r;
     }
@@ -356,7 +540,630 @@ typedef struct { int c; char *name; Sx *sx; } Pending;
 static Pending *pending = NULL; static int npending = 0, cappending = 0;
 static Sx **ready = NULL; static int nready = 0, capready = 0, readyHead = 0;
 
+/* relevelling: the declarations of the current unit (a declaration, or an inductive type with its
+   constructors and recursors); solved and patched together */
+static CDecl **rlAdded = NULL; static int nrlAdded = 0, caprlAdded = 0;
+static bool rlGroup = false, rlPrevInd = false, rlSeenRec = false;
+static long rlUnits = 0, rlBadUnits = 0, rlProofBad = 0;
+
+/* MLCHECK_RL_OUT=<dir>: each module written again (<dir>/<file name>), its declarations with the solved
+   heights as their levels, in the format of the export: the input of a checker that has the stage rules.
+   A unit whose heights are not solved, and a theorem whose proof was not checked, is left out. */
+static const char *expDir = NULL; static FILE *expOut = NULL;
+static IMap expLvM, expClosed, expOpenM, expVar; static bool expInit = false;
+static long expNL = 0, expNE = 0, expWritten = 0, expSkipped = 0;
+static const char *expCurKind = "";
+typedef struct { CDecl *d; int name; int kind; Term *value; } ExpPend;
+static ExpPend *expPend = NULL; static int nexpPend = 0, capexpPend = 0;
+#define EXP_ABSENT UINT64_MAX
+static int expKindOf(const char *k) {
+  return strcmp(k, "axiom") == 0 ? C_AX : strcmp(k, "def") == 0 ? C_DEF : strcmp(k, "thm") == 0 ? C_THM : strcmp(k, "opaque") == 0 ? C_OPQ :
+         strcmp(k, "ind") == 0 ? C_IND : strcmp(k, "ctor") == 0 ? C_CTOR : strcmp(k, "rec") == 0 ? C_REC : strcmp(k, "quot") == 0 ? C_QUOT : -1;
+}
+static void expNote(const char *name, CDecl *d) {
+  if (!expDir || !rl_on) return;
+  if (nexpPend == capexpPend) { capexpPend = capexpPend ? 2 * capexpPend : 16; expPend = xrealloc(expPend, capexpPend * sizeof(ExpPend)); }
+  ExpPend *p = &expPend[nexpPend++];
+  p->d = d; p->name = name_intern(name); p->kind = expKindOf(expCurKind); p->value = NULL;
+}
+static void expValue(const char *name, Term *value) {
+  if (!expDir || !rl_on) return;
+  int c = name_intern(name);
+  for (int i = nexpPend - 1; i >= 0; i--) if (expPend[i].name == c) { expPend[i].value = value; return; }
+}
+static void expFileOpen(const char *path) {
+  if (!expDir || !rl_on) return;
+  if (!expInit) { im_init(&expLvM, 1024); im_init(&expClosed, 65536); im_init(&expOpenM, 65536); im_init(&expVar, 1024); expInit = true; }
+  im_clear(&expLvM); im_clear(&expClosed); im_clear(&expOpenM); im_clear(&expVar); expNL = expNE = 0;
+  const char *b = path; for (const char *q = path; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
+  char out[4096]; snprintf(out, sizeof out, "%s/%s", expDir, b);
+  expOut = fopen(out, "wb");
+  if (!expOut) { printf("  MLCHECK_RL_OUT: cannot write %s\n", out); return; }
+  fputs("(\n", expOut);
+}
+static void expFileClose(void) {
+  if (!expOut) return;
+  fputs(")\n", expOut); fclose(expOut); expOut = NULL;
+}
+static long expLevel(Level *l) {
+  uint64_t v;
+  if (im_find(&expLvM, (uint64_t)l->id, &v)) return (long)v;
+  long a = -1, b = -1;
+  switch (l->kind) {
+    case L_SUCC: a = expLevel(l->a); break;
+    case L_MAX: case L_IMAX: a = expLevel(l->a); b = expLevel(l->b); break;
+    case L_DUAL: raise_fail("export: a pair inside a height");
+    default: break;
+  }
+  long i = expNL++;
+  switch (l->kind) {
+    case L_ZERO: fprintf(expOut, "(L %ld zero)\n", i); break;
+    case L_SUCC: fprintf(expOut, "(L %ld succ %ld)\n", i, a); break;
+    case L_MAX: fprintf(expOut, "(L %ld max %ld %ld)\n", i, a, b); break;
+    case L_IMAX: fprintf(expOut, "(L %ld imax %ld %ld)\n", i, a, b); break;
+    default: fprintf(expOut, "(L %ld param \"%s\")\n", i, name_str(l->p));
+  }
+  im_insert(&expLvM, (uint64_t)l->id, (uint64_t)i);
+  return i;
+}
+static long expLv(Level *l) { return expLevel(lv_simp(l->kind == L_DUAL ? l->b : l)); }
+static uint64_t expMix(uint64_t h, uint64_t x) { h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; return h; }
+static long expVarLevel(int32_t x) {
+  uint64_t v;
+  if (!im_find(&expVar, (uint64_t)(uint32_t)x, &v) || v == EXP_ABSENT) raise_fail("export: a free variable");
+  return (long)v;
+}
+/* variables to de Bruijn indices; a closed node is written once, an open one once per assignment of
+   indices to its free variables */
+static long expTerm(Term *t, long depth) {
+  uint64_t v, key = 0; bool closed = fvs_len(t->fvs) == 0;
+  if (closed) { if (im_find(&expClosed, (uint64_t)t->id, &v)) return (long)v; }
+  else {
+    key = expMix(0x51ed270b, t->id);
+    for (int k = 0; k < t->fvs->n; k++) key = expMix(key, (uint64_t)(depth - expVarLevel(t->fvs->v[k])));
+    if (im_find(&expOpenM, key, &v)) return (long)v;
+  }
+  long a = -1, b = -1, c = -1, i;
+  switch (t->kind) {
+    case K_SORT: a = expLv(t->u.l); i = expNE++; fprintf(expOut, "(E %ld sort %ld)\n", i, a); break;
+    case K_CONST: {
+      int n = t->u.ls->n; long *ls = xmalloc((n ? n : 1) * sizeof(long));
+      for (int k = 0; k < n; k++) ls[k] = expLv(t->u.ls->l[k]);
+      i = expNE++; fprintf(expOut, "(E %ld const \"%s\" (", i, name_str(t->x));
+      for (int k = 0; k < n; k++) fprintf(expOut, k ? " %ld" : "%ld", ls[k]);
+      fputs("))\n", expOut); free(ls); break;
+    }
+    case K_VAR: i = expNE++; fprintf(expOut, "(E %ld bvar %ld)\n", i, depth - 1 - expVarLevel(t->x)); break;
+    case K_APP: a = expTerm(t->u.c.a, depth); b = expTerm(t->u.c.b, depth); i = expNE++; fprintf(expOut, "(E %ld app %ld %ld)\n", i, a, b); break;
+    case K_LAM: case K_PI: case K_LET: {
+      Term *x = t->u.c.a;
+      a = expTerm(varTy(x), depth);
+      if (t->kind == K_LET) c = expTerm(varVal(x), depth);
+      uint64_t old; bool had = im_find(&expVar, (uint64_t)(uint32_t)varId(x), &old);
+      im_update(&expVar, (uint64_t)(uint32_t)varId(x), (uint64_t)depth);
+      b = expTerm(t->u.c.b, depth + 1);
+      im_update(&expVar, (uint64_t)(uint32_t)varId(x), had ? old : EXP_ABSENT);
+      i = expNE++;
+      if (t->kind == K_LET) fprintf(expOut, "(E %ld let %ld %ld %ld 0)\n", i, a, c, b);
+      else fprintf(expOut, "(E %ld %s %ld %ld)\n", i, t->kind == K_LAM ? "lam" : "pi", a, b);
+      break;
+    }
+    case K_LIT: i = expNE++; fprintf(expOut, "(E %ld natlit ", i); mpz_out_str(expOut, 10, t->u.n); fputs(")\n", expOut); break;
+    case K_PROJ: a = expTerm(t->u.pj.e, depth); i = expNE++; fprintf(expOut, "(E %ld proj \"%s\" %d %ld)\n", i, name_str(t->u.pj.s), t->x, a); break;
+    default: raise_fail("export: term");
+  }
+  if (closed) im_insert(&expClosed, (uint64_t)t->id, (uint64_t)i); else im_insert(&expOpenM, key, (uint64_t)i);
+  return i;
+}
+static void expFlush(bool ok) {
+  if (!expDir || !rl_on) return;
+  static const char *kinds[] = {"axiom", "def", "thm", "opaque", "ind", "ctor", "rec", "quot"};
+  for (int q = 0; q < nexpPend; q++) {
+    ExpPend *p = &expPend[q]; CDecl *d = p->d;
+    if (!ok || !expOut || p->kind != d->kind || ((p->kind == C_THM || p->kind == C_OPQ) && !p->value)) { expSkipped++; continue; }
+    im_clear(&expOpenM);
+    long ty = expTerm(d->ty, 0), val = -1, *rhs = NULL;
+    if (p->kind == C_DEF) val = expTerm(d->value, 0);
+    if (p->kind == C_THM || p->kind == C_OPQ) val = expTerm(instLevels(rl_sentinel, 1, p->value), 0);
+    if (p->kind == C_REC) { rhs = xmalloc((d->nrules ? d->nrules : 1) * sizeof(long)); for (int k = 0; k < d->nrules; k++) rhs[k] = expTerm(d->rules[k].rhs, 0); }
+    fprintf(expOut, "(%s \"%s\" (", kinds[p->kind], name_str(p->name));
+    for (int k = 0; k < d->nlps; k++) fprintf(expOut, k ? " \"%s\"" : "\"%s\"", name_str(d->lps[k]));
+    fprintf(expOut, ") %ld", ty);
+    switch (p->kind) {
+      case C_DEF:
+        if (d->height == abbrevHeight) fprintf(expOut, " %ld abbrev", val);
+        else if (d->height == 0) fprintf(expOut, " %ld opaque", val);
+        else fprintf(expOut, " %ld %d", val, d->height - 1);
+        break;
+      case C_THM: case C_OPQ: fprintf(expOut, " %ld", val); break;
+      case C_IND:
+        fprintf(expOut, " %d %d (", d->np, d->ni);
+        for (int k = 0; k < d->nctors; k++) fprintf(expOut, k ? " \"%s\"" : "\"%s\"", name_str(d->ctors[k]));
+        fprintf(expOut, ") %d", d->isRec ? 1 : 0);
+        break;
+      case C_CTOR: fprintf(expOut, " \"%s\" %d %d", name_str(d->ind), d->np, d->nf); break;
+      case C_REC:
+        fprintf(expOut, " %d %d %d %d %d (", d->np, d->ni, d->nmot, d->nmin, d->k ? 1 : 0);
+        for (int k = 0; k < d->nrules; k++) fprintf(expOut, k ? " (\"%s\" %d %ld)" : "(\"%s\" %d %ld)", name_str(d->rules[k].ctor), d->rules[k].nf, rhs[k]);
+        fputs(")", expOut); free(rhs);
+        break;
+      default: break;
+    }
+    fprintf(expOut, ")\n(size \"%s\" 1 1)\n", name_str(p->name));
+    expWritten++;
+  }
+  nexpPend = 0;
+}
+/* relevelling: the certificates of a unit's declarations wait until its heights are solved */
+typedef struct { const char *name, *kind; int *lps; int nlps; Term *t, *value; int roots[3]; int nroots; } CertPend;
+static CertPend *certPend = NULL; static int ncertPend = 0, capCertPend = 0;
+static void certDefer(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value, const int *roots, int nroots) {
+  if (ncertPend == capCertPend) { capCertPend = capCertPend ? 2 * capCertPend : 16; certPend = xrealloc(certPend, capCertPend * sizeof(CertPend)); }
+  CertPend *p = &certPend[ncertPend++];
+  p->name = name; p->kind = kind; p->lps = lps; p->nlps = nlps; p->t = t; p->value = value; p->nroots = nroots;
+  for (int k = 0; k < nroots; k++) p->roots[k] = roots[k];
+}
+static void certFlush(bool ok) {
+  for (int i = 0; i < ncertPend; i++) {
+    CertPend *p = &certPend[i];
+    if (ok) cert_decl(p->name, p->kind, p->lps, p->nlps, p->t, p->value, p->roots, p->nroots);
+    else printf("    %s: no certificate (heights not solved)\n", p->name);
+  }
+  ncertPend = 0;
+}
+static long rlStmtMark = -1;   /* a theorem: the constraints of its statement come first, up to here */
+static char rlFirst[256];
+static void rl_note(CDecl *d) {
+  if (!rl_on) return;
+  if (nrlAdded == caprlAdded) { caprlAdded = caprlAdded ? 2 * caprlAdded : 64; rlAdded = xrealloc(rlAdded, caprlAdded * sizeof(CDecl *)); }
+  rlAdded[nrlAdded++] = d;
+}
+static Term *rl_patch(Term *t) { if (!t) return t; Term *r = instLevels(rl_sentinel, 1, t); promote(r); return r; }
+/* widening: the least solution can leave a type variable's sort below what the other sorts of the
+   signature allow (alpha : Type u beside m : Type (u+1) -> Type v); a caller whose own alpha is at
+   the larger sort then has no instance.  Binder sorts are raised to the other sorts of the
+   signature, where that changes nothing else in it. */
+typedef struct { IMap seen; uint8_t *mark; Level **sorts; int nsorts, capsorts; } WCtx;
+static void w_go(WCtx *w, Term *t) {
+  uint64_t r;
+  if (im_find(&w->seen, t->id, &r)) return;
+  im_insert(&w->seen, t->id, 1);
+  switch (t->kind) {
+    case K_SORT:
+      rl_mark_unknowns(t->u.l, w->mark);
+      if (t->u.l->kind == L_DUAL) {
+        if (w->nsorts == w->capsorts) { int nc = w->capsorts ? 2 * w->capsorts : 8; Level **nv = salloc(nc * sizeof(Level *)); if (w->nsorts) memcpy(nv, w->sorts, w->nsorts * sizeof(Level *)); w->sorts = nv; w->capsorts = nc; }
+        w->sorts[w->nsorts++] = t->u.l;
+      }
+      return;
+    case K_CONST: for (int i = 0; i < t->u.ls->n; i++) rl_mark_unknowns(t->u.ls->l[i], w->mark); return;
+    case K_VAR: w_go(w, t->u.c.a); if (t->u.c.b) w_go(w, t->u.c.b); return;
+    case K_APP: case K_LAM: case K_PI: case K_LET: w_go(w, t->u.c.a); w_go(w, t->u.c.b); return;
+    case K_PROJ: w_go(w, t->u.pj.e); return;
+    default: return;
+  }
+}
+static long rlWidened = 0;
+/* a level parameter of a type former is plain if it occurs only in the sorts of type arguments
+   (eps : Type u) and of the result: Except.{u,v}, List.{u}; not the u of ExceptT, which is also
+   the domain of m.  Only such level arguments are widened. */
+static void pl_level(Level *l, CDecl *d, uint8_t *mask) {
+  l = lv_lean(l);
+  switch (l->kind) {
+    case L_SUCC: pl_level(l->a, d, mask); return;
+    case L_MAX: case L_IMAX: pl_level(l->a, d, mask); pl_level(l->b, d, mask); return;
+    case L_PARAM: for (int k = 0; k < d->nlps; k++) if (d->lps[k] == l->p) mask[k] = 0; return;
+    default: return;
+  }
+}
+static void pl_term(Term *t, CDecl *d, uint8_t *mask, IMap *seen) {
+  uint64_t r;
+  if (im_find(seen, t->id, &r)) return;
+  im_insert(seen, t->id, 1);
+  switch (t->kind) {
+    case K_SORT: pl_level(t->u.l, d, mask); return;
+    case K_CONST: for (int i = 0; i < t->u.ls->n; i++) pl_level(t->u.ls->l[i], d, mask); return;
+    case K_VAR: pl_term(t->u.c.a, d, mask, seen); if (t->u.c.b) pl_term(t->u.c.b, d, mask, seen); return;
+    case K_APP: case K_LAM: case K_PI: case K_LET: pl_term(t->u.c.a, d, mask, seen); pl_term(t->u.c.b, d, mask, seen); return;
+    case K_PROJ: pl_term(t->u.pj.e, d, mask, seen); return;
+    default: return;
+  }
+}
+static const uint8_t *plainOf(CDecl *d) {
+  if (d->plain) return d->plain;
+  int n = d->nlps ? d->nlps : 1;
+  d->plain = palloc(n); memset(d->plain, 1, n);
+  IMap seen; im_init(&seen, 64);
+  Term *t = d->ty;
+  for (; t->kind == K_PI; t = t->u.c.b) {
+    Term *a = t->u.c.a; if (a->kind == K_VAR) a = a->u.c.a;
+    if (a->kind != K_SORT) pl_term(a, d, d->plain, &seen);
+  }
+  if (t->kind != K_SORT) memset(d->plain, 0, n);   /* not a type former */
+  im_free(&seen);
+  return d->plain;
+}
+/* the unknowns of a signature that widening may raise: those of the types that meet a type
+   constructor variable m, as its argument (m beta, m (Except eps alpha)) or beside it
+   (ReaderT rho m alpha): xs the plain level arguments of type formers there, bs the sorts of the
+   type variables there */
+typedef struct { IMap seen; int *xs; int n, cap; int *bs; int nb, capb; int32_t *ms; int nms; int *vs; int nv, capv; } ACtx;
+static void a_push(int **v, int *n, int *cap, int x) {
+  if (*n == *cap) { int nc = *cap ? 2 * *cap : 16; int *nv = salloc(nc * sizeof(int)); if (*n) memcpy(nv, *v, *n * sizeof(int)); *v = nv; *cap = nc; }
+  (*v)[(*n)++] = x;
+}
+static bool a_isM(ACtx *w, Term *t) {
+  if (t->kind != K_VAR) return false;
+  for (int i = 0; i < w->nms; i++) if (w->ms[i] == t->x) return true;
+  return false;
+}
+static void a_go(ACtx *w, Term *t, bool inside) {
+  uint64_t r, key = ((uint64_t)t->id << 1) | (inside ? 1 : 0);
+  if (im_find(&w->seen, key, &r)) return;
+  im_insert(&w->seen, key, 1);
+  switch (t->kind) {
+    case K_CONST: {
+      if (!inside || t->u.ls->n == 0) return;
+      CDecl *d = lookup(t->x);
+      if (!d || d->nlps != t->u.ls->n) return;
+      const uint8_t *pl = plainOf(d);
+      for (int i = 0; i < t->u.ls->n; i++) {
+        if (!pl[i]) continue;
+        int x = rl_arg_unknown(t->u.ls->l[i]);
+        if (x >= 0) a_push(&w->xs, &w->n, &w->cap, x);
+      }
+      return;
+    }
+    case K_VAR: {
+      Term *a = t->u.c.a;
+      if (inside && a->kind == K_SORT) {
+        int x = rl_binder_unknown(a->u.l); if (x >= 0) a_push(&w->bs, &w->nb, &w->capb, x);
+        a_push(&w->vs, &w->nv, &w->capv, (int)t->x);
+      }
+      a_go(w, a, false); if (t->u.c.b) a_go(w, t->u.c.b, false); return;
+    }
+    case K_APP: {
+      Spine sp = spine(t);
+      bool rel = a_isM(w, sp.h);
+      /* beside m: only in the application of a type former (ReaderT rho m alpha), not of a
+         function (List.foldlM m ... alpha) */
+      if (!rel && sp.h->kind == K_CONST) {
+        CDecl *hd = lookup(sp.h->x);
+        Term *e = hd ? hd->ty : NULL;
+        while (e && e->kind == K_PI) e = e->u.c.b;
+        if (e && e->kind == K_SORT) for (int i = 0; i < sp.n && !rel; i++) rel = a_isM(w, sp.args[i]);
+        /* a function applied to m: the arguments that meet m in the function's own signature
+           (Pure.pure f inst alpha a: alpha) */
+        if (!rel && hd && hd->meets) {
+          bool hasM = false;
+          for (int i = 0; i < sp.n && !hasM; i++) hasM = a_isM(w, sp.args[i]);
+          if (hasM) {
+            a_go(w, sp.h, inside);
+            for (int i = 0; i < sp.n; i++) a_go(w, sp.args[i], inside || (i < hd->nmeets && hd->meets[i]));
+            return;
+          }
+        }
+      }
+      a_go(w, sp.h, inside);
+      for (int i = 0; i < sp.n; i++) a_go(w, sp.args[i], inside || rel);
+      return;
+    }
+    case K_PI: case K_LAM: case K_LET: a_go(w, t->u.c.a, inside); a_go(w, t->u.c.b, inside); return;
+    case K_PROJ: a_go(w, t->u.pj.e, inside); return;
+    default: return;
+  }
+}
+static void w_report(int x, Level *c, bool ok, const char *what) {
+  if (ok) rlWidened++;
+  if (getenv("MLCHECK_RL_WDEBUG")) { Str b; str_init(&b); lv_toString(&b, c); printf("      [widen %s] %s unknown %d to %s: %s\n", rlFirst, what, x, b.s, ok ? "yes" : "no"); str_free(&b); }
+}
+static void rl_widen(CDecl *d, Term *ty) {
+  int nu = rl_nunknowns();
+  if (!ty) return;
+  if (nu == 0) nu = 1;
+  size_t m = smark();
+  /* candidates: the domain sorts of the type constructor variables (m : Type a -> Type b);
+     the unknowns of those binders keep their values */
+  Level **cs = NULL; int ncs = 0, capcs = 0;
+  int32_t *ms = NULL; int nms = 0, capms = 0;
+  WCtx w; im_init_s(&w.seen, 64); w.mark = salloc(nu); memset(w.mark, 0, nu); w.sorts = NULL; w.nsorts = w.capsorts = 0;
+  for (Term *t = ty; t->kind == K_PI; t = t->u.c.b) {
+    Term *a = t->u.c.a; if (a->kind == K_VAR) a = a->u.c.a;
+    if (a->kind != K_PI) continue;
+    { Term *e = a; while (e->kind == K_PI) e = e->u.c.b; if (e->kind != K_SORT) continue; }   /* a type constructor: its result is a sort */
+    bool any = false;
+    for (Term *q = a; q->kind == K_PI; q = q->u.c.b) {
+      Term *d = q->u.c.a; if (d->kind == K_VAR) d = d->u.c.a;
+      if (d->kind != K_SORT || d->u.l->kind != L_DUAL) continue;
+      if (ncs == capcs) { int nc = capcs ? 2 * capcs : 8; Level **nv = salloc(nc * sizeof(Level *)); if (ncs) memcpy(nv, cs, ncs * sizeof(Level *)); cs = nv; capcs = nc; }
+      cs[ncs++] = d->u.l; any = true;
+    }
+    if (any) {
+      w_go(&w, a);
+      if (t->u.c.a->kind == K_VAR) {
+        if (nms == capms) { int nc = capms ? 2 * capms : 4; int32_t *nv = salloc(nc * sizeof(int32_t)); if (nms) memcpy(nv, ms, nms * sizeof(int32_t)); ms = nv; capms = nc; }
+        ms[nms++] = t->u.c.a->x;
+      }
+    }
+  }
+  if (getenv("MLCHECK_RL_WDEBUG")) printf("      [widen? %s] candidates %d\n", rlFirst, ncs);
+  if (ncs) {
+    Level **cand = salloc(ncs * sizeof(Level *));
+    for (int i = 0; i < ncs; i++) cand[i] = rl_solved(cs[i]);
+    ACtx ac; im_init_s(&ac.seen, 64); ac.xs = NULL; ac.n = ac.cap = 0; ac.bs = NULL; ac.nb = ac.capb = 0; ac.ms = ms; ac.nms = nms; ac.vs = NULL; ac.nv = ac.capv = 0;
+    a_go(&ac, ty, false);
+    if (d && !d->meets && ac.nv) {
+      int k = 0; for (Term *t = ty; t->kind == K_PI; t = t->u.c.b) k++;
+      d->meets = palloc(k ? k : 1); memset(d->meets, 0, k ? k : 1); d->nmeets = k;
+      int i = 0;
+      for (Term *t = ty; t->kind == K_PI; t = t->u.c.b, i++)
+        if (t->u.c.a->kind == K_VAR) for (int j = 0; j < ac.nv; j++) if (ac.vs[j] == (int)t->u.c.a->x) { d->meets[i] = 1; break; }
+    }
+    for (int j = 0; j < ac.nb; j++) {
+      int x = ac.bs[j];
+      if (w.mark[x]) continue;
+      for (int i = 0; i < ncs; i++) w_report(x, cand[i], rl_try_raise(x, cand[i], w.mark, false), "binder");
+    }
+    for (int j = 0; j < ac.n; j++) {
+      int x = ac.xs[j];
+      if (w.mark[x]) continue;
+      for (int i = 0; i < ncs; i++) w_report(x, cand[i], rl_try_raise(x, cand[i], w.mark, true), "level");
+    }
+  }
+  srelease(m);
+}
+static File *rlFile = NULL;
+static void forgetTemp(File *f);
+static void rl_drop(void) {
+  { extern void clearPadTy(void); clearPadTy(); }
+  if (!rl_recycle) return;
+  clearTemp(); clearCaches(); if (rlFile) forgetTemp(rlFile);
+  dropUnknownNodes();
+}
+static void rl_checkPatched(const char *what, Term *t) {
+  if (t && (t->kind == 0xFF || t->pad)) { printf("    %s: %s still has unknowns after the solution was applied\n", rlFirst, what); fflush(stdout); fatal("relevelling: unknowns left in a declaration"); }
+}
+/* MLCHECK_RL_SEEDSTAT: how many unknowns the type of a declaration has (what height polymorphism would
+   make parameters of), as a histogram at the end */
+static long rlSeeded = 0, rlSeedFail = 0;
+static long seedHist[8]; static int *seedSeen = NULL; static int nseedSeen = 0, capseedSeen = 0;
+static Level **seedGrp = NULL; static Level *seedCur = NULL;
+static void seedNote(int u) {
+  for (int i = 0; i < nseedSeen; i++) if (seedSeen[i] == u) return;
+  if (nseedSeen == capseedSeen) { capseedSeen = capseedSeen ? 2 * capseedSeen : 64; seedSeen = xrealloc(seedSeen, capseedSeen * sizeof(int)); seedGrp = xrealloc(seedGrp, capseedSeen * sizeof(Level *)); }
+  seedGrp[nseedSeen] = seedCur; seedSeen[nseedSeen++] = u;
+}
+/* the unknowns of a type that can become seed parameters: those of its sorts (with the Lean level of the
+   sort) and those given for the seed parameters of its constants (no Lean level); not the unknowns of other
+   level arguments, which follow from these */
+static void seedTerm(Term *t, IMap *seen) {
+  uint64_t v;
+  if (!t || !t->pad || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_SORT) { seedCur = lv_lean(t->u.l); lv_unknowns(t->u.l, seedNote); return; }
+  if (t->kind == K_CONST) {
+    CDecl *d = lookup(t->x);
+    if (d && d->nseeds > 0 && t->u.ls->n == d->nlps) { seedCur = NULL; for (int k = d->nlps - d->nseeds; k < d->nlps; k++) lv_unknowns(t->u.ls->l[k], seedNote); }
+    return;
+  }
+  if (t->kind == K_VAR) { seedTerm(varTy(t), seen); return; }
+  if (t->kind == K_PROJ) { seedTerm(t->u.pj.e, seen); return; }
+  if (t->kind == K_LIT) return;
+  seedTerm(t->u.c.a, seen); seedTerm(t->u.c.b, seen);
+}
+/* the seeds a term mentions through the solutions of its unknowns, and the declarations of the unit it refers to */
+static uint64_t mkMask; static const int *mkSeeds; static int mkNs; static uint64_t mkRefs;
+static void mkNote(int u) { mkMask |= rl_seedMask(u, mkSeeds, mkNs); }
+static void maskTerm(Term *t, IMap *seen) {
+  uint64_t v;
+  if (!t || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_SORT) { lv_unknowns(t->u.l, mkNote); return; }
+  if (t->kind == K_CONST) {
+    for (int k = 0; k < t->u.ls->n; k++) lv_unknowns(t->u.ls->l[k], mkNote);
+    CDecl *d = lookup(t->x);
+    if (d) for (int i = 0; i < nrlAdded && i < 64; i++) if (rlAdded[i] == d) mkRefs |= (uint64_t)1 << i;
+    return;
+  }
+  if (t->kind == K_VAR) { maskTerm(varTy(t), seen); if (varValOpt(t)) maskTerm(varValOpt(t), seen); return; }
+  if (t->kind == K_PROJ) { maskTerm(t->u.pj.e, seen); return; }
+  if (t->kind == K_LIT) return;
+  maskTerm(t->u.c.a, seen); maskTerm(t->u.c.b, seen);
+}
+static void seedStat(CDecl *d) {
+  nseedSeen = 0; IMap seen; im_init(&seen, 256); seedTerm(d->ty, &seen); im_free(&seen);
+  int n = nseedSeen; int b = n == 0 ? 0 : n <= 2 ? 1 : n <= 5 ? 2 : n <= 10 ? 3 : n <= 20 ? 4 : n <= 50 ? 5 : n <= 200 ? 6 : 7;
+  seedHist[b]++;
+}
+/* a failing part of a unit, per declaration: one line each, a declaration once */
+static int *rlPartOwners = NULL; static int nrlPartOwners = 0, caprlPartOwners = 0;
+static bool rlQuiet = false;
+static void rlPartBad(int owner, const char *msg) {
+  if (rlQuiet) return;
+  for (int i = 0; i < nrlPartOwners; i++) if (rlPartOwners[i] == owner) return;
+  if (nrlPartOwners == caprlPartOwners) { caprlPartOwners = caprlPartOwners ? 2 * caprlPartOwners : 64; rlPartOwners = xrealloc(rlPartOwners, caprlPartOwners * sizeof(int)); }
+  rlPartOwners[nrlPartOwners++] = owner;
+  rlBadUnits++;
+  printf("    %s: HEIGHTS 1 parts fail:%s\n", owner >= 0 ? name_str(owner) : rlFirst, msg); fflush(stdout);
+}
+static void rl_close(void) {
+  if (!rl_on) return;
+  if (nrlAdded == 0 && rl_nconstraints() == 0) { certFlush(true); expFlush(true); nrlAdded = 0; rl_drop(); return; }
+  Str rep; str_init(&rep);
+  bool parts = mono_on && (rlGroup || nrlAdded != 1);
+  nrlPartOwners = 0;
+  { const char *dn = getenv("MLCHECK_RL_DUMP"); rl_wantBlame = dn && strcmp(dn, rlFirst) == 0; }
+  /* MLCHECK_RL_POLY: height polymorphism. The unknowns of the unit's types that nothing bounds from above
+     become new level parameters of its declarations (each use chooses them); if the constraints do not
+     hold for all values of them, the plain least solution is taken as before. */
+  static int poly = -1, maxSeeds = 24;
+  static int polyThm = 0;
+  if (poly < 0) { poly = getenv("MLCHECK_RL_POLY") ? 1 : 0; polyThm = poly && strcmp(getenv("MLCHECK_RL_POLY"), "thm") == 0; const char *e = getenv("MLCHECK_RL_MAXSEEDS"); if (e) maxSeeds = atoi(e); if (maxSeeds > 48) maxSeeds = 48; }
+  int seeds[48]; int ns = 0;
+  if (poly && nrlAdded > 0) {
+    bool ok = true;
+    for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
+    /* MLCHECK_RL_POLY=thm: theorems only. Their constants occur in proofs, not in types, so the seeds of one
+       declaration never become unknowns in the type of another. */
+    if (polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
+    if (ok) {
+      nseedSeen = 0;
+      for (int i = 0; i < nrlAdded; i++) {
+        /* not the sort a type former ends in: that one follows from the rest */
+        IMap seen; im_init(&seen, 256);
+        Term *t = rlAdded[i]->ty;
+        while (t->kind == K_PI) { seedTerm(t->u.c.a, &seen); t = t->u.c.b; }
+        if (t->kind != K_SORT) seedTerm(t, &seen);
+        im_free(&seen);
+      }
+      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds);
+    }
+  }
+  int bad;
+  if (ns > 0) {
+    Str rq; str_init(&rq);
+    rlQuiet = true; bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rq); rlQuiet = false;
+    str_free(&rq);
+    if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
+  }
+  if (ns == 0) bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rep);
+  rl_wantBlame = false;
+  rlUnits++;
+  { const char *dn = getenv("MLCHECK_RL_DUMP"); if (dn && strcmp(dn, rlFirst) == 0) { printf("    constraints of %s:\n", rlFirst); rl_dump(); } }
+  if (bad && rlStmtMark >= 0 && !rlGroup && nrlAdded == 1) {
+    /* the statement alone: if it has a solution, the proof is what fails (to be proved again) */
+    Str rep2; str_init(&rep2);
+    int bad2 = rl_solve_prefix(rlStmtMark, &rep2);
+    if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; }
+    else { rlBadUnits++; printf("    %s: HEIGHTS (statement) %d constraints fail:%s\n", rlFirst, bad2, rep2.s ? rep2.s : ""); fflush(stdout); }
+    str_free(&rep2);
+  }
+  else if (bad && parts) { }
+  else if (bad) { rlBadUnits++; printf("    %s: HEIGHTS %d constraints fail:%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); }
+  else if (cfg.verbose) printf("    %s: heights ok (%d unknowns, %ld constraints)\n", rlFirst, rl_nunknowns(), rl_nconstraints());
+  str_free(&rep);
+  { static int ss = -1; if (ss < 0) ss = getenv("MLCHECK_RL_SEEDSTAT") ? 1 : 0; if (ss) for (int i = 0; i < nrlAdded; i++) seedStat(rlAdded[i]); }
+  if (!bad && ns > 0) {
+    /* the seeds: level parameters, after its own, of each declaration of the unit that mentions them; an
+       inductive type and its constructors agree, a recursor has theirs and its own */
+    rlSeeded++;
+    uint64_t *mask = salloc((nrlAdded + 1) * sizeof(uint64_t)), *refs = salloc((nrlAdded + 1) * sizeof(uint64_t));
+    for (int i = 0; i < nrlAdded; i++) {
+      CDecl *d = rlAdded[i];
+      mkMask = 0; mkRefs = 0; mkSeeds = seeds; mkNs = ns;
+      IMap seen; im_init(&seen, 256);
+      maskTerm(d->ty, &seen);
+      if (d->kind == C_DEF) maskTerm(d->value, &seen);
+      if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) maskTerm(d->rules[k].rhs, &seen);
+      im_free(&seen);
+      mask[i] = mkMask; refs[i] = nrlAdded <= 64 ? mkRefs : ~(uint64_t)0;
+    }
+    if (nrlAdded > 64) { uint64_t all = 0; for (int i = 0; i < nrlAdded; i++) all |= mask[i]; for (int i = 0; i < nrlAdded; i++) mask[i] = all; }
+    else for (bool ch = true; ch; ) {
+      ch = false;
+      for (int i = 0; i < nrlAdded; i++) for (int j = 0; j < nrlAdded; j++) if (i != j && ((refs[i] >> j) & 1)) {
+        uint64_t mi = mask[i] | mask[j];
+        if (mi != mask[i]) { mask[i] = mi; ch = true; }
+        if (rlAdded[i]->kind != C_REC && mask[j] != mi) { mask[j] = mi; ch = true; }
+      }
+    }
+    for (int i = 0; i < nrlAdded; i++) {
+      CDecl *d = rlAdded[i];
+      int nm = 0; for (int k = 0; k < ns; k++) if ((mask[i] >> k) & 1) nm++;
+      if (nm == 0) continue;
+      int *nl = palloc((d->nlps + nm) * sizeof(int));
+      for (int k = 0; k < d->nlps; k++) nl[k] = d->lps[k];
+      int q = d->nlps; for (int k = 0; k < ns; k++) if ((mask[i] >> k) & 1) nl[q++] = seeds[k];
+      if (d->sortLike) { uint8_t *x = palloc(d->nlps + nm); memset(x, 0, d->nlps + nm); memcpy(x, d->sortLike, d->nlps); d->sortLike = x; }
+      if (d->plain) { uint8_t *x = palloc(d->nlps + nm); memset(x, 0, d->nlps + nm); memcpy(x, d->plain, d->nlps); d->plain = x; }
+      d->lps = nl; d->nlps += nm; d->nseeds = nm;
+    }
+    g_padConsts = nrlAdded > 1;
+  }
+  if (!bad && ns == 0 && !getenv("MLCHECK_RL_NOWIDEN")) for (int i = 0; i < nrlAdded; i++) if (!rlGroup || rlAdded[i]->kind == C_CTOR) rl_widen(rlAdded[i], rlAdded[i]->ty);
+  bool show = false; { const char *dn = getenv("MLCHECK_RL_SHOW"); show = dn && strcmp(dn, rlFirst) == 0; }
+  for (int i = 0; i < nrlAdded; i++) {
+    CDecl *d = rlAdded[i];
+    d->ty = rl_patch(d->ty);
+    if (show) { Str b; str_init(&b); term_toString(&b, 14, d->ty); printf("      [%d] kind %d : %s\n", i, d->kind, b.s); str_free(&b); }
+    if (d->kind == C_DEF) d->value = rl_patch(d->value);
+    if (show && d->value && getenv("MLCHECK_RL_SHOWVAL")) { Str b; str_init(&b); term_toString(&b, 40, d->value); printf("      [%d] value : %s\n", i, b.s); str_free(&b); }
+    if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) d->rules[k].rhs = rl_patch(d->rules[k].rhs);
+    if (d->kind == C_IND && d->level) { LSubst dummy; (void)dummy; d->level = lv_inst(rl_sentinel, 1, d->level); }
+  }
+  if (rl_recycle) for (int i = 0; i < nrlAdded; i++) {
+    CDecl *d = rlAdded[i];
+    rl_checkPatched("type", d->ty);
+    if (d->kind == C_DEF) rl_checkPatched("value", d->value);
+    if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) rl_checkPatched("rule", d->rules[k].rhs);
+  }
+  certFlush(!bad);
+  expFlush(!bad);
+  g_padConsts = false;
+  nrlAdded = 0; rlGroup = false; rlStmtMark = -1;
+  rl_drop();
+  { extern void cert_unitEnd(void); cert_unitEnd(); }
+  rl_begin();
+}
+static void rl_open(File *f, const char *kind, const char *name) {
+  if (!rl_on) return;
+  bool isInd = strcmp(kind, "ind") == 0, member = strcmp(kind, "ctor") == 0 || strcmp(kind, "rec") == 0;
+  /* an inductive type stays open for its constructors and recursors (which may be skipped: only needed
+     ones are run); declarations that waited for one of its constants are run after it is closed (drain) */
+  if (rlGroup && (member || (isInd && rlPrevInd))) {
+    rlPrevInd = isInd; if (strcmp(kind, "rec") == 0) rlSeenRec = true; return;
+  }
+  rlFile = f;
+  rl_close();
+  rl_begin(); rl_gen++; im_clear(&f->openC);
+  snprintf(rlFirst, sizeof rlFirst, "%s", name);
+  rlGroup = isInd; rlPrevInd = isInd; rlSeenRec = false;
+}
+/* MLCHECK_RL_IMPL=1: a constant c with an implementation Impl.c (lean/Impl.lean) declared before it is,
+   for the checker that takes the export, the implementation at c's type. The heights of c's type are
+   those of the implementation's: the two types are walked together (the same up to the names Impl.x
+   and the bound variables), sorts and level arguments made equal. */
+static IMap tieSeen; static bool tieInit = false;
+static void tieWalk(Term *a, Term *b) {
+  if (a == b || a->kind != b->kind) return;
+  uint64_t key = ((uint64_t)a->id << 32) | b->id;
+  if (im_find(&tieSeen, key, NULL)) return;
+  im_insert(&tieSeen, key, 1);
+  switch (a->kind) {
+    case K_SORT: if (lv_hgt(a->u.l) != lv_hgt(b->u.l)) rl_log(0, lv_hgt(a->u.l), lv_hgt(b->u.l)); return;
+    case K_CONST: {
+      if (a->u.ls->n != b->u.ls->n) return;
+      if (a->x != b->x) {
+        const char *na = name_str(a->x), *nb = name_str(b->x);
+        if (strncmp(nb, "Impl.", 5) != 0 || strcmp(nb + 5, na) != 0) return;
+      }
+      for (int k = 0; k < a->u.ls->n; k++) if (lv_hgt(a->u.ls->l[k]) != lv_hgt(b->u.ls->l[k])) rl_log(0, lv_hgt(a->u.ls->l[k]), lv_hgt(b->u.ls->l[k]));
+      return;
+    }
+    case K_APP: tieWalk(a->u.c.a, b->u.c.a); tieWalk(a->u.c.b, b->u.c.b); return;
+    case K_LAM: case K_PI: case K_LET:
+      tieWalk(varTy(a->u.c.a), varTy(b->u.c.a));
+      if (a->kind == K_LET) tieWalk(varVal(a->u.c.a), varVal(b->u.c.a));
+      tieWalk(a->u.c.b, b->u.c.b); return;
+    case K_PROJ: tieWalk(a->u.pj.e, b->u.pj.e); return;
+    default: return;
+  }
+}
+static void rl_tieImpl(const char *name, int *lps, int nlps, Term *ty) {
+  static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_IMPL") != NULL;
+  if (!on || !rl_on || strncmp(name, "Impl.", 5) == 0) return;
+  char in[4096]; snprintf(in, sizeof in, "Impl.%s", name);
+  CDecl *d = lookup(name_intern(in));
+  if (!d || d->nlps - d->nseeds != nlps) return;
+  LSubst *s = salloc((d->nlps ? d->nlps : 1) * sizeof(LSubst));
+  for (int k = 0; k < d->nlps; k++) { s[k].p = d->lps[k]; s[k].l = k < nlps ? lv_param(lps[k]) : lv_zero; }
+  Term *it = d->nlps ? instLevels(s, d->nlps, d->ty) : d->ty;
+  if (!tieInit) { im_init(&tieSeen, 1024); tieInit = true; }
+  im_clear(&tieSeen);
+  tieWalk(ty, it);
+}
 static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
+  rl_note(d); expNote(name, d); rl_tieImpl(name, lps, nlps, ty);
   promote(ty);
   if (d->kind == C_DEF) promote(d->value);
   if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) promote(d->rules[k].rhs);
@@ -420,6 +1227,9 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
   if (d->kind != C_IND) err("constructor of a non-inductive");
   int ini = d->ni; Level *level = d->level;
   bool isPropI = lv_isZeroL(level);
+  /* MLCHECK_RL_IMPL: the heights of an implemented type are its implementation's (rl_tieImpl) */
+  bool implemented = false;
+  if (rl_on && getenv("MLCHECK_RL_IMPL")) { char in[4096]; snprintf(in, sizeof in, "Impl.%s", name_str(I)); implemented = lookup(name_intern(in)) != NULL; }
   Term *t = ty, *ity = d->ty;
   int k = 0;
   size_t m = smark();
@@ -437,7 +1247,41 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
         t = b; k++;
       } else {
         Level *u = sortOf(tyOf(varTy(v)));
-        if (!isPropI && !lv_leq(u, level)) err("field in a too large universe");
+        if (!isPropI && !lv_leq_log(u, level)) err("field in a too large universe");
+        if (rl_on && rl_stages() && !isPropI && !implemented && !getenv("MLCHECK_RL_NOINDRULE")) {
+          /* stage model: a field that the type of a later field depends on (a Sigma over it), and the
+             domains of a recursive argument (the branching of the trees), are strictly below the type */
+          /* the family over v is made of the later fields that depend on it, directly or through one
+             another; if all of them are strictly below v's own type in Lean (alpha : Type u, then fields
+             over alpha), the family is bounded in v's stage and the sum stays: their heights are kept
+             strictly below instead (MLCHECK_RL_INDSTRICT: always the first form) */
+          {
+            static int strict = -1; if (strict < 0) strict = getenv("MLCHECK_RL_INDSTRICT") ? 1 : 0;
+            Term *taint[64]; int nt = 0; taint[nt++] = v;
+            Level *dep[64]; int ndep = 0; bool below = !strict, any = false;
+            for (Term *tt = b; tt->kind == K_PI; tt = tt->u.c.b) {
+              Term *dv = tt->u.c.a; bool hit = false;
+              for (int q = 0; q < nt && !hit; q++) hit = fvs_member(varId(taint[q]), varTy(dv)->fvs);
+              if (!hit) continue;
+              if (nt < 64) taint[nt++] = dv; else below = false;
+              Level *w = sortOf(tyOf(varTy(dv)));
+              if (lv_isZeroL(w)) continue;
+              /* a recursive argument over v is the branching of the trees, not part of the labels */
+              if (mentions(varTy(dv))) continue;
+              any = true;
+              if (ndep < 64) dep[ndep++] = w; else below = false;
+              if (below && !lv_leq(lv_mk(L_SUCC, lv_lean(w), NULL, 0), lv_lean(u))) below = false;
+            }
+            if (any) {
+              if (below) for (int q = 0; q < ndep; q++) rl_log(1, lv_mk(L_SUCC, lv_hgt(dep[q]), NULL, 0), lv_hgt(u));
+              else { rl_log(1, lv_mk(L_SUCC, lv_hgt(u), NULL, 0), lv_hgt(level)); d->bump = true; }
+            }
+          }
+          Term *ft = whnf(varTy(v));
+          if (ft->kind == K_PI && mentions(ft))
+            for (; ft->kind == K_PI; ft = whnf(ft->u.c.b))
+              rl_log(1, lv_mk(L_SUCC, lv_hgt(sortOf(tyOf(varTy(ft->u.c.a)))), NULL, 0), lv_hgt(level));
+        }
         positive(varTy(v));
         t = b; k++;
       }
@@ -472,9 +1316,12 @@ static Level *resultLevel(Term *ty, int n) {
   }
 }
 
-static void dropProofTier(File *f) { clearTemp(); clearCaches(); forgetTemp(f); }
+/* relevelling with a certificate or an export to write: the terms of a unit are kept until it is closed */
+static bool rlHold(void) { return rl_on && (cert_on || expDir); }
+static void dropProofTier(File *f) { if (rlHold()) return; clearTemp(); clearCaches(); forgetTemp(f); }
 
 static IList *recBlock(const char *name) {
+  if (mono_on && monoBlockBase >= 0) return groupList(monoBlockBase);
   size_t n = strlen(name);
   char *base;
   if (n >= 4 && strcmp(name + n - 4, ".rec") == 0) { base = salloc(n - 3); memcpy(base, name, n - 4); base[n - 4] = 0; }
@@ -487,12 +1334,15 @@ static IList *recBlock(const char *name) {
 }
 
 static void certStatement(const char *name, const char *kind, int *lps, int nlps, Term *t) {
-  if (cert_on && !cert_isDone(name)) { int r = tyFact(t); cert_decl(name, kind, lps, nlps, t, NULL, &r, 1); }
+  if (cert_on && !cert_isDone(name)) { int r = tyFact(t); if (rl_on) certDefer(name, kind, lps, nlps, t, NULL, &r, 1); else cert_decl(name, kind, lps, nlps, t, NULL, &r, 1); }
 }
 static void certValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
+  expValue(name, value);
   if (cert_on && !cert_isDone(name)) {
-    int r[3]; r[0] = tyFact(value); r[1] = cert_get(tyOf(value), t); r[2] = tyFact(t);
-    cert_decl(name, kind, lps, nlps, t, value, r, 3);
+    int r[3]; r[0] = tyFact(value);
+    /* relevelling: the value's type may be a subset of the declared one only */
+    if (rl_on) { int s = subFact(tyOf(value), t); if (cert_isSub(s)) { r[1] = s; r[2] = tyFact(t); certDefer(name, kind, lps, nlps, t, value, r, 3); return; } } r[1] = cert_get(tyOf(value), t); r[2] = tyFact(t);
+    if (rl_on) certDefer(name, kind, lps, nlps, t, value, r, 3); else cert_decl(name, kind, lps, nlps, t, value, r, 3);
   }
 }
 
@@ -512,6 +1362,7 @@ static void addAnyway(File *f, const char *name, int *lps, int nlps, int tyi, CD
 /* the body of a declaration: its outcome (exceptions pass through) */
 static OutKind body(DeclCtx *c) {
   File *f = c->f; Sx **l = c->l;
+  expCurKind = c->kind;
   if (c->done) {
     /* reuse: added as it is, unchecked */
     /* SML: add (name, lps, convType f tyi, info ()): the value after the type */
@@ -532,7 +1383,7 @@ static OutKind body(DeclCtx *c) {
   if (strcmp(c->kind, "def") == 0) {
     Term *t = convType(f, (int)l[3]->i);
     Term *value = conv(f, (int)l[4]->i, NULL);
-    if (defeq(tyOf(value), t)) {
+    if (subtypeT(tyOf(value), t)) {
       certValue(c->name, "def", c->lps, c->nlps, t, value);
       CDecl *d = newDecl(C_DEF); d->value = value; d->height = hintHeight(l[5]);
       add(c->name, c->lps, c->nlps, t, d);
@@ -553,6 +1404,7 @@ static OutKind body(DeclCtx *c) {
       } else if (cfg.skipProofs) { add(c->name, c->lps, c->nlps, t, newDecl(C_THM)); res = O_NOPROOF; }
       else {
         add(c->name, c->lps, c->nlps, t, newDecl(C_THM));
+        if (rl_on) rlStmtMark = rl_mark();
         Expr *e = exprAt(f, vi);
         if (e->r == RS) {
           if (lv_isZero(levelAt(f, e->a))) res = O_NOPROOF;
@@ -562,6 +1414,7 @@ static OutKind body(DeclCtx *c) {
           Handler h2; bool okp = false;
           if (TRY(h2)) {
             Term *value = conv(f, vi, NULL);
+            { const char *dn = getenv("MLCHECK_RL_SHOWVAL"); if (dn && strcmp(dn, c->name) == 0) { Str b; str_init(&b); term_toString(&b, 60, value); printf("      proof of %s : %s\n", c->name, b.s); str_free(&b); } }
             okp = defeq(tyOf(value), t);
             if (okp) certValue(c->name, "thm", c->lps, c->nlps, t, value);
             try_pop(&h2);
@@ -591,7 +1444,8 @@ static OutKind body(DeclCtx *c) {
     return O_FAILED;
   }
   if (strcmp(c->kind, "quot") == 0) {
-    int k = strcmp(c->name, "Quot") == 0 ? 0 : strcmp(c->name, "Quot.mk") == 0 ? 1 : strcmp(c->name, "Quot.lift") == 0 ? 2 : 3;
+    const char *qn = name_str(mono_base(name_intern(c->name)));
+    int k = strcmp(qn, "Quot") == 0 ? 0 : strcmp(qn, "Quot.mk") == 0 ? 1 : strcmp(qn, "Quot.lift") == 0 ? 2 : 3;
     Term *t = convType(f, (int)l[3]->i);
     CDecl *d = newDecl(C_QUOT); d->quot = k;
     add(c->name, c->lps, c->nlps, t, d);
@@ -604,7 +1458,7 @@ static OutKind body(DeclCtx *c) {
     Level *level = resultLevel(t, np + ni);
     CDecl *d = newDecl(C_IND); d->np = np; d->ni = ni; d->level = level; d->isRec = l[7]->i == 1;
     d->nctors = l[6]->n; d->ctors = palloc((d->nctors ? d->nctors : 1) * sizeof(int));
-    for (int k = 0; k < d->nctors; k++) d->ctors[k] = name_intern(sx_str(l[6]->l[k]));
+    for (int k = 0; k < d->nctors; k++) d->ctors[k] = mono_on ? mangle(name_intern(sx_str(l[6]->l[k])), monoVals, monoN) : name_intern(sx_str(l[6]->l[k]));
     add(c->name, c->lps, c->nlps, t, d);
     /* block := !block @ [name] (a fresh list: the old one may be a group's) */
     IList *nb = palloc(sizeof(IList)); nb->n = (block ? block->n : 0) + 1; nb->v = palloc(nb->n * sizeof(int));
@@ -615,7 +1469,7 @@ static OutKind body(DeclCtx *c) {
   }
   if (strcmp(c->kind, "ctor") == 0) {
     Term *t = convType(f, (int)l[3]->i);
-    CDecl *d = newDecl(C_CTOR); d->ind = name_intern(sx_str(l[4])); d->np = (int)l[5]->i; d->nf = (int)l[6]->i;
+    CDecl *d = newDecl(C_CTOR); d->ind = mono_on ? mangle(name_intern(sx_str(l[4])), monoVals, monoN) : name_intern(sx_str(l[4])); d->np = (int)l[5]->i; d->nf = (int)l[6]->i;
     add(c->name, c->lps, c->nlps, t, d);
     checkCtor(t, d->ind, d->np, d->nf);
     certStatement(c->name, "ctor", c->lps, c->nlps, t);
@@ -626,13 +1480,13 @@ static OutKind body(DeclCtx *c) {
     int np = (int)l[4]->i, ni = (int)l[5]->i, nmot = (int)l[6]->i, nmin = (int)l[7]->i; bool k = l[8]->i == 1;
     CDecl *d0 = newDecl(C_REC); d0->lps = c->lps; d0->nlps = c->nlps; d0->ty = t;
     d0->np = np; d0->ni = ni; d0->nmot = nmot; d0->nmin = nmin; d0->k = k;
-    addDecl(name_intern(c->name), d0);
+    addDecl(name_intern(c->name), d0); rl_note(d0);
     Sx *rs = l[9]; int nr = rs->n;
     Rule *rules = palloc((nr ? nr : 1) * sizeof(Rule));
     for (int q = 0; q < nr; q++) {
       Sx *r = rs->l[q];
       if (r->k != SX_L || r->n != 3 || r->l[1]->k != SX_I || r->l[2]->k != SX_I) raise_fail("rule");
-      rules[q].ctor = name_intern(sx_str(r->l[0])); rules[q].nf = (int)r->l[1]->i;
+      rules[q].ctor = mono_on ? mangleAs(name_intern(sx_str(r->l[0])), monoIndVals, monoIndN, false) : name_intern(sx_str(r->l[0])); rules[q].nf = (int)r->l[1]->i;
       rules[q].rhs = conv(f, (int)r->l[2]->i, NULL);
     }
     int ind = -1;
@@ -662,7 +1516,9 @@ static OutKind body(DeclCtx *c) {
 static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
   Handler h; volatile OutKind r;
   if (TRY(h)) {
-    checkLps(c->f, c->lps, c->nlps, idxs, nidx);
+    if (!mono_on) checkLps(c->f, c->lps, c->nlps, idxs, nidx);
+    rl_open(c->f, c->kind, c->name);
+    rl_owner = name_intern(c->name);
     r = body(c);
     try_pop(&h);
   } else {
@@ -678,7 +1534,196 @@ static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
 }
 
 static void decl(File *f, const char *modName, Sx *sx);
+/* MLCHECK_DEPS=<file>: per declaration, the constants its expressions refer to (one line: kind,
+   name, the names), for the cone of a theorem by declaration */
+static FILE *depsF = NULL; static bool depsInit = false;
+static int *depSeen = NULL; static int capDepSeen = 0, depStamp = 0;
+static int *depName = NULL; static int capDepName = 0;
+static void writeDeps(File *f, DeclCtx *c, const int64_t *idxs, int nidx) {
+  if (!depsInit) { const char *p = getenv("MLCHECK_DEPS"); if (p) depsF = fopen(p, "wb"); depsInit = true; }
+  if (!depsF) return;
+  if (f->capex > capDepSeen) { depSeen = xrealloc(depSeen, f->capex * sizeof(int)); memset(depSeen + capDepSeen, 0, (f->capex - capDepSeen) * sizeof(int)); capDepSeen = f->capex; }
+  depStamp++;
+  fprintf(depsF, "%s\t%s\t", c->kind, c->name);
+  int cap = 1024, n = 0; int *st = xmalloc(cap * sizeof(int));
+  for (int k = 0; k < nidx; k++) if (idxs[k] >= 0 && idxs[k] < f->nex) st[n++] = (int)idxs[k];
+  /* the proof of a theorem also where proofs are skipped */
+  if (strcmp(c->kind, "thm") == 0 && c->n == 5 && c->l[4]->k == SX_I && c->l[4]->i >= 0 && c->l[4]->i < f->nex) st[n++] = (int)c->l[4]->i;
+  while (n > 0) {
+    int i = st[--n];
+    if (i < 0 || i >= f->nex || !f->ex[i].set || depSeen[i] == depStamp) continue;
+    depSeen[i] = depStamp;
+    Expr *e = &f->ex[i];
+    if (n + 4 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+    int nm = -1;
+    switch (e->r) {
+      case RC: nm = e->a; break;
+      case RJ: nm = e->a; st[n++] = e->c; break;
+      case RA: case RL: case RP: st[n++] = e->a; st[n++] = e->b; break;
+      case RLET: st[n++] = e->a; st[n++] = e->b; st[n++] = e->c; break;
+      default: break;
+    }
+    if (nm >= 0) {
+      if (nm >= capDepName) { int nc = capDepName ? capDepName : 65536; while (nc <= nm) nc *= 2; depName = xrealloc(depName, nc * sizeof(int)); memset(depName + capDepName, 0, (nc - capDepName) * sizeof(int)); capDepName = nc; }
+      if (depName[nm] != depStamp) { depName[nm] = depStamp; fprintf(depsF, "%s\t", name_str(nm)); }
+    }
+  }
+  free(st);
+  fputc('\n', depsF);
+}
+/* MLCHECK_LELIM=<file>: eliminations into a universe above the data.  For a recursor of a recursive
+   inductive type I : Sort w used at elimination level v, the condition is v <= w (for I : Prop, w is the
+   maximum of I's level arguments).  It is what a model whose sorts are closed under Pi but not under
+   unbounded families needs looked at: only such a recursion can make a family of types, indexed by small
+   data, whose sizes are unbounded.  A condition with the declaration's own level parameters that is neither
+   valid nor refuted is kept for the declaration and instantiated at each use.
+   Lines: V (refuted: v > w for all parameters), C (kept), each with declaration, constant, v, w. */
+typedef struct { int n, cap; Level **a, **b; } ElimCons;
+static FILE *elimF = NULL; static bool elimInit = false; static IMap elimMap; static long elimV = 0, elimC = 0;
+static bool elimExempt(const char *nm) {
+  static const char *suf[] = { ".below", ".brecOn", ".brecOn.go", ".brecOn.eq", ".binductionOn", ".ibelow", NULL };
+  size_t n = strlen(nm);
+  for (int i = 0; suf[i]; i++) {
+    size_t k = strlen(suf[i]);
+    if (n >= k && strcmp(nm + n - k, suf[i]) == 0) return true;
+    /* numbered variants of mutual and nested types: .below_1 */
+    const char *q = strstr(nm, suf[i]);
+    if (q && q[k] == '_') return true;
+  }
+  return false;
+}
+static void elimEmit(DeclCtx *c, ElimCons **mine, int via, Level *a, Level *b) {
+  if (lv_leq(a, b)) return;
+  Str sa, sb; str_init(&sa); str_init(&sb); lv_toString(&sa, a); lv_toString(&sb, b);
+  if (lv_leq(lv_succ(b), a)) { elimV++; fprintf(elimF, "V\t%s\t%s\t%s\t%s\n", c->name, name_str(via), sa.s, sb.s); }
+  else {
+    if (!*mine) { *mine = xmalloc(sizeof(ElimCons)); memset(*mine, 0, sizeof(ElimCons)); }
+    ElimCons *m = *mine; bool dup = false;
+    for (int i = 0; i < m->n; i++) if (m->a[i] == a && m->b[i] == b) dup = true;
+    if (!dup) {
+      if (m->n == m->cap) { m->cap = m->cap ? 2 * m->cap : 4; m->a = xrealloc(m->a, m->cap * sizeof(Level *)); m->b = xrealloc(m->b, m->cap * sizeof(Level *)); }
+      m->a[m->n] = a; m->b[m->n] = b; m->n++;
+      elimC++; fprintf(elimF, "C\t%s\t%s\t%s\t%s\n", c->name, name_str(via), sa.s, sb.s);
+    }
+  }
+  str_free(&sa); str_free(&sb);
+}
+static void scanElim(File *f, DeclCtx *c, const int64_t *idxs, int nidx) {
+  if (!elimInit) { const char *p = getenv("MLCHECK_LELIM"); if (p) { elimF = fopen(p, "wb"); im_init(&elimMap, 4096); } elimInit = true; }
+  if (!elimF || elimExempt(c->name)) return;
+  if (f->capex > capDepSeen) { depSeen = xrealloc(depSeen, f->capex * sizeof(int)); memset(depSeen + capDepSeen, 0, (f->capex - capDepSeen) * sizeof(int)); capDepSeen = f->capex; }
+  depStamp++;
+  ElimCons *mine = NULL;
+  int cap = 1024, n = 0; int *st = xmalloc(cap * sizeof(int));
+  for (int k = 0; k < nidx; k++) if (idxs[k] >= 0 && idxs[k] < f->nex) st[n++] = (int)idxs[k];
+  if (strcmp(c->kind, "thm") == 0 && c->n == 5 && c->l[4]->k == SX_I && c->l[4]->i >= 0 && c->l[4]->i < f->nex) st[n++] = (int)c->l[4]->i;
+  while (n > 0) {
+    int i = st[--n];
+    if (i < 0 || i >= f->nex || !f->ex[i].set || depSeen[i] == depStamp) continue;
+    depSeen[i] = depStamp;
+    Expr *e = &f->ex[i];
+    if (n + 4 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+    switch (e->r) {
+      case RJ: st[n++] = e->c; break;
+      case RA: case RL: case RP: st[n++] = e->a; st[n++] = e->b; break;
+      case RLET: st[n++] = e->a; st[n++] = e->b; st[n++] = e->c; break;
+      case RC: {
+        CDecl *d = lookup(e->a);
+        if (!d || e->b != d->nlps) break;
+        size_t m = smark();
+        Level **ls = salloc((e->b ? e->b : 1) * sizeof(Level *));
+        for (int k = 0; k < e->b; k++) ls[k] = levelAt(f, e->lv[k]);
+        if (d->kind == C_REC && d->recInd >= 0) {
+          CDecl *I = lookup(d->recInd);
+          if (I && I->kind == C_IND && I->isRec && d->nlps == I->nlps + 1) {
+            Level *w;
+            if (!I->level || lv_isZeroL(I->level)) { w = lv_zero; for (int k = 1; k < e->b; k++) w = lv_max(w, ls[k]); }
+            else { LSubst *sb = levelSubst(I->lps, I->nlps, ll_intern(ls + 1, e->b - 1)); w = lv_inst(sb, I->nlps, I->level); }
+            elimEmit(c, &mine, e->a, ls[0], w);
+          }
+        } else {
+          uint64_t v;
+          if (im_find(&elimMap, (uint64_t)e->a, &v)) {
+            ElimCons *o = (ElimCons *)(uintptr_t)v;
+            LSubst *sb = levelSubst(d->lps, d->nlps, ll_intern(ls, e->b));
+            for (int k = 0; k < o->n; k++) elimEmit(c, &mine, e->a, lv_inst(sb, d->nlps, o->a[k]), lv_inst(sb, d->nlps, o->b[k]));
+          }
+        }
+        srelease(m);
+        break;
+      }
+      default: break;
+    }
+  }
+  free(st);
+  if (mine) im_insert(&elimMap, (uint64_t)name_intern(c->name), (uint64_t)(uintptr_t)mine);
+  fflush(elimF);
+}
+/* MLCHECK_LUSES=<file>: per declaration, its level parameters and the constants it uses with level
+   arguments (one line: name, p1,p2, then const|l1;l2 per distinct use), for the level instances at
+   which a theorem's cone is used */
+static FILE *lusesF = NULL; static bool lusesInit = false;
+static void writeLevelUses(File *f, DeclCtx *c, const int64_t *idxs, int nidx) {
+  if (!lusesInit) { const char *p = getenv("MLCHECK_LUSES"); if (p) lusesF = fopen(p, "wb"); lusesInit = true; }
+  if (!lusesF) return;
+  if (f->capex > capDepSeen) { depSeen = xrealloc(depSeen, f->capex * sizeof(int)); memset(depSeen + capDepSeen, 0, (f->capex - capDepSeen) * sizeof(int)); capDepSeen = f->capex; }
+  depStamp++;
+  fprintf(lusesF, "%s\t", c->name);
+  for (int k = 0; k < c->nlps; k++) fprintf(lusesF, "%s%s", k ? "," : "", name_str(c->lps[k]));
+  IMap seen; im_init(&seen, 256);
+  int cap = 1024, n = 0; int *st = xmalloc(cap * sizeof(int));
+  for (int k = 0; k < nidx; k++) if (idxs[k] >= 0 && idxs[k] < f->nex) st[n++] = (int)idxs[k];
+  if (strcmp(c->kind, "thm") == 0 && c->n == 5 && c->l[4]->k == SX_I && c->l[4]->i >= 0 && c->l[4]->i < f->nex) st[n++] = (int)c->l[4]->i;
+  while (n > 0) {
+    int i = st[--n];
+    if (i < 0 || i >= f->nex || !f->ex[i].set || depSeen[i] == depStamp) continue;
+    depSeen[i] = depStamp;
+    Expr *e = &f->ex[i];
+    if (n + 4 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+    switch (e->r) {
+      case RJ: st[n++] = e->c; break;
+      case RA: case RL: case RP: st[n++] = e->a; st[n++] = e->b; break;
+      case RLET: st[n++] = e->a; st[n++] = e->b; st[n++] = e->c; break;
+      case RS: {
+        /* a sort: listed as the pseudo constant *, for the style of the level parameters in it */
+        Level *sl = levelAt(f, e->a);
+        uint64_t key = ((uint64_t)0xFFFFFFFFu << 32) ^ (uint64_t)(uintptr_t)sl, v;
+        if (!im_find(&seen, key, &v)) {
+          im_insert(&seen, key, 1);
+          Str b; str_init(&b); lv_toString(&b, sl);
+          fprintf(lusesF, "\t*|%s", b.s);
+          str_free(&b);
+        }
+        break;
+      }
+      case RC: {
+        if (e->b == 0) break;
+        size_t m = smark();
+        Level **ls = salloc(e->b * sizeof(Level *));
+        for (int k = 0; k < e->b; k++) ls[k] = levelAt(f, e->lv[k]);
+        LevelList *ll = ll_intern(ls, e->b);
+        uint64_t key = ((uint64_t)(uint32_t)e->a << 32) ^ (uint64_t)(uintptr_t)ll, v;
+        if (!im_find(&seen, key, &v)) {
+          im_insert(&seen, key, 1);
+          Str b; str_init(&b);
+          for (int k = 0; k < e->b; k++) { if (k) str_add(&b, ";"); lv_toString(&b, ls[k]); }
+          fprintf(lusesF, "\t%s|%s", name_str(e->a), b.s);
+          str_free(&b);
+        }
+        srelease(m);
+        break;
+      }
+      default: break;
+    }
+  }
+  free(st); im_free(&seen);
+  fputc('\n', lusesF);
+}
 static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, int nidx) {
+  if (getenv("MLCHECK_TRACE")) { printf("    [start] %s\n", c->name); fflush(stdout); }
+  writeDeps(f, c, idxs, nidx);
+  writeLevelUses(f, c, idxs, nidx);
+  scanElim(f, c, idxs, nidx);
   double t0 = now_sec();
   g_deadline = t0 + cfg.declTime; g_has_deadline = true;
   cfg.declNodes = 0;
@@ -697,6 +1742,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
   double dt = now_sec() - t0;
   g_has_deadline = false;
+  if (rl_on && !rlGroup) { rlFile = f; rl_close(); }
   if (out == O_DEFERRED) {
     if (npending == cappending) { cappending = cappending ? 2 * cappending : 64; pending = xrealloc(pending, cappending * sizeof(Pending)); }
     pending[npending].c = g_exconst; pending[npending].name = xstrdup(c->name); pending[npending].sx = c->sx; npending++;
@@ -704,6 +1750,8 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
   const char *msg = out == O_FAILED ? (g_exmsg ? g_exmsg : "") : NULL;
   addResult(c->name, out, msg, dt);
+  if ((out == O_OK || out == O_TRUSTED || out == O_NOPROOF) && strncmp(c->name, "ImplAux.Iota.", 13) == 0)
+    tc_addEqRule(name_intern(c->name));
   if (cfg.verbose || !(out == O_OK || out == O_TRUSTED || out == O_NOPROOF) || dt > 2.0) {
     printf("    %s: ", c->name);
     switch (out) {
@@ -719,6 +1767,36 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
 }
 
+/* MLCHECK_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
+   listed are left out (the cone of a theorem by declaration); inductive types are all kept */
+static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
+static bool onlyWanted(const char *kind, const char *name) {
+  if (!onlyInit) {
+    onlyInit = true;
+    const char *p = getenv("MLCHECK_NEEDED");
+    FILE *in = p ? fopen(p, "rb") : NULL;
+    if (p && !in) { printf("cannot read %s\n", p); exit(1); }
+    if (in) {
+      char *line = xmalloc(1 << 16);
+      capOnly = 1 << 20; onlySet = xcalloc(capOnly, 1);
+      while (fgets(line, 1 << 16, in)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (n == 0) continue;
+        int id = name_intern(line);
+        if (id >= capOnly) { int nc = capOnly; while (nc <= id) nc *= 2; onlySet = xrealloc(onlySet, nc); memset(onlySet + capOnly, 0, nc - capOnly); capOnly = nc; }
+        onlySet[id] = 1;
+      }
+      free(line); fclose(in);
+    }
+  }
+  if (!onlySet) return true;
+  if (strcmp(kind, "def") != 0 && strcmp(kind, "thm") != 0 && strcmp(kind, "opaque") != 0 && strcmp(kind, "axiom") != 0) return true;
+  int id = name_intern(name);
+  if (id < capOnly && onlySet[id]) return true;
+  onlySkipped++;
+  return false;
+}
 static void decl(File *f, const char *modName, Sx *sx) {
   if (sx->k != SX_L || sx->n == 0 || sx->l[0]->k != SX_A) { printf("    unknown declaration form\n"); return; }
   Sx **l = sx->l; int n = sx->n;
@@ -759,20 +1837,87 @@ static void decl(File *f, const char *modName, Sx *sx) {
   }
   if (!form) { printf("    unknown declaration form\n"); return; }
   c.name = sx_str(l[1]);
+  if (!onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
-  run(f, modName, &c, idxs, nidx);
+  monoLoad();
+  if (!mono_on) { run(f, modName, &c, idxs, nidx); return; }
+  /* monomorphic mode: once per instance, under the instance's name */
+  int base = name_intern(c.name);
+  bool isRec = strcmp(c.kind, "rec") == 0; bool recLarge = false; int indBase = -1;
+  if (isRec) {
+    /* the inductive type the recursor's name is made from; its number of level parameters tells a large elimination */
+    size_t nl = strlen(c.name); size_t p = nl;
+    if (!(nl >= 4 && strcmp(c.name + nl - 4, ".rec") == 0)) { while (p > 0 && c.name[p - 1] >= '0' && c.name[p - 1] <= '9') p--; p = p >= 5 && strncmp(c.name + p - 5, ".rec_", 5) == 0 ? p - 5 : 0; } else p = nl - 4;
+    if (p > 0) { char *bn = xmalloc(p + 1); memcpy(bn, c.name, p); bn[p] = 0; indBase = name_intern(bn); free(bn); }
+    uint64_t v;
+    if (indBase >= 0 && im_find(&monoInfos, (uint64_t)indBase, &v)) recLarge = c.nlps == ((MonoInfo *)(uintptr_t)v)->nlps + 1;
+  }
+  { uint64_t v; if (!im_find(&monoInfos, (uint64_t)base, &v)) { MonoInfo *mi = palloc(sizeof(MonoInfo)); mi->nlps = c.nlps; mi->recLarge = recLarge; mi->arity = 0; im_insert(&monoInfos, (uint64_t)base, (uint64_t)(uintptr_t)mi); } }
+  int *lps0 = c.lps; int nlps0 = c.nlps; char *name0 = c.name;
+  /* a declaration that waited can be dispatched while another one is being run: its instance is put back after */
+  struct { int vals[64], n, nsub; LSubst sub[64]; int ivals[64], in, blk; bool large, esym; Level *elim; char sfx[32]; bool hasSfx; } sv;
+  memcpy(sv.vals, monoVals, sizeof monoVals); sv.n = monoN; sv.nsub = monoNsub; sv.esym = mono_elimSym; memcpy(sv.sub, monoSub, sizeof monoSub);
+  memcpy(sv.ivals, monoIndVals, sizeof monoIndVals); sv.in = monoIndN; sv.blk = monoBlockBase; sv.large = mono_large; sv.elim = mono_elim;
+  memcpy(sv.sfx, monoSfx, sizeof monoSfx); sv.hasSfx = mono_recSuffix == monoSfx;
+  MonoInst one = { 1, 0, NULL }; MonoInst *mi = &one; uint64_t v;
+  /* a constructor at the instances of its inductive type, used or not: the type needs all of them */
+  int instOf = strcmp(c.kind, "ctor") == 0 && l[4]->k != SX_I ? name_intern(sx_str(l[4])) : base;
+  if (nlps0 > 0) { if (!im_find(&monoInsts, (uint64_t)instOf, &v)) return; mi = (MonoInst *)(uintptr_t)v; if (mi->k != nlps0 || nlps0 > 64) return; }
+  int lpsTmp[64]; int *lpsL = NULL;
+  for (int q = 0; q < mi->n; q++) {
+    monoN = nlps0; monoNsub = 0; int nL = 0;
+    for (int k = 0; k < nlps0; k++) {
+      monoVals[k] = mi->vals[(size_t)q * nlps0 + k]; if (monoVals[k] > 2 || (monoVals[k] == 1 && monoTypeStyle(base, k))) monoVals[k] = 2; if (monoNonzero() && (monoVals[k] == 1 || monoTypeStyle(base, k))) monoVals[k] = 2;
+      if (monoVals[k] < 2) { monoSub[monoNsub].p = lps0[k]; monoSub[monoNsub].l = numeral(monoVals[k]); monoNsub++; }
+      else lpsTmp[nL++] = lps0[k];
+    }
+    if (nL > 0) { lpsL = palloc(nL * sizeof(int)); memcpy(lpsL, lpsTmp, nL * sizeof(int)); }
+    int id = mangleAs(base, monoVals, monoN, recLarge);
+    if (lookup(id)) continue;   /* run before (a declaration that waited is dispatched again) */
+    monoIndN = 0; monoBlockBase = -1; mono_large = false; mono_elimSym = false; mono_elim = lv_zero; mono_recSuffix = "";
+    if (isRec) {
+      int o = recLarge ? 1 : 0;
+      monoIndN = nlps0 - o; for (int k = 0; k < monoIndN; k++) monoIndVals[k] = monoVals[k + o];
+      if (indBase >= 0) monoBlockBase = mangleAs(indBase, monoIndVals, monoIndN, false);
+      mono_large = recLarge;
+      if (recLarge) {
+        mono_elimSym = monoVals[0] == 2;
+        mono_elim = mono_elimSym ? lv_param(lps0[0]) : numeral(monoVals[0]);
+        snprintf(monoSfx, sizeof monoSfx, "@%d", monoVals[0]); mono_recSuffix = monoSfx;
+      }
+    }
+    c.name = xstrdup(name_str(id)); c.lps = nL ? lpsL : NULL; c.nlps = nL;
+    rl_gen++; im_clear(&f->openC);
+    run(f, modName, &c, idxs, nidx);
+    { uint64_t iv; CDecl *dd = lookup(id);
+      if (dd && im_find(&monoInfos, (uint64_t)base, &iv) && !((MonoInfo *)(uintptr_t)iv)->arity) { int k = 0; for (Term *t = dd->ty; t->kind == K_PI; t = t->u.c.b) k++; ((MonoInfo *)(uintptr_t)iv)->arity = k + 1; } }
+    c.name = name0; c.lps = lps0; c.nlps = nlps0;
+  }
+  memcpy(monoVals, sv.vals, sizeof monoVals); monoN = sv.n; monoNsub = sv.nsub; mono_elimSym = sv.esym; memcpy(monoSub, sv.sub, sizeof monoSub);
+  memcpy(monoIndVals, sv.ivals, sizeof monoIndVals); monoIndN = sv.in; monoBlockBase = sv.blk; mono_large = sv.large; mono_elim = sv.elim;
+  memcpy(monoSfx, sv.sfx, sizeof monoSfx); mono_recSuffix = sv.hasSfx ? monoSfx : "";
 }
 
 /* after a declaration: the proof tier dropped past its limit, the environment caches past theirs */
 static void maybeClear(File *f) {
-  if ((long)tempCount() > cfg.tempLimit || (long)cacheEntries() > cfg.tempLimit) {
+  if (rlHold()) return;
+  if ((!cfg.keepTerms && (long)tempCount() > cfg.tempLimit) || (long)cacheEntries() > cfg.tempLimit) {
     clearTemp(); clearCaches(); forgetTemp(f); cfg.clears++;
   }
   if ((long)envEntries() > cfg.envCacheLimit || (long)envGenCount() > cfg.envCacheLimit) {
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); cfg.envClears++;
   }
+  /* MLCHECK_RENUMBER_AT (millions of node ids, default 3000): the ids are given out again from the
+     permanent nodes on */
+  static long renAt = -1; if (renAt < 0) { const char *e = getenv("MLCHECK_RENUMBER_AT"); renAt = e ? atol(e) : 3000; }
+  if ((long)(nodeCounter() / 1000000u) >= renAt && !(rl_on && (rlGroup || rl_nunknowns() > 0))) {
+    clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); cfg.envClears++;
+    uint32_t before = nodeCounter(); renumberPerm();
+    printf("  [node ids renumbered: %u -> %u]\n", before, nodeCounter()); fflush(stdout);
+  }
 }
 static void drain(File *f, const char *modName) {
+  if (rl_on && rlGroup) return;   /* not into the unit of an inductive type: after it is closed */
   while (readyHead < nready) {
     Sx *x = ready[readyHead++];
     decl(f, modName, x);
@@ -791,6 +1936,8 @@ void load_module(const char *path, const char *modName) {
   char *buf = xmalloc(sz + 1); size_t rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
   src = buf; srclen = rd; pos = 0;
   File F; memset(&F, 0, sizeof F); File *f = &F;
+  if (!expDir) expDir = getenv("MLCHECK_RL_OUT");
+  expFileOpen(path);
   im_init(&f->openC, 4096);
   im_clear(&ctxTab); ctxCounter = 0;
   bool prevInd = false;
@@ -798,6 +1945,11 @@ void load_module(const char *path, const char *modName) {
   if (TRY(h)) {
     ws();
     if (peekc() == '(') pos++; else raise_fail("module file: no (");
+    /* first the levels and expressions, which are only stored, and the declarations in order;
+       then the declarations, the equations of implemented recursors (ImplAux.Iota.*, rules for
+       whnf, see tc.c) first: each waits for what it refers to and is then checked before the
+       declarations that need its rule, which the module may list earlier */
+    Sx **decls = NULL; int ndecls = 0, capdecls = 0;
     for (;;) {
       ws();
       if (pos >= srclen || peekc() == ')') break;
@@ -806,9 +1958,52 @@ void load_module(const char *path, const char *modName) {
       if (x->n >= 2 && isA(x->l[0], "L") && x->l[1]->k == SX_I) { addLevel(f, x->l[1]->i, x->l + 2, x->n - 2); }
       else if (x->n >= 2 && isA(x->l[0], "E") && x->l[1]->k == SX_I) { addExpr(f, x->l[1]->i, x->l + 2, x->n - 2); }
       else if (x->n >= 1 && isA(x->l[0], "size")) { }
-      else if (x->n >= 2 && isA(x->l[0], "ind")) {
+      else {
+        if (ndecls == capdecls) { capdecls = capdecls ? 2 * capdecls : 1024; decls = xrealloc(decls, capdecls * sizeof(Sx *)); }
+        decls[ndecls++] = x;
+      }
+    }
+    /* done: checked or waiting; eager: an equation, or pulled forward for one: what such a
+       declaration waits for is checked at once if the module declares it later (definitions,
+       theorems, opaques, axioms; not inductive types, which keep their groups) */
+    bool *done = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
+    bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
+    IMap posOf; im_init(&posOf, 1024);
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      if (x->n >= 2 && x->l[1]->k == SX_S && (isA(x->l[0], "def") || isA(x->l[0], "thm") || isA(x->l[0], "opaque") || isA(x->l[0], "axiom")))
+        im_update(&posOf, (uint64_t)name_intern(sx_str(x->l[1])), (uint64_t)q);
+    }
+    #define PULL_EAGER() do { \
+      bool found = true; \
+      while (found) { \
+        found = false; \
+        for (int k = 0; k < npending && !found; k++) { \
+          uint64_t pv, qv; \
+          if (!im_find(&posOf, (uint64_t)name_intern(pending[k].name), &pv) || !eager[pv]) continue; \
+          if (!im_find(&posOf, (uint64_t)pending[k].c, &qv) || done[qv]) continue; \
+          done[qv] = eager[qv] = true; found = true; \
+          prevInd = false; decl(f, modName, decls[qv]); maybeClear(f); drain(f, modName); \
+        } \
+      } \
+    } while (0)
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      /* the equations of implemented recursors, and those of the operations on Nat that the
+         checker computes on literals (ImplAux.NatOp), before the declarations that use them */
+      if (x->n >= 2 && isA(x->l[0], "thm") && x->l[1]->k == SX_S &&
+          (strncmp(sx_str(x->l[1]), "ImplAux.Iota.", 13) == 0 || strncmp(sx_str(x->l[1]), "ImplAux.NatOp.", 14) == 0)) {
+        done[q] = eager[q] = true; prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName);
+      }
+    }
+    for (int q = 0; q < ndecls; q++) {
+      Sx *x = decls[q];
+      if (done[q]) continue;
+      done[q] = true;
+      PULL_EAGER();
+      if (x->n >= 2 && isA(x->l[0], "ind")) {
         int cI = name_intern(sx_str(x->l[1]));
-        if (!prevInd) groupCounter++;
+        if (!prevInd) { groupCounter++; if (rl_on && rlGroup) { rlFile = f; rl_close(); drain(f, modName); } }
         prevInd = true;
         im_insert(&groupOf, cI, groupCounter);
         uint64_t gv; IList *old = im_find(&groups, groupCounter, &gv) ? (IList *)(uintptr_t)gv : NULL;
@@ -820,11 +2015,21 @@ void load_module(const char *path, const char *modName) {
         continue;
       } else { prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName); continue; }
     }
+    PULL_EAGER();
+    #undef PULL_EAGER
+    free(done); free(eager); im_free(&posOf); free(decls);
     try_pop(&h);
   } else {
     free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);
     rethrow();
   }
+  rlFile = f; rl_close();
+  if (rl_on && readyHead < nready) { drain(f, modName); rlFile = f; rl_close(); }
+  if (expOut) { printf("  relevelled export: %ld declarations written, %ld left out\n", expWritten, expSkipped); expFileClose(); }
+  if (rl_on && getenv("MLCHECK_RL_SEEDSTAT")) printf("  unknowns in a type: 0: %ld, 1-2: %ld, 3-5: %ld, 6-10: %ld, 11-20: %ld, 21-50: %ld, 51-200: %ld, more: %ld\n", seedHist[0], seedHist[1], seedHist[2], seedHist[3], seedHist[4], seedHist[5], seedHist[6], seedHist[7]);
+  if (rl_on) { extern long rlGuideTried, rlGuideRun; printf("  guided solving: %ld parts failed first, %ld solved again with a guide\n", rlGuideTried, rlGuideRun); }
+  if (rl_on && getenv("MLCHECK_RL_POLY")) printf("  height polymorphism: %ld units with seed parameters, %ld where the seeded solution failed\n", rlSeeded, rlSeedFail);
+  if (rl_on) { printf("  heights: %ld units, %ld with failing constraints, %ld more with a failing proof only\n", rlUnits, rlBadUnits, rlProofBad); fflush(stdout); }
   /* waiting declarations whose constant never came: failures, newest first */
   for (int k = npending - 1; k >= 0; k--) {
     char msg[4096]; snprintf(msg, sizeof msg, "unknown constant %s", name_str(pending[k].c));

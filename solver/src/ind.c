@@ -69,7 +69,7 @@ typedef struct {
   int first, np; Level *level; LevelList *lparams;
   TV params; int32_t *paramIds;
   IType *types; int ntypes, captypes;
-  uint32_t *auxKeyT; int *auxKeyN; int nauxKeys, capauxKeys;
+  uint32_t *auxKeyT; Term **auxKeyS; int *auxKeyN; int nauxKeys, capauxKeys;
   AuxCtor *auxCtors; int nauxCtors, capauxCtors;
   int counter;
 } Gen;
@@ -81,7 +81,7 @@ static void add_type(Gen *g, IType t) {
 }
 
 static int newAux(Gen *g, int J, LevelList *ls, Term **As, int nAs) {
-  g->counter++;
+  g->counter++; if (getenv("MLCHECK_AUXDEBUG")) { Str b; str_init(&b); term_toString(&b, 6, mkApps(mkConst(J, ls), As, nAs)); printf("[aux %d] %s\n", g->counter, b.s); }
   char buf[4096];
   snprintf(buf, sizeof buf, "_nested.%s.%d", name_str(g->first), g->counter);
   int auxName = name_intern(buf);
@@ -133,19 +133,24 @@ static Term *rn_go1(Gen *g, IMap *memo, Term *t) {
                 if (!isp) err("nested occurrence: parameters mention local variables");
               }
             }
-            uint32_t key = mkApps(h, As, jnp)->id;
+            Term *occ = mkApps(h, As, jnp);
+            uint32_t key = (rl_on ? instLevels(rl_strip, 1, occ) : occ)->id;
             int aux = -1;
-            for (int k = g->nauxKeys - 1; k >= 0; k--) if (g->auxKeyT[k] == key) { aux = g->auxKeyN[k]; break; }
+            for (int k = g->nauxKeys - 1; k >= 0; k--) if (g->auxKeyT[k] == key) {
+              aux = g->auxKeyN[k];
+              if (rl_on && g->auxKeyS[k] != occ && !defeq(g->auxKeyS[k], occ)) err("nested occurrence: heights differ");
+              break;
+            }
             if (aux < 0) {
               Term **As2 = salloc((jnp ? jnp : 1) * sizeof(Term *)); memcpy(As2, As, jnp * sizeof(Term *));
               aux = newAux(g, h->x, h->u.ls, As2, jnp);
               if (g->nauxKeys == g->capauxKeys) {
                 int nc = g->capauxKeys ? 2 * g->capauxKeys : 8;
-                uint32_t *a = salloc(nc * sizeof(uint32_t)); int *b = salloc(nc * sizeof(int));
-                if (g->nauxKeys) { memcpy(a, g->auxKeyT, g->nauxKeys * sizeof(uint32_t)); memcpy(b, g->auxKeyN, g->nauxKeys * sizeof(int)); }
-                g->auxKeyT = a; g->auxKeyN = b; g->capauxKeys = nc;
+                uint32_t *a = salloc(nc * sizeof(uint32_t)); int *b = salloc(nc * sizeof(int)); Term **c = salloc(nc * sizeof(Term *));
+                if (g->nauxKeys) { memcpy(a, g->auxKeyT, g->nauxKeys * sizeof(uint32_t)); memcpy(b, g->auxKeyN, g->nauxKeys * sizeof(int)); memcpy(c, g->auxKeyS, g->nauxKeys * sizeof(Term *)); }
+                g->auxKeyT = a; g->auxKeyN = b; g->auxKeyS = c; g->capauxKeys = nc;
               }
-              g->auxKeyT[g->nauxKeys] = key; g->auxKeyN[g->nauxKeys] = aux; g->nauxKeys++;
+              g->auxKeyT[g->nauxKeys] = key; g->auxKeyS[g->nauxKeys] = occ; g->auxKeyN[g->nauxKeys] = aux; g->nauxKeys++;
             }
             Term *r = mkApps(mkConst(aux, g->lparams), g->params.v, g->params.n);
             for (int k = jnp; k < s.n; k++) r = mkApp(r, rn_go(g, memo, s.args[k]));
@@ -336,13 +341,14 @@ void checkRec(const int *block, int nblock, int name, const int *recLps, int nre
       largeOK = z;
     }
   } else largeOK = false;
-  bool large = nrecLps == d0->nlps + 1;
+  bool large = mono_on ? mono_large : nrecLps == d0->nlps + 1;
   if (large && !largeOK) err("large elimination declared where only Prop is allowed");
-  if (!large && largeOK) err("recursor declared without the large elimination it has");
-  if (!large && nrecLps != d0->nlps) err("recursor: universe parameters");
-  Level *elim = large ? lv_param(recLps[0]) : lv_zero;
+  /* monomorphic: an instance can have the large elimination that the polymorphic type has not (Nonempty of a proposition) */
+  if (!large && largeOK && !mono_on) err("recursor declared without the large elimination it has");
+  if (!large && !mono_on && nrecLps != d0->nlps) err("recursor: universe parameters");
+  Level *elim = mono_on ? (large ? mono_elim : lv_zero) : large ? lv_param(recLps[0]) : lv_zero;
   Level **rl = salloc((d0->nlps + 1) * sizeof(Level *)); int nrl = 0;
-  if (large) rl[nrl++] = lv_param(recLps[0]);
+  if (large && (!mono_on || mono_elimSym)) rl[nrl++] = lv_param(recLps[0]);
   for (int i = 0; i < d0->nlps; i++) rl[nrl++] = lp[i];
   LevelList *recLevels = ll_intern(rl, nrl);
   bool kflag = nt == 1 && lv_isZero(g->level) && g->types[0].nctors == 1 && g->types[0].ctors[0].nf == 0;
@@ -384,8 +390,9 @@ void checkRec(const int *block, int nblock, int name, const int *recLps, int nre
   int *recNames = salloc(nt * sizeof(int));
   for (int i = 0; i < nt; i++) {
     char buf[4096];
-    if (i < nblock) snprintf(buf, sizeof buf, "%s.rec", name_str(block[i]));
-    else snprintf(buf, sizeof buf, "%s.rec_%d", name_str(g->first), i - nblock + 1);
+    const char *sfx = mono_on ? mono_recSuffix : "";
+    if (i < nblock) snprintf(buf, sizeof buf, "%s.rec%s", name_str(block[i]), sfx);
+    else snprintf(buf, sizeof buf, "%s.rec_%d%s", name_str(g->first), i - nblock + 1, sfx);
     recNames[i] = name_intern(buf);
   }
   TV pre = tv_cat(tv_cat(g->params, tv_of(Cs, nt)), minors);

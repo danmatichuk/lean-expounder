@@ -85,6 +85,7 @@ const char *name_str(int i);
 typedef struct {
   double declTime;
   long tempLimit, envCacheLimit, nodeLimit;
+  bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
   int argsRule;            /* 0 table, 1 lean, 2 all */
   int errDepth;
@@ -109,17 +110,65 @@ static inline void tick(void) {
 }
 
 /* ---------------- levels ---------------- */
-enum { L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM };
-typedef struct Level { int id; uint8_t kind; bool hp; struct Level *a, *b; int p; } Level;
+enum { L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM, L_DUAL };
+typedef struct Level { int id; uint8_t kind; bool hp; bool hu; struct Level *a, *b; int p; } Level;   /* hu: an unknown of the relevelling occurs */
 typedef struct LevelList { int n; uint32_t hash; Level *l[]; } LevelList;
 extern Level *lv_zero;
 void level_init(void);
 Level *lv_mk(int kind, Level *a, Level *b, int p);
-static inline Level *lv_succ(Level *a) { return lv_mk(L_SUCC, a, NULL, 0); }
-static inline Level *lv_max(Level *a, Level *b) { return lv_mk(L_MAX, a, b, 0); }
-static inline Level *lv_imax(Level *a, Level *b) { return lv_mk(L_IMAX, a, b, 0); }
+Level *lv_succ(Level *a);
+Level *lv_max(Level *a, Level *b);
+Level *lv_imax(Level *a, Level *b);
+/* relevelling (MLCHECK_RELEVEL): a level may be a pair L_DUAL(a = Lean's level, b = a height expression),
+   only at the root. The kernel decides by the Lean part; comparisons log constraints on the heights.
+   A level that is not a pair is its own height. */
+extern bool rl_on;
+static inline Level *lv_lean(Level *l) { return l->kind == L_DUAL ? l->a : l; }
+static inline Level *lv_hgt(Level *l) { return l->kind == L_DUAL ? l->b : l; }
+Level *lv_dual(Level *lean, Level *h);
+Level *lv_pi(Level *a, Level *b);
+Level *lv_pi2(Level *a, Level *b, bool dep);
+bool rl_stages(void);          /* the sort of a Pi from those of domain and codomain */
+Level *rl_source(Level *l);                /* a level of the source: with a fresh unknown raise */
+Level *rl_source_max(Level *l);            /* the same for a parameter used only as Type: the raise stays at zero */
+bool lv_leq_log(Level *a, Level *b);       /* lv_leq, logging height a <= height b */
+bool lv_eq_quiet(Level *a, Level *b);      /* lv_eq on the Lean parts, nothing logged */
+void rl_log(int kind, Level *l, Level *r); /* 0: =, 1: <= (heights) */
+void rl_begin(void);                       /* forget unknowns and constraints */
+int rl_solve(Str *report);                 /* least solution; the number of constraints that fail */
+int rl_nunknowns(void);
+void rl_dump(void);
+int rl_solve_prefix(long m, Str *report);
+int rl_solve_parts(void (*bad)(int owner, const char *msg));   /* a unit in independent parts; the number that fail */
+extern bool rl_wantBlame;                  /* print the cycle of a unit whose heights grow without bound */
+void lv_unknowns(Level *h, void (*f)(int u));
+int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max);   /* height polymorphism: seeds for the unknowns of a unit's types */
+uint64_t rl_seedMask(int u, const int *seeds, int ns);   /* the seeds in the solution of an unknown */
+void rl_unseed(void);                      /* no seeds, and no solution yet */
+Level *rl_fresh(void);                     /* a new unknown (the argument for a seed parameter at a use) */
+extern bool g_padConsts;                   /* instLevels: a constant with fewer levels than declared gets the missing parameters */
+extern int rl_owner;                       /* the declaration being checked (its constraints are reported under it) */
+/* monomorphic mode (MLCHECK_MONO=<instances>): every declaration is run once per closed level instance, under a
+   name of its own, without level parameters */
+extern bool mono_on;
+extern bool mono_large; extern bool mono_elimSym; extern Level *mono_elim; extern const char *mono_recSuffix;   /* the recursor being declared */
+int mono_base(int name);        /* the name a monomorphic name was made from; itself otherwise */
+int lv_closedNat(Level *l);     /* the value of a closed level, -1 if it has parameters */
+extern bool rl_recycle;   /* the unknowns' names are used again in each unit; nodes with unknowns are dropped at its end */
+void dropUnknownNodes(void);
+long rl_mark(void); void rl_undo(long m);  /* the constraint log: its length, cut back to a length */
+extern int rl_site;                        /* the constant whose type was last taken (for the dump) */
+int rl_binder_unknown(Level *l);
+void rl_mark_unknowns(Level *l, uint8_t *mark);
+Level *rl_solved(Level *l);
+Level *lv_simp(Level *l);
+int rl_arg_unknown(Level *l);
+bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred);   /* pred: to one below c */
+long rl_nconstraints(void);
 static inline Level *lv_param(int p) { return lv_mk(L_PARAM, NULL, NULL, p); }
-typedef struct { int p; Level *l; } LSubst;
+typedef struct LSubstS { int p; Level *l; } LSubst;
+extern const LSubst rl_strip[1];          /* instLevels(rl_strip, 1, t): the Lean part only */
+extern const LSubst rl_sentinel[1];       /* instLevels(rl_sentinel, 1, t): the solution applied */
 Level *lv_inst(const LSubst *s, int n, Level *l);
 bool lv_isZero(Level *l);
 bool lv_leq(Level *a, Level *b);
@@ -131,7 +180,7 @@ LevelList *ll_intern(Level **ls, int n);
 extern LevelList *ll_empty;
 
 /* ---------------- variable sets (sorted ids) ---------------- */
-typedef struct Fvs { int32_t n; int32_t v[]; } Fvs;   /* NULL: empty */
+typedef struct Fvs { int32_t n; int32_t gen; int32_t v[]; } Fvs;   /* NULL: empty; gen: the arena it lives in */
 static inline int fvs_len(const Fvs *f) { return f ? f->n : 0; }
 Fvs *fvs_single(int32_t i);
 Fvs *fvs_union(Fvs *a, Fvs *b);
@@ -194,6 +243,8 @@ Term *headOf(Term *t);
 void promote(Term *t);
 void promoteEnv(Term *t);
 void clearTemp(void);
+uint32_t nodeCounter(void);
+void renumberPerm(void);
 void clearEnvGen(void);
 uint64_t envGenCount(void);
 uint64_t tempCount(void);
@@ -219,6 +270,13 @@ typedef struct CDecl {
   /* ctor */ int ind, nf;
   /* rec */ int nmot, nmin; bool k; Rule *rules; int nrules; int recInd;   /* -1: none */
   /* quot */ int quot;
+  /* relevelling */ bool bump;     /* stage model, a structure: its level is above a field's because later fields depend on it */
+  /* relevelling */ int nseeds;    /* height polymorphism: the last nseeds of lps are seed parameters (no Lean level) */
+  /* relevelling */ int rlArity;   /* the leading binders of ty, plus one; 0: not counted */
+  /* relevelling */ uint8_t *meets; int nmeets;   /* per leading binder: a type variable that meets a type constructor variable of the signature */
+  /* relevelling */ uint8_t *plain;   /* per level parameter of a type former: only in the sorts of its plain type arguments and of its result; NULL: not computed */
+  /* relevelling */ uint8_t *cum; int cumN, cumArity, cumState;   /* stage model: cumulative level parameters (see cumOf in tc.c) */
+  /* relevelling */ uint8_t *sortLike;   /* per level parameter: occurs outside a successor; NULL: not computed */
 } CDecl;
 CDecl *lookup(int c);
 CDecl *declOf(int c);
@@ -226,16 +284,20 @@ void addDecl(int c, CDecl *d);
 extern IMap tc_classes;
 extern const int abbrevHeight;
 void tc_init(void);
+void tc_addEqRule(int thm);
+extern long eqRuleSteps, eqRuleMisses;
 Term *tyOf(Term *t);
 Term *whnf(Term *t);
 Term *whnfCore(Term *t);
 bool defeq(Term *t, Term *s);
+bool subtypeT(Term *inferred, Term *expected);
 Level *sortOf(Term *t);
 bool isProp(Term *t);
 Term *inst1(Term *b, Term *v, Term *a);
 Term *projType(int s, int i, Term *e);
 Term *constType(int c, LevelList *ls);
 int tyFact(Term *x);
+int subFact(Term *inf, Term *exp);
 LSubst *levelSubst(const int *lps, int nlps, LevelList *ls);
 void clearCaches(void);
 void clearEnvCaches(void);
@@ -253,6 +315,7 @@ typedef struct { int *v; int n, cap; } IVec;
 void iv_push(IVec *v, int x);   /* scratch-backed growth */
 void cert_open(const char *path);
 void cert_close(void);
+void cert_switch(const char *path);
 bool cert_isDone(const char *name);
 extern long cert_skipped;
 int cert_refl(Term *t);
@@ -263,8 +326,15 @@ int cert_get(Term *a, Term *b);
 int cert_trans(const int *l, int n);
 void cert_compress(uint32_t x, uint32_t p);
 int cert_chain(Term **l, int n);
+Fvs *cert_vars(Term *t);
 int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+bool cert_isSub(int i);
+int cert_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);   /* a is a subset of b */
+void cert_markProof(Term *t);
+void cert_levelOrigin(Term *inst, Term *generic);
+bool cert_hasOrigin(Term *t);
+void cert_typeOf(Term *t);
 bool cert_tyKnown(Term *t, int *out);
 void cert_via(Term *a, Term *b, Term *a1, Term *b1);
 typedef bool (*ParentFn)(uint32_t x, uint32_t *p);
