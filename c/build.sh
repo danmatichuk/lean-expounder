@@ -3,5 +3,5 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export PATH=/c/msys64/ucrt64/bin:$PATH
 cd "$here"
-gcc -std=c11 -O2 -g -Wall -Wno-unused-function -o mlcheck.exe util.c level.c term.c cert.c certidx.c tc.c ind.c loader.c main.c \
+gcc -std=c11 -O2 -g -Wall -Wno-unused-function -Wno-misleading-indentation -o mlcheck.exe util.c level.c term.c cert.c certidx.c tc.c ind.c loader.c main.c par.c cfmt.c \
   -static -lgmp -Wl,--stack,2147483648 "$@"

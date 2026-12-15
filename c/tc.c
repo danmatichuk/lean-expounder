@@ -99,7 +99,8 @@ static TLS IMap tyTmp, whnfC, whnfCoreC, whnfCoreKC, defeqC, unfoldC, ufC, local
 /* whnfCore with cheap projections (Lean's whnf_core(e, false, true)), as conversion uses it first:
    a projection reduces only when its structure's whnfCore is a constructor. Its own caches. */
 static TLS bool cheapProj = false;
-void tc_declReset(void) { cheapProj = false; }   /* a timeout's longjmp may leave it set */
+static void cycReset(void);
+void tc_declReset(void) { cheapProj = false; cycReset(); }   /* a timeout's longjmp may leave them set */
 /* proj facts from the structure value's non-zeroness, not the constructor arguments' memberships */
 static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
@@ -1502,6 +1503,41 @@ static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert
 static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
 
 extern bool g_ctrace;
+/* conversions under way, with a certificate (MLCHECK_CERT_CYCLE=0: off): unfolding asks for
+   the typing facts of the arguments, and an argument's typing can rest on a conversion between
+   its inferred type and the domain that unfolds the same definition again, the argument inside
+   it (a class instance in its own type's parameters): the conversion would come back to itself
+   without end. A pair met again while it is under way fails on that path, which another route
+   (unfolding instead of comparing arguments) can take; a failure below such a cut is not kept.
+   By pair of nodes; the frames a longjmp left are dropped when met, all at a declaration */
+static TLS IMap cycM; static TLS bool cycInit = false;
+static TLS struct { uint64_t key; char *sp; } cycS[1 << 16];
+static TLS int nCyc; static TLS uint64_t cycCuts;
+static int cycleOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CERT_CYCLE"); e = c ? atoi(c) != 0 : 1; } return e; }
+static void cycPop(char *here) {
+  while (nCyc > 0 && cycS[nCyc - 1].sp <= here) {
+    uint64_t v = 0; nCyc--;
+    if (im_find(&cycM, cycS[nCyc].key, &v) && v > 0) im_update(&cycM, cycS[nCyc].key, v - 1);
+  }
+}
+static void cycReset(void) { if (cycInit) im_clear(&cycM); nCyc = 0; }
+static bool defeqCore(Term *t, Term *s);
+/* defeqCore, the pair marked as under way; false at once if it is already */
+static bool defeqCycle(Term *t, Term *s, bool *cut) {
+  if (!cert_on || !cycleOn()) return defeqCore(t, s);
+  if (!cycInit) { im_init(&cycM, 4096); cycInit = true; }
+  char here;
+  cycPop(&here);
+  uint64_t key = pair_key(t->id < s->id ? t->id : s->id, t->id < s->id ? s->id : t->id), v = 0;
+  if (im_find(&cycM, key, &v) && v > 0) { cycCuts++; *cut = true; return false; }
+  uint64_t c0 = cycCuts;
+  int k = nCyc;
+  if (k < (1 << 16)) { cycS[k].key = key; cycS[k].sp = &here; nCyc = k + 1; im_update(&cycM, key, v + 1); }
+  bool b = defeqCore(t, s);
+  if (k < (1 << 16)) { nCyc = k; im_update(&cycM, key, v); }
+  if (cycCuts != c0) *cut = true;
+  return b;
+}
 static bool defeq0(Term *t, Term *s) {
   if (g_ctrace) printf("DEFEQ %u %u\n", t->id, s->id);
   if (t == s) return true;
@@ -1509,7 +1545,8 @@ static bool defeq0(Term *t, Term *s) {
   if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
   uint32_t rt = repAll(t->id), rs = repAll(s->id);
   if (rt == rs && cert_sameClass(t, s, ufParent)) { cDefeq.h++; return true; }
-  if (rt == rs) return defeqCore(t, s);
+  bool cut = false;
+  if (rt == rs) return defeqCycle(t, s, &cut);
   uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
   if ((!g_worker && im_find(&defeqE, key, &v)) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
   cDefeq.m++;
@@ -1518,7 +1555,7 @@ static bool defeq0(Term *t, Term *s) {
   static long costMin = -2; static TLS int costDepth = 0;
   if (costMin == -2) { const char *c = getenv("MLCHECK_DEFEQ_COST"); costMin = c ? atol(c) : -1; }
   long n0 = cfg.declNodes; costDepth++;
-  bool b = defeqCore(t, s);
+  bool b = defeqCycle(t, s, &cut);
   costDepth--;
   if (costMin >= 0 && cfg.declNodes - n0 > costMin) {
     printf("  [cost] d%d %ld nodes %s: ", costDepth, cfg.declNodes - n0, b ? "eq" : "ne"); ppTerm(t, 7);
@@ -1532,7 +1569,7 @@ static bool defeq0(Term *t, Term *s) {
       uint32_t a = repAll(t->id), c = repAll(s->id);
       if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufC, a, c); }
     }
-  } else {
+  } else if (!cut) {
     if (envMode(isEnv(t) && isEnv(s))) im_insert(&defeqE, key, 0); else im_insert(&defeqC, key, 0);
   }
   return b;
