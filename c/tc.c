@@ -143,7 +143,8 @@ static void traceStep(IMap *m, int c) {
   traceCount = v + 1;
 }
 static void traceReport(const char *what, IMap *m) {
-  for (int r = 0; r < 25; r++) {
+  int top = getenv("MLCHECK_UNFOLDS_ALL") ? 1 << 30 : 25;
+  for (int r = 0; r < top; r++) {
     uint64_t best = 0, bk = 0;
     for (uint32_t i = 0; i < m->cap; i++) if (m->k[i] != ~0ULL && m->v[i] > best) { best = m->v[i]; bk = m->k[i]; }
     if (!best) break;
@@ -1457,6 +1458,8 @@ Term *whnf(Term *t) {
 /* ---------------- definitional equality ---------------- */
 static bool defeqCore(Term *t, Term *s);
 static bool defeqCore1(Term *t, Term *s);
+static int stepCached(Term *t, Term *s);
+static Term *unfoldProjApp(Term *t);
 static bool ok0(const char *rule, Term *t, Term *s) { if (cert_on) cert_eq(rule, t, s, NULL, 0, NULL, 0, NULL, 0); return true; }
 static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert_eq(rule, t, s, P->v, P->n, NULL, 0, NULL, 0); return true; }
 static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
@@ -1547,16 +1550,27 @@ static bool defeqCore1(Term *t, Term *s) {
   if (t1 != t || s1 != s) {
     bool b;
     if (t1 == s1) b = true;
-    else { int q2 = quick(t1, s1); b = q2 >= 0 ? q2 : lazyDelta(t1, s1); }
+    else { int q2 = quick(t1, s1); if (q2 < 0) q2 = stepCached(t1, s1); b = q2 >= 0 ? q2 : lazyDelta(t1, s1); }
     return b && okVia(t, s, t1, s1);
   }
   return lazyDelta(t1, s1);
+}
+/* as Lean's quick_is_def_eq after a lazy delta step: the pair looked up among the conversions
+   known (the union-find of equal terms, the failures); -1 unknown. MLCHECK_STEP_CACHE=0: off */
+static int stepCached(Term *t, Term *s) {
+  static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_STEP_CACHE"); on = e ? atoi(e) != 0 : 1; }
+  if (!on) return -1;
+  uint32_t rt = repAll(t->id), rs = repAll(s->id);
+  if (rt == rs) { if (cert_sameClass(t, s, ufParent)) { cDefeq.h++; return 1; } return -1; }
+  uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
+  if ((!g_worker && im_find(&defeqE, key, &v)) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
+  return -1;
 }
 static bool step(Term *t, Term *s) {
   Term *t1 = whnfCoreK(t), *s1 = whnfCoreK(s);
   bool b;
   if (t1 == s1) b = true;
-  else { int q = quick(t1, s1); b = q >= 0 ? q : lazyDelta(t1, s1); }
+  else { int q = quick(t1, s1); if (q < 0) q = stepCached(t1, s1); b = q >= 0 ? q : lazyDelta(t1, s1); }
   return b && okVia(t, s, t1, s1);
 }
 static bool argsFirst(int h, Term *t, Term *s) {
@@ -1622,17 +1636,81 @@ static bool lazyDelta(Term *t, Term *s) {
   bool dt = deltaHeight(t, &ht), ds = deltaHeight(s, &hs);
   if (traceOn > 0) { traceL = t; traceR = s; traceWhy = "lazyDelta"; }
   if (!dt && !ds) return stuck(t, s);
-  if (dt && !ds) return stepL(t, s);
-  if (!dt && ds) return stepR(t, s);
+  if (dt && !ds) { Term *s2 = unfoldProjApp(s); if (s2) return step(t, s2) && okVia(t, s, t, s2); return stepL(t, s); }
+  if (!dt && ds) { Term *t2 = unfoldProjApp(t); if (t2) return step(t2, s) && okVia(t, s, t2, s); return stepR(t, s); }
   if (ht < hs) return stepR(t, s);
   if (hs < ht) return stepL(t, s);
   if (argsFirst(ht, t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
   return stepBoth(t, s);
 }
+/* Lean's try_unfold_proj_app: a projection application (its head a projection) reduced with
+   whnfCore, projections by whnf; NULL if that changes nothing. MLCHECK_PROJ_FIRST=0: off */
+static int projFirstOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_FIRST"); e = c ? atoi(c) != 0 : 1; } return e; }
+static Term *unfoldProjApp(Term *t) {
+  if (!projFirstOn() || headOf(t)->kind != K_PROJ) return NULL;
+  Term *r = whnfCoreF(t);
+  return r != t ? r : NULL;
+}
+/* Lean's lazy_delta_proj_reduction for c.i =?= d.i: c and d unfolded lazily, step by step, until
+   they are known equal, or neither unfolds; then, when both are constructor applications, their
+   fields i compared, else c and d. MLCHECK_PROJ_LAZY=0: c =?= d at once */
+static int projLazyOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_LAZY"); e = c ? atoi(c) != 0 : 1; } return e; }
+static bool projLazy(Term *t, Term *s) {
+  int sn = t->u.pj.s, i = t->x;
+  Term *c0 = t->u.pj.e, *d0 = s->u.pj.e, *c = c0, *d = d0;
+  size_t m = smark();
+  TVec ct = {0}, dt_ = {0};
+  if (cert_on) { tv_push(&ct, c); tv_push(&dt_, d); }
+  int known = -1;
+  for (;;) {
+    if (c == d) { known = 1; break; }
+    int q = quick(c, d); if (q < 0) q = stepCached(c, d);
+    if (q >= 0) { known = q; break; }
+    int hc, hd;
+    bool dc = deltaHeight(c, &hc), dd = deltaHeight(d, &hd);
+    Term *x;
+    if (!dc && !dd) break;
+    if (dc && !dd) {
+      if ((x = unfoldProjApp(d))) { d = x; if (cert_on) tv_push(&dt_, d); continue; }
+      c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); }
+    } else if (!dc && dd) {
+      if ((x = unfoldProjApp(c))) { c = x; if (cert_on) tv_push(&ct, c); continue; }
+      d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); }
+    } else if (hc != hd) {
+      if (hc > hd) { c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); } }
+      else { d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); } }
+    } else {
+      if (argsFirst(hc, c, d) && sameHeadArgs(c, d)) { known = 1; break; }
+      c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); }
+      d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); }
+    }
+  }
+  if (cert_on) { cert_chain(ct.v, ct.n); cert_chain(dt_.v, dt_.n); }
+  bool r;
+  if (known == 0) r = false;
+  else if (known < 0 && projOfCtor(i, c) && projOfCtor(i, d)) {
+    Term *p1 = mkProj(sn, i, c), *p2 = mkProj(sn, i, d);
+    if (cert_on) {
+      int a = cert_get(c0, c); cert_eq("congProj", t, p1, &a, 1, NULL, 0, NULL, 0);
+      int b = cert_get(d0, d); cert_eq("congProj", s, p2, &b, 1, NULL, 0, NULL, 0);
+    }
+    r = defeq(p1, p2) && okVia(t, s, p1, p2);
+  } else {
+    r = known == 1 || defeq(c, d);
+    if (r && cert_on) {
+      cert_via(c0, d0, c, d);
+      int p = cert_get(c0, d0); cert_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0);
+    }
+  }
+  srelease(m);
+  return r;
+}
 static bool stuckWhnf(Term *t, Term *s);
 static bool stuck(Term *t, Term *s) {
   if (t->kind == K_CONST && s->kind == K_CONST) {
     if (t->x == s->x && levelsEq(t->u.ls, s->u.ls) && ok0("levels", t, s)) return true;
+  } else if (t->kind == K_PROJ && s->kind == K_PROJ && t->x == s->x && t->u.pj.s == s->u.pj.s && projLazyOn()) {
+    if (projLazy(t, s)) return true;
   } else if (t->kind == K_PROJ && s->kind == K_PROJ) {
     if (t->x == s->x && defeq(t->u.pj.e, s->u.pj.e)) {
       if (cert_on) { int p = cert_get(t->u.pj.e, s->u.pj.e); cert_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0); }

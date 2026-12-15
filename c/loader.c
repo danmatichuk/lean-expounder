@@ -857,6 +857,10 @@ typedef struct PMod {
 } PMod;
 
 static long syncId = 0;   /* without overlap: each par_run a batch of its own (ids below 0) */
+/* jobs run by a worker whose records are not merged yet: its buffer is emptied only at none.
+   (A batch first in the queue is no sign of that: the head module's later stages are submitted
+   after the next modules' batches, and merged before them.) */
+static long wUnmerged[MAX_WORKERS];
 static void jobRun(PMod *pm, ParBatch *b, PJob *j, bool fresh) {
   long id = b ? par_batchId(b) : syncId;
   if (wBatch != id) {
@@ -864,7 +868,7 @@ static void jobRun(PMod *pm, ParBatch *b, PJob *j, bool fresh) {
     cfg = *g_mainCfg; cfg.nodeLimit = cfg.workerNodeLimit;
     wShOn = pm->shOn; wShL = pm->shLOff; wShT = pm->shTOff;
     if (!wOut) { wOut = &wBuf[par_worker()]; mb_init(wOut, (size_t)envSize("MLCHECK_WORKER_RECORDS_GB", 64) << 30); }
-    else if (!b || par_isFirst(b)) mb_reset(wOut);
+    else if (__atomic_load_n(&wUnmerged[par_worker()], __ATOMIC_ACQUIRE) == 0) mb_reset(wOut);
     workerFree();
   } else if (fresh) workerFree();
   j->w = par_worker();
@@ -875,6 +879,7 @@ static void jobRun(PMod *pm, ParBatch *b, PJob *j, bool fresh) {
   j->stops[0] = cfg.stackStops - s0[0]; j->stops[1] = cfg.nodeStops - s0[1];
   j->stops[2] = cfg.bigNatStops - s0[2]; j->stops[3] = cfg.heapStops - s0[3];
   j->off1 = (long long)wOut->len;
+  __atomic_add_fetch(&wUnmerged[j->w], 1, __ATOMIC_RELEASE);
   /* its own past the limit, or the heap past the gate: freed */
   if (fresh || worker_bytes() > cfg.workerResetBytes || heap_used() > cfg.heapGate) { workerFree(); ATOMIC_ADD(g_workerResets, 1); }
   /* the proof tier past its limit, as maybeClear */
@@ -890,6 +895,7 @@ static void mergeRecords(PJob *j) {
   if (j->off1 > j->off0) {
     cert_mergeRangeMem(&wBuf[j->w], j->off0, j->off1, j->w);
   }
+  __atomic_sub_fetch(&wUnmerged[j->w], 1, __ATOMIC_RELEASE);
 }
 static void proofMerged(PJob *j) {
   mergeRecords(j);
