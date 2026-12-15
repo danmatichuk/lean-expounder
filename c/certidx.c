@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include "cfmt.h"
 
 typedef struct { uint64_t *a; size_t n, cap; } V64;
 typedef struct { uint32_t *a; size_t n, cap; } V32;
@@ -123,10 +124,78 @@ static void wsparse(const V64 *v) {
 }
 static void wv32(const V32 *v) { w32((uint32_t)v->n); for (size_t i = 0; i < v->n; i++) w32(v->a[i]); }
 
+static void w64(uint64_t x) { w32((uint32_t)x); w32((uint32_t)(x >> 32)); }
+static void wsparse64(const V64 *v) {
+  size_t n = 0;
+  for (size_t i = 0; i < v->n; i++) if (v->a[i]) n++;
+  if (n > UINT32_MAX) bad("too many entries", 0);
+  w32((uint32_t)n);
+  for (size_t i = 0; i < v->n; i++) if (v->a[i]) { if (i > UINT32_MAX) bad("an id too large", 0); w32((uint32_t)i); }
+  for (size_t i = 0; i < v->n; i++) if (v->a[i]) w64(v->a[i] - 1);
+}
+/* a binary certificate's index, "MLCIDX05": as above, but the size and offsets n64 (low word
+   first), and the rule names those of the codes in the file (name i: code i) */
+static int index_binary(const char *cert, const char *out, size_t plen) {
+  FILE *in = fopen(cert, "rb");
+  if (!in) { fprintf(stderr, "mlcheck --index: cannot read %s\n", cert); return 2; }
+  static CR c; cr_init(&c, in); c.wantRules = true;
+  Rec r;
+  while (cr_next(&c, &r)) {
+    uint64_t off = c.recOff;
+    switch (r.k) {
+      case 'r':
+        while (nRules <= (size_t)r.x) {
+          if (nRules == capRules) { capRules = capRules ? 2 * capRules : 64; rules = xre(rules, capRules * sizeof *rules); }
+          rules[nRules++] = NULL;
+        }
+        if (rules[r.x] && strcmp(rules[r.x], r.rule) != 0) bad("a rule code given two names", off);
+        if (!rules[r.x]) { size_t n = strlen(r.rule); rules[r.x] = xre(NULL, n + 1); memcpy(rules[r.x], r.rule, n + 1); }
+        break;
+      case 't': v64_set(&terms, (uint64_t)r.id, off + 1); break;
+      case 'x': if (r.slen > 3 && r.s[0] == '(' && (r.s[1] == 'l' || r.s[1] == 'd') && r.s[2] == ' ') v64_push(&small, off); break;
+      case 'p': v32_push(&pm, (uint32_t)r.id); break;
+      case 'q': v32_push(&qm, (uint32_t)r.id); break;
+      case 'e': case 'y': {
+        v64_set(&facts, (uint64_t)r.id, off + 1);
+        uint32_t rule = 0;
+        for (size_t i = 0; i < nRules; i++) if (rules[i] && strcmp(rules[i], r.rule) == 0) { rule = (uint32_t)i; break; }
+        znum(&fs, (int64_t)r.id - prevId); prevId = r.id;
+        vnum(&fs, 2 * (uint64_t)rule + (r.k == 'e')); vnum(&fs, (uint64_t)r.lhs); vnum(&fs, (uint64_t)r.nls);
+        for (int k = 0; k < r.nls; k++) znum(&fs, (int64_t)r.id - r.ls[k]);
+        nFs++;
+        break;
+      }
+    }
+  }
+  uint64_t size = cr_offset(&c);
+  fclose(in);
+  char *tmp = xre(NULL, plen + 9); memcpy(tmp, out, plen + 4); memcpy(tmp + plen + 4, ".tmp", 5);
+  o = fopen(tmp, "wb");
+  if (!o) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  setvbuf(o, NULL, _IOFBF, 1 << 20);
+  fwrite("MLCIDX05", 1, 8, o);
+  w64(size);
+  wsparse64(&terms); wsparse64(&facts);
+  w32((uint32_t)small.n); for (size_t i = 0; i < small.n; i++) w64(small.a[i]);
+  wv32(&pm); wv32(&qm);
+  w32((uint32_t)nRules);
+  for (size_t i = 0; i < nRules; i++) { const char *s = rules[i] ? rules[i] : ""; size_t n = strlen(s); w32((uint32_t)n); fwrite(s, 1, n, o); }
+  w32((uint32_t)nFs); w32((uint32_t)fs.n); fwrite(fs.a, 1, fs.n, o);
+  if (fclose(o) != 0) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  remove(out);
+  if (rename(tmp, out) != 0) { fprintf(stderr, "mlcheck --index: cannot rename %s\n", tmp); return 2; }
+  printf("index: %s, %zu terms, %zu facts, %zu levels and declarations, %zu p, %zu q, %zu rules (binary)\n",
+         out, terms.n, nFs, small.n, pm.n, qm.n, nRules);
+  return 0;
+}
+
 int cert_index(const char *cert) {
   size_t plen = strlen(cert);
   char *out = xre(NULL, plen + 5); memcpy(out, cert, plen); memcpy(out + plen, ".idx", 5);
   idxPath = out;
+  /* in order: a reader finds records by one pass, no index (one left from before is removed) */
+  if (cert_format(cert) == 2) { remove(out); printf("index: %s needs none (binary, in order)\n", cert); return 0; }
+  if (cert_is_binary(cert)) return index_binary(cert, out, plen);
   FILE *in = fopen(cert, "rb");
   if (!in) { fprintf(stderr, "mlcheck --index: cannot read %s\n", cert); return 2; }
   size_t cap = 1 << 24, have = 0; char *buf = xre(NULL, cap + 1);

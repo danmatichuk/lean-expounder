@@ -5,15 +5,22 @@
 /* ---------------- variable sets ---------------- */
 /* sets of variable ids are immutable and shared: a node's set is mostly its child's. They live
    in a bump arena of their own (never freed). */
-static char *f_cur = NULL, *f_end = NULL;
+static TLS char *f_cur = NULL, *f_end = NULL;
 static size_t f_bytes = 0;
-bool g_fvs_scratch = false;   /* temporary sets (certificate hypotheses) in the scratch arena */
+/* a worker's blocks, freed when it frees its nodes (all its nodes are of the proof tier) */
+typedef struct FvBlk { struct FvBlk *next; size_t size; } FvBlk;
+static TLS FvBlk *f_blocks = NULL;
+TLS bool g_fvs_scratch = false;   /* temporary sets (certificate hypotheses) in the scratch arena */
 static Fvs *fvs_alloc(int n) {
   if (g_fvs_scratch) { Fvs *r = salloc(sizeof(Fvs) + n * sizeof(int32_t)); r->n = n; return r; }
   size_t sz = (sizeof(Fvs) + n * sizeof(int32_t) + 7) & ~(size_t)7;
   if ((size_t)(f_end - f_cur) < sz) {
     size_t bs = sz > (1u << 22) ? sz : (1u << 22);
-    f_cur = xmalloc(bs); f_end = f_cur + bs; f_bytes += bs;
+    if (g_worker) {
+      FvBlk *b = xmalloc(sizeof(FvBlk) + bs); b->next = f_blocks; b->size = bs; f_blocks = b;
+      f_cur = (char *)(b + 1);
+    } else f_cur = xmalloc(bs);
+    f_end = f_cur + bs; ATOMIC_ADD(f_bytes, bs); g_my_bytes += (long)bs;
   }
   Fvs *r = (Fvs *)f_cur; f_cur += sz; r->n = n; return r;
 }
@@ -72,32 +79,43 @@ Fvs *fvs_remove(int32_t x, Fvs *a) {
 
 /* ---------------- node tables ---------------- */
 typedef struct { Term **a; uint32_t cap; uint64_t cnt; } TTable;
-static TTable permT, envT, tempT;
-static void tt_init(TTable *t, uint32_t cap) { t->cap = cap; t->cnt = 0; t->a = xcalloc(cap, sizeof(Term *)); }
+/* permT and envT are the main thread's (read by workers, which never add to them); tempT the
+   thread's own */
+static size_t tt_bytes = 0;
+static void tt_init(TTable *t, uint32_t cap) { t->cap = cap; t->cnt = 0; t->a = xcalloc(cap, sizeof(Term *)); ATOMIC_ADD(tt_bytes, (size_t)cap * sizeof(Term *)); }
+static void tt_free(TTable *t) { free(t->a); ATOMIC_SUB(tt_bytes, (size_t)t->cap * sizeof(Term *)); t->a = NULL; }
+static TTable permT, envT; static TLS TTable tempT;
 static void tt_insert(TTable *t, Term *x) {
   if ((t->cnt + 1) * 2 > t->cap) {
+    /* the permanent table is read by workers: grown while they are paused */
+    bool pz = t == &permT && ov_pause();
     uint32_t oc = t->cap; Term **oa = t->a;
-    t->cap = oc * 2; t->a = xcalloc(t->cap, sizeof(Term *));
+    t->cap = oc * 2; t->a = xcalloc(t->cap, sizeof(Term *)); ATOMIC_ADD(tt_bytes, (size_t)oc * sizeof(Term *));
     for (uint32_t j = 0; j < oc; j++) if (oa[j]) {
       uint32_t i = oa[j]->hash & (t->cap - 1);
       while (t->a[i]) i = (i + 1) & (t->cap - 1);
       t->a[i] = oa[j];
     }
     free(oa);
+    ov_resume(pz);
   }
   uint32_t i = x->hash & (t->cap - 1);
   while (t->a[i]) i = (i + 1) & (t->cap - 1);
-  t->a[i] = x; t->cnt++;
+  __atomic_store_n(&t->a[i], x, __ATOMIC_RELEASE); t->cnt++;
 }
 
-uint64_t g_built = 0, g_found = 0;
-static uint32_t counter = 0;
+TLS uint64_t g_built = 0, g_found = 0;
+/* node ids: taken from counter in blocks, so that the threads' nodes have distinct ids and the
+   main thread alone numbers them as before */
+static uint64_t counter = 0;
+static TLS uint64_t idNext = 0, idEnd = 0;
+#define ID_BLOCK 4096
 static int32_t freshCounter = 0;
 /* the ids below RENAME_TOP are the renamings of binders that substitution makes to avoid capture */
 #define RENAME_TOP (INT32_MIN + (1 << 30))
 int32_t freshId(void) {
   if (freshCounter == RENAME_TOP + 1) fatal("fresh variable ids exhausted");
-  return --freshCounter;
+  return g_worker || g_overlap ? ATOMIC_SUB(freshCounter, 1) - 1 : --freshCounter;
 }
 /* a binder i renamed to avoid capturing the variables of avoid and the free variables of its
    body: a function of i and those sets, never a counter, so that the same substitution
@@ -110,13 +128,36 @@ static int32_t renameId(int32_t i, const Fvs *avoid, const Fvs *body) {
 }
 
 /* node pool */
-static Term *t_free = NULL;
+static TLS Term *t_free = NULL;
 static size_t t_bytes = 0;
-size_t term_bytes(void) { return t_bytes + f_bytes; }
+/* freed nodes in chunks of POOL_CHUNK, shared by the threads: a node a worker freed is taken
+   by any thread before new memory is asked for. Their bytes are not counted as in use */
+#define POOL_CHUNK 65536
+typedef struct PChunk { struct PChunk *next; } PChunk;   /* the chunk's first node, its nodes linked */
+static PChunk *pool = NULL; static size_t poolBytes = 0; static int poolLock = 0;
+static void poolPush(Term *first) {
+  while (__atomic_exchange_n(&poolLock, 1, __ATOMIC_ACQUIRE)) ;
+  /* the first node's link field holds the chunk's list of nodes; the chunk link is its second word */
+  ((PChunk **)first)[1] = pool; pool = (PChunk *)first; poolBytes += POOL_CHUNK * sizeof(Term);
+  __atomic_store_n(&poolLock, 0, __ATOMIC_RELEASE);
+}
+static Term *poolPop(void) {
+  if (!__atomic_load_n(&pool, __ATOMIC_RELAXED)) return NULL;
+  while (__atomic_exchange_n(&poolLock, 1, __ATOMIC_ACQUIRE)) ;
+  Term *t = (Term *)pool;
+  if (t) { pool = ((PChunk **)t)[1]; poolBytes -= POOL_CHUNK * sizeof(Term); }
+  __atomic_store_n(&poolLock, 0, __ATOMIC_RELEASE);
+  return t;
+}
+size_t term_bytes(void) { return t_bytes - __atomic_load_n(&poolBytes, __ATOMIC_RELAXED) + f_bytes + tt_bytes; }
+/* the nodes this thread made since its last reclaim (term_reclaim) */
+typedef struct { Term **v; size_t n, cap; } NodeLog;
+static TLS NodeLog nodeLog;
 static Term *t_alloc(void) {
-  if (!t_free) {
+  if (!t_free && (t_free = poolPop())) {}
+  else if (!t_free) {
     int n = 65536;
-    Term *blk = xmalloc(n * sizeof(Term)); t_bytes += n * sizeof(Term);
+    Term *blk = xmalloc(n * sizeof(Term)); ATOMIC_ADD(t_bytes, n * sizeof(Term));
     for (int i = 0; i < n - 1; i++) *(Term **)&blk[i] = &blk[i + 1];
     *(Term **)&blk[n - 1] = NULL;
     t_free = blk;
@@ -174,7 +215,9 @@ static Term *findNode(uint32_t h, const Term *n) {
   int g = minGen(n);
   Term *r;
   if (g >= 2 && (r = tt_find(&permT, h, n))) return r;
-  if (g >= 1 && (r = tt_find(&envT, h, n))) return r;
+  /* MLCHECK_OVERLAP: a worker reads none of the environment tier (the main thread frees it at
+     its modules' ends); it makes its own node instead */
+  if (g >= 1 && !(g_worker && g_overlap) && (r = tt_find(&envT, h, n))) return r;
   return tt_find(&tempT, h, n);
 }
 
@@ -217,9 +260,14 @@ static Term *mk(Term *key) {
   uint32_t h = hashNode(key);
   Term *r = findNode(h, key);
   if (r) { g_found++; return r; }
-  if (counter == UINT32_MAX) fatal("node ids exhausted");
+  if (idNext == idEnd) {
+    idNext = ATOMIC_ADD(counter, ID_BLOCK); idEnd = idNext + ID_BLOCK;
+    if (idEnd > UINT32_MAX) fatal("node ids exhausted");
+  }
   Term *t = t_alloc();
-  t->id = counter++; t->hash = h; t->kind = key->kind; t->gen = 0; t->pad = 0; t->x = key->x; t->ty = NULL;
+  if (nodeLog.n == nodeLog.cap) { nodeLog.cap = nodeLog.cap ? 2 * nodeLog.cap : 1 << 16; nodeLog.v = xrealloc(nodeLog.v, nodeLog.cap * sizeof(Term *)); }
+  nodeLog.v[nodeLog.n++] = t;
+  t->id = (uint32_t)idNext++; t->hash = h; t->kind = key->kind; t->gen = 0; t->pad = 0; t->x = key->x; t->ty = NULL;
   if (key->kind == K_LIT) mpz_init_set(t->u.n, key->u.n);
   else t->u = key->u;
   t->fvs = computeFvs(t);
@@ -276,6 +324,7 @@ Term *headOf(Term *t) { while (t->kind == K_APP) t = t->u.c.a; return t; }
 /* into the permanent table, with what it refers to; a type kept only if it is permanent */
 void promote(Term *t) {
   if (isPerm(t)) return;
+  if (g_worker) fatal("promote in a worker");
   t->gen = 2;
   tt_insert(&permT, t);
   Term *cs[2]; int n = children(t, cs);
@@ -285,6 +334,7 @@ void promote(Term *t) {
 /* into the generation of the environment caches */
 void promoteEnv(Term *t) {
   if (isEnv(t)) return;
+  if (g_worker) fatal("promoteEnv in a worker");
   t->gen = 1;
   tt_insert(&envT, t);
   Term *cs[2]; int n = children(t, cs);
@@ -295,15 +345,51 @@ void promoteEnv(Term *t) {
 void term_init(void) {
   tt_init(&permT, 65536); tt_init(&envT, 65536); tt_init(&tempT, 65536);
 }
+void term_threadInit(void) { tt_init(&tempT, 65536); }
+
+/* The nodes below the permanent tier freed. Dropping a tier drops its table and caches but frees
+   no node: within a module a dropped node may still be referred to (by facts, by the file's
+   conversions). At a module's end with MLCHECK_CERT_FORGET nothing is left that refers to them:
+   the facts, the caches of both tiers and the file are gone, a permanent node's type slot holds
+   permanent types only (clearEnvGen), and a permanent node's children are permanent (promote).
+   The caller makes sure of that; the nodes made since the last reclaim that are not permanent go
+   back to the pool, their ids not reused. withEnv: the environment tier's too (its caches were
+   cleared); a worker has none */
+size_t worker_bytes(void) { return (size_t)(g_my_bytes > 0 ? g_my_bytes : 0) + nodeLog.n * sizeof(Term) + tempT.cap * sizeof(Term *); }
+size_t term_reclaim(bool withEnv) {
+  tt_free(&tempT); tt_init(&tempT, 65536);
+  if (withEnv) { tt_free(&envT); tt_init(&envT, 65536); }
+  size_t freed = 0, cN = 0, j = 0; Term *cHead = NULL;
+  /* one pass: a node's generation read before it is freed (a freed node's words are the free
+     list's and the pool's links); the environment's nodes kept are logged again for a later
+     reclaim */
+  for (size_t k = 0; k < nodeLog.n; k++) {
+    Term *t = nodeLog.v[k];
+    if (t->gen == 2) continue;
+    if (t->gen == 1 && !withEnv) { nodeLog.v[j++] = t; continue; }
+    if (t->kind == K_LIT) mpz_clear(t->u.n);
+    /* into a chunk; a full chunk to the shared pool */
+    *(Term **)t = cHead; cHead = t; freed++;
+    if (++cN == POOL_CHUNK) { poolPush(cHead); cHead = NULL; cN = 0; }
+  }
+  while (cHead) { Term *t = cHead; cHead = *(Term **)t; *(Term **)t = t_free; t_free = t; }
+  nodeLog.n = j;
+  if (g_worker) {
+    while (f_blocks) { FvBlk *b = f_blocks; f_blocks = b->next; ATOMIC_SUB(f_bytes, b->size); g_my_bytes -= (long)b->size; free(b); }
+    f_cur = f_end = NULL;
+  }
+  if (nodeLog.cap > (1u << 24) && nodeLog.n < (1u << 20)) { nodeLog.cap = 1u << 20; nodeLog.v = xrealloc(nodeLog.v, nodeLog.cap * sizeof(Term *)); }
+  return freed;
+}
 
 /* dropped tables: their nodes are not freed (a dropped node may still be referred to, as in the
    SML version, where only sharing is lost) */
 /* the proof tier's table dropped: its nodes are never freed, so this saves only the table, and
    a term made again gets a new id (its facts are then made and written again). With
    cfg.keepTerms the table stays and the nodes are found; only the caches are dropped */
-void clearTemp(void) { if (cfg.keepTerms) return; free(tempT.a); tt_init(&tempT, 65536); }
+void clearTemp(void) { if (cfg.keepTerms) return; tt_free(&tempT); tt_init(&tempT, 65536); }
 void clearEnvGen(void) {
-  free(envT.a); tt_init(&envT, 65536);
+  tt_free(&envT); tt_init(&envT, 65536);
   for (uint32_t i = 0; i < permT.cap; i++) {
     Term *t = permT.a[i];
     if (t && t->ty && !isPerm(t->ty)) t->ty = NULL;

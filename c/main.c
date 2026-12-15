@@ -17,12 +17,51 @@ static void realStr(char *buf, size_t n, double x) {
   o[k] = 0;
   if (!hasDot) snprintf(buf, n, "%s.0", o); else snprintf(buf, n, "%s", o);
 }
-static double memMB(void) { extern size_t g_scratch_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes) / 1048576.0; }
+static double memMB(void) { extern size_t g_scratch_bytes, g_map_bytes, g_cert_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB, maps %.0f MB, cert %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0, g_map_bytes / 1048576.0, g_cert_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes + g_map_bytes + g_cert_bytes) / 1048576.0; }
+
+/* sample.c, linked into development builds only */
+extern void sample_start(void) __attribute__((weak));
+extern void sample_module(const char *m) __attribute__((weak));
+
+/* a module's end: its line, its results to the results file */
+static FILE *outS; static long tot[5]; static int doneCount = 0;
+static void finishModule(const char *m, double dt) {
+  long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
+  for (int k = 0; k < g_nresults; k++) switch (g_results[k].kind) {
+    case O_OK: ok++; break; case O_FAILED: fl++; break; case O_TIMEDOUT: to++; break;
+    case O_TRUSTED: tr++; break; case O_NOPROOF: np++; break; default: break;
+  }
+  tot[0] += ok; tot[1] += fl; tot[2] += to; tot[3] += tr; tot[4] += np;
+  printf("%s: %d decls, %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.2f s; nodes perm %llu env-cache %llu temp %llu; heap %.0f MB\n",
+         m, g_nresults, ok, fl, to, tr, np, dt, (unsigned long long)permCount(), (unsigned long long)envGenCount(),
+         (unsigned long long)tempCount(), memMB());
+  char rs[64]; realStr(rs, sizeof rs, dt);
+  fprintf(outS, "M\t%s\t%d\t%ld\t%ld\t%ld\t%ld\t%ld\t%s\n", m, g_nresults, ok, fl, to, tr, np, rs);
+  for (int k = 0; k < g_nresults; k++) {
+    Result *r = &g_results[k];
+    realStr(rs, sizeof rs, r->secs);
+    if (r->kind == O_OK) { if (r->secs > 1.0) fprintf(outS, "S\t%s\t%s\t%s\n", m, r->name, rs); }
+    else if (r->kind == O_FAILED) {
+      for (char *p = r->msg; *p; p++) if (*p == '\n' || *p == '\t') *p = ' ';
+      fprintf(outS, "F\t%s\t%s\t%s\t%s\n", m, r->name, rs, r->msg);
+    } else if (r->kind == O_TIMEDOUT) fprintf(outS, "T\t%s\t%s\t%s\n", m, r->name, rs);
+    free(r->name); free(r->msg);
+  }
+  g_nresults = 0;
+  fflush(outS); fflush(stdout);
+  doneCount++;
+}
+/* MLCHECK_OVERLAP: the module's end once its proofs are merged (dt: the main thread's time) */
+typedef struct { char m[4096]; double dt; } ModEnd;
+static void finishCb(void *arg) { ModEnd *e = arg; finishModule(e->m, e->dt); free(e); }
 
 int main(int argc, char **argv) {
+  if (sample_start) sample_start();
   char here; g_stack_base = &here;
   /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
+  /* mlcheck --text x.cert [out]: a binary certificate as text */
+  if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int cert_to_text(const char *, const char *); return cert_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");
@@ -35,6 +74,11 @@ int main(int argc, char **argv) {
   cfg.cheapBeta = strcmp(envs("MLCHECK_CHEAP_BETA", "1"), "0") != 0;
   cfg.certNatUnfold = envl("MLCHECK_CERT_NAT_UNFOLD", 16);
   cfg.nodeLimit = envl("MLCHECK_NODE_LIMIT", 6000000);
+  /* a worker's: it reads none of the environment tier's caches of reductions (their facts are
+     the main thread's), so it makes more nodes for the same proof */
+  cfg.workerNodeLimit = envl("MLCHECK_WORKER_NODE_LIMIT", 2 * cfg.nodeLimit);
+  /* a worker frees its facts, caches and nodes after a proof when they take more than this */
+  cfg.workerResetBytes = (size_t)envl("MLCHECK_WORKER_RESET_MB", 512) * 1048576;
   cfg.envCacheLimit = envl("MLCHECK_ENV_CACHE_LIMIT", 2000000);
   cfg.errDepth = (int)envl("MLCHECK_ERR_DEPTH", 6);
   cfg.abbrevArgs = strcmp(envs("MLCHECK_ABBREV_ARGS", ""), "1") == 0;
@@ -43,6 +87,9 @@ int main(int argc, char **argv) {
   cfg.argsRule = strcmp(ar, "lean") == 0 ? 1 : strcmp(ar, "all") == 0 ? 2 : 0;
   cfg.stackLimit = (size_t)envl("MLCHECK_STACK_MB", 1536) * 1048576;
   cfg.heapLimit = (size_t)envl("MLCHECK_HEAP_MB", 12288) * 1048576;
+  /* above this share of the heap limit, a worker frees its own after each proof, and no worker
+     starts a proof while another is running */
+  cfg.heapGate = cfg.heapLimit / 100 * (size_t)envl("MLCHECK_HEAP_GATE_PCT", 60);
   level_init(); term_init(); tc_init();
   mkSort(lv_zero);   /* node 0, as Cert.dummy in the SML version */
   const char *classes = getenv("MLCHECK_CLASSES");
@@ -77,18 +124,53 @@ int main(int argc, char **argv) {
     lines[nl++] = xstrdup(clean);
   }
   fclose(lf);
-  FILE *outS = fopen(outPath, "w");
+  outS = fopen(outPath, "w");
   if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return 0; }
   double t0 = now_sec();
-  long tot[5] = {0};
   const char *budgetS = getenv("MLCHECK_BUDGET");
   double budget = budgetS ? strtod(budgetS, NULL) : -1;
-  int doneCount = 0;
   Handler h;
   if (TRY(h)) {
+    /* MLCHECK_OVERLAP=<n>: the main thread goes on with the next modules while the workers
+       check a module's proofs, at most n modules waiting for theirs */
+    int ovDepth = (int)envl("MLCHECK_OVERLAP", 0);
+    g_overlap = ovDepth > 0 && par_threads() > 1;
+    /* MLCHECK_OVERLAP_HEAP_MB: no new module while the heap is over it (default half the heap limit) */
+    size_t ovHeap = (size_t)envl("MLCHECK_OVERLAP_HEAP_MB", (long)(cfg.heapLimit / 2 / 1048576)) * 1048576;
     for (int li = 0; li < nl; li++) {
+      if (g_overlap) { overlap_wait(ovDepth); overlap_waitHeap(ovHeap); }
       if (budget >= 0 && now_sec() - t0 > budget) break;
       const char *line = lines[li];
+      /* MLCHECK_HEAP_STOP_MB=<n>: no module to check is begun once the heap is past n MB (its
+         nodes are never freed, so past the heap limit every later declaration would time out);
+         the run ends, and its caller goes on from that module in a new process */
+      {
+        static long stopMB = -2; if (stopMB == -2) { const char *e = getenv("MLCHECK_HEAP_STOP_MB"); stopMB = e ? atol(e) : -1; }
+        /* with overlap, the heap includes the waiting modules' proofs: measured again once they end */
+        if (stopMB > 0 && g_overlap && strncmp(line, "trusted ", 8) != 0 && memMB() > (double)stopMB) overlap_wait(0);
+        if (stopMB > 0 && strncmp(line, "trusted ", 8) != 0 && memMB() > (double)stopMB) {
+          printf("stopping before %s: heap %.0f MB\n", line, memMB());
+          break;
+        }
+        /* MLCHECK_HEAP_GROW_MB=<n>: the same, once the modules checked so far have added n MB
+           (what each checked module adds, not the trusted modules between them: those grow along
+           the chain and are the environment, not what a run's checking leaves behind) */
+        static long growMB = -2; static double lastMB = -1, grownMB = 0; static bool lastChecked = false;
+        if (growMB == -2) { const char *e = getenv("MLCHECK_HEAP_GROW_MB"); growMB = e ? atol(e) : -1; }
+        if (growMB > 0) {
+          double now = memMB();
+          if (lastChecked) grownMB += now - lastMB;
+          lastMB = now; lastChecked = strncmp(line, "trusted ", 8) != 0;
+          if (lastChecked && grownMB > (double)growMB && g_overlap) {
+            overlap_wait(0);
+            double n2 = memMB(); grownMB += n2 - now; lastMB = now = n2;
+          }
+          if (lastChecked && grownMB > (double)growMB) {
+            printf("stopping before %s: heap %.0f MB, %.0f MB added by the modules checked\n", line, now, grownMB);
+            break;
+          }
+        }
+      }
       /* "statements <path>": theorems by their statements; "trusted <path>": every declaration
          added unchecked, nothing of it in the certificate (a part's earlier parts) */
       extern bool g_trustModule;
@@ -101,10 +183,19 @@ int main(int argc, char **argv) {
       while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
       char m[4096]; snprintf(m, sizeof m, "%s", b);
       size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
+      if (sample_module) sample_module(m);
       /* MLCHECK_CERT_DIR=<dir>: a certificate for each module checked, <dir>/<module>.cert */
       const char *certDir = getenv("MLCHECK_CERT_DIR");
+      /* a trusted module is loaded with the certificate off: nothing of it is written, and the
+         facts its inductive types made would only fill the memory (in a run over a long chain of
+         trusted modules, most of it). What a later module needs of it is made then (with
+         MLCHECK_CERT_FORGET, a type known from before gets its fact when one is asked for).
+         MLCHECK_TRUST_CERT=1: certificate on, as before */
+      static int trustCert = -1; if (trustCert < 0) trustCert = getenv("MLCHECK_TRUST_CERT") ? 1 : 0;
+      if (certDir && trust && !trustCert) cert_on = false;
       if (certDir && !trust) {
         char cp[4200]; snprintf(cp, sizeof cp, "%s/%s.cert", certDir, m);
+        cert_on = true;
         cert_switch(cp);
       }
       if (skip) strncat(m, " [statements only]", sizeof m - strlen(m) - 1);
@@ -118,34 +209,17 @@ int main(int argc, char **argv) {
         else rethrow();
       }
       double dt = now_sec() - t1;
-      long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
-      for (int k = 0; k < g_nresults; k++) switch (g_results[k].kind) {
-        case O_OK: ok++; break; case O_FAILED: fl++; break; case O_TIMEDOUT: to++; break;
-        case O_TRUSTED: tr++; break; case O_NOPROOF: np++; break; default: break;
-      }
-      tot[0] += ok; tot[1] += fl; tot[2] += to; tot[3] += tr; tot[4] += np;
-      printf("%s: %d decls, %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.2f s; nodes perm %llu env-cache %llu temp %llu; heap %.0f MB\n",
-             m, g_nresults, ok, fl, to, tr, np, dt, (unsigned long long)permCount(), (unsigned long long)envGenCount(),
-             (unsigned long long)tempCount(), memMB());
-      char rs[64]; realStr(rs, sizeof rs, dt);
-      fprintf(outS, "M\t%s\t%d\t%ld\t%ld\t%ld\t%ld\t%ld\t%s\n", m, g_nresults, ok, fl, to, tr, np, rs);
-      for (int k = 0; k < g_nresults; k++) {
-        Result *r = &g_results[k];
-        realStr(rs, sizeof rs, r->secs);
-        if (r->kind == O_OK) { if (r->secs > 1.0) fprintf(outS, "S\t%s\t%s\t%s\n", m, r->name, rs); }
-        else if (r->kind == O_FAILED) {
-          for (char *p = r->msg; *p; p++) if (*p == '\n' || *p == '\t') *p = ' ';
-          fprintf(outS, "F\t%s\t%s\t%s\t%s\n", m, r->name, rs, r->msg);
-        } else if (r->kind == O_TIMEDOUT) fprintf(outS, "T\t%s\t%s\t%s\n", m, r->name, rs);
-        free(r->name); free(r->msg);
-      }
-      g_nresults = 0;
-      fflush(outS); fflush(stdout);
-      doneCount++;
+      /* a checked module's certificate closed and, with MLCHECK_CERT_FORGET, its facts and nodes
+         freed now, not at the next checked module: the heap counted below is what it leaves */
+      if (certDir && !trust && getenv("MLCHECK_CERT_FORGET")) cert_switch("NUL");
+      if (g_overlap) { ModEnd *e = xmalloc(sizeof *e); snprintf(e->m, sizeof e->m, "%s", m); e->dt = dt; overlap_moduleEnd(finishCb, e); }
+      else finishModule(m, dt);
     }
+    if (g_overlap) overlap_wait(0);
     const char *prog = getenv("MLCHECK_PROGRESS");
     if (prog) { FILE *p = fopen(prog, "wb"); if (p) { fprintf(p, "%d\n", doneCount); fclose(p); } }
     double dt = now_sec() - t0;
+    if (g_overlap) printf("overlap: modules finished early for the heap gate %ld times\n", g_ovHeapWaits);
     printf("TOTAL: %d modules; %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.1f s; proof tier dropped %ld times, environment caches %ld times; timeouts at the stack limit: %ld, at the node limit: %ld, for a too large Nat: %ld, at the heap limit: %ld (full GCs for the heap check: 0); failures checked again with empty caches: %ld then ok, %ld again failed; nodes made %llu, constructions that found the node %llu\n",
            doneCount, tot[0], tot[1], tot[2], tot[3], tot[4], dt, cfg.clears, cfg.envClears, cfg.stackStops, cfg.nodeStops,
            cfg.bigNatStops, cfg.heapStops, cfg.retried, cfg.retryFail, (unsigned long long)g_built, (unsigned long long)g_found);

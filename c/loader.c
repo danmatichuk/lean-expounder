@@ -1,5 +1,7 @@
 /* Reading a module file and checking its declarations (loader.sml). */
 #include "mlc.h"
+#include <io.h>
+#include <process.h>
 
 /* ---------------- module arena ---------------- */
 typedef struct ABlk { struct ABlk *next; size_t used, size; char data[]; } ABlk;
@@ -240,8 +242,8 @@ static Term *cConst(int c, Level **ls, int n) {
 
 /* ---------------- contexts of conversion ---------------- */
 typedef struct Ctx { Term *v; const struct Ctx *tail; } Ctx;
-static IMap ctxTab;
-static uint32_t ctxCounter = 0;
+static TLS IMap ctxTab;
+static TLS uint32_t ctxCounter = 0;
 static uint32_t cell(uint32_t h, uint32_t t) {
   uint64_t k = pair_key(h, t), v;
   if (im_find(&ctxTab, k, &v)) return (uint32_t)v;
@@ -259,7 +261,26 @@ static uint32_t usedId(const int *ks, int nks, const Ctx *vars) {
 }
 
 static Term *conv1(File *f, int i, const Ctx *ctx);
+/* a worker's conversions: its own tables (the file's closed terms of the main thread, all
+   permanent while workers run, read) */
+static TLS IMap closedW, openCW;
+static Term *convW(File *f, int i, const Ctx *ctx) {
+  Expr *e = exprAt(f, i); uint64_t v;
+  if (e->loose == 0) {
+    if (e->closed) return e->closed;
+    if (im_find(&closedW, (uint64_t)i, &v)) return (Term *)(uintptr_t)v;
+    Term *t = conv1(f, i, NULL);
+    im_insert(&closedW, (uint64_t)i, (uint64_t)(uintptr_t)t);
+    return t;
+  }
+  uint64_t key = pair_key((uint32_t)i, usedId(e->used, e->nused, ctx));
+  if (im_find(&openCW, key, &v)) return (Term *)(uintptr_t)v;
+  Term *t = conv1(f, i, ctx);
+  im_insert(&openCW, key, (uint64_t)(uintptr_t)t);
+  return t;
+}
 static Term *conv(File *f, int i, const Ctx *ctx) {
+  if (g_worker) return convW(f, i, ctx);
   Expr *e = exprAt(f, i);
   if (e->loose == 0) {
     if (e->closed) { if (!cfg.inProof) promote(e->closed); return e->closed; }
@@ -281,6 +302,14 @@ static Term *conv(File *f, int i, const Ctx *ctx) {
   im_insert(&f->openC, key, (uint64_t)(uintptr_t)t);
   return t;
 }
+/* a trusted module's terms are made without checking their applications, binders and projections:
+   its declarations are added unchecked (the conversions are shared within a module only, so a
+   module with a declaration to check checks them all). MLCHECK_TRUST_CHECKED=1: checked, as before */
+extern bool g_trustModule;
+static bool unchecked(void) {
+  static int off = -1; if (off < 0) off = getenv("MLCHECK_TRUST_CHECKED") ? 1 : 0;
+  return g_trustModule && !off && !g_worker;
+}
 static Term *conv1(File *f, int i, const Ctx *ctx) {
   Expr e = *exprAt(f, i);
   tick();
@@ -294,19 +323,19 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
       Term *r = cConst(e.a, ls, e.b);
       srelease(m); return r;
     }
-    case RA: { Term *a = conv(f, e.a, ctx); Term *b = conv(f, e.b, ctx); return cApp(a, b); }
+    case RA: { Term *a = conv(f, e.a, ctx); Term *b = conv(f, e.b, ctx); return unchecked() ? mkApp(a, b) : cApp(a, b); }
     case RL: case RP: {
       int h = exprAt(f, e.b)->height + 1;
-      Term *v = cVar(h, conv(f, e.a, ctx), NULL);
+      Term *v = unchecked() ? mkVar(h, conv(f, e.a, ctx), NULL) : cVar(h, conv(f, e.a, ctx), NULL);
       Ctx c2 = { v, ctx };
       Term *b = conv(f, e.b, &c2);
-      return e.r == RL ? mkLam(v, b) : cPi(v, b);
+      return e.r == RL ? mkLam(v, b) : unchecked() ? mkPi(v, b) : cPi(v, b);
     }
     case RLET: {
       int h = exprAt(f, e.c)->height + 1;
       Term *ty = conv(f, e.a, ctx);
       Term *val = conv(f, e.b, ctx);
-      Term *v = cVar(h, ty, val);
+      Term *v = unchecked() ? mkVar(h, ty, val) : cVar(h, ty, val);
       Ctx c2 = { v, ctx };
       return mkLet(v, conv(f, e.c, &c2));
     }
@@ -314,7 +343,7 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
       char *s = salloc(e.natn + 1); memcpy(s, e.nat, e.natn); s[e.natn] = 0;
       mpz_t z; mpz_init_set_str(z, s, 10); Term *r = mkLit(z); mpz_clear(z); return r;
     }
-    case RJ: { Term *x = conv(f, e.c, ctx); return cProj(e.a, e.b, x); }
+    case RJ: { Term *x = conv(f, e.c, ctx); return unchecked() ? mkProj(e.a, e.b, x) : cProj(e.a, e.b, x); }
   }
   return NULL;
 }
@@ -509,13 +538,36 @@ static void addAnyway(File *f, const char *name, int *lps, int nlps, int tyi, CD
   else { if (g_ex != EX_TYPE && g_ex != EX_TIMEOUT && g_ex != EX_UNKNOWN) rethrow(); }
 }
 
+/* ---------------- threads: the proofs of theorems, checked by workers at the module's end ----------------
+   A theorem's statement is added as it comes; its proof waits (O_QUEUED). At the end the main
+   thread drops its proof tier (the file's closed terms are then all permanent) and the workers
+   check the proofs, the environment read-only; their records are merged in the order of the
+   module, a failed proof checked again by the main thread with its caches dropped, as run does */
+typedef struct {
+  char *name; int *lps; int nlps; Term *t; int vi;
+  OutKind out; char *msg; double dt; int ex; bool fatal;
+  int w; long long off0, off1;
+  long stops[4];   /* a worker's timeouts by cause (stack, node, Nat, heap), added to the main thread's */
+  bool retry;      /* checked again alone, after it was stopped at the heap limit */
+} PJob;
+static PJob *pjobs = NULL; static int npj = 0, cappj = 0;
+static void queueProof(const char *name, int *lps, int nlps, Term *t, int vi) {
+  if (npj == cappj) { cappj = cappj ? 2 * cappj : 256; pjobs = xrealloc(pjobs, cappj * sizeof(PJob)); }
+  PJob *j = &pjobs[npj++]; memset(j, 0, sizeof *j);
+  j->name = xstrdup(name); j->lps = lps; j->nlps = nlps; j->t = t; j->vi = vi;
+}
+
 /* the body of a declaration: its outcome (exceptions pass through) */
 static OutKind body(DeclCtx *c) {
   File *f = c->f; Sx **l = c->l;
   if (c->done) {
     /* reuse: added as it is, unchecked */
-    /* SML: add (name, lps, convType f tyi, info ()): the value after the type */
-    Term *t = convType(f, (int)l[3]->i);
+    /* SML: add (name, lps, convType f tyi, info ()): the value after the type. The type is not
+       inferred again (it was when the declaration was checked): over a long chain of trusted
+       modules that inference was most of the run's time and its nodes most of its memory.
+       MLCHECK_DONE_TYPES=1 infers it as before */
+    static int inferDone = -1; if (inferDone < 0) inferDone = getenv("MLCHECK_DONE_TYPES") ? 1 : 0;
+    Term *t = inferDone ? convType(f, (int)l[3]->i) : conv(f, (int)l[3]->i, NULL);
     CDecl *d;
     if (strcmp(c->kind, "def") == 0) { d = newDecl(C_DEF); d->value = conv(f, (int)l[4]->i, NULL); d->height = hintHeight(l[5]); }
     else d = newDecl(strcmp(c->kind, "thm") == 0 ? C_THM : C_OPQ);
@@ -554,7 +606,9 @@ static OutKind body(DeclCtx *c) {
       else {
         add(c->name, c->lps, c->nlps, t, newDecl(C_THM));
         Expr *e = exprAt(f, vi);
-        if (e->r == RS) {
+        if (e->r != RS && par_threads() > 1 && !g_worker && strncmp(c->name, "ImplAux.", 8) != 0) {
+          queueProof(c->name, c->lps, c->nlps, t, vi); res = O_QUEUED;
+        } else if (e->r == RS) {
           if (lv_isZero(levelAt(f, e->a))) res = O_NOPROOF;
           else { free(g_exmsg); g_exmsg = xstrdup("proof does not prove the statement"); res = O_FAILED; }
         } else {
@@ -678,15 +732,17 @@ static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
 }
 
 static void decl(File *f, const char *modName, Sx *sx);
+static void report(const char *name, OutKind out, const char *msg, double dt);
 static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, int nidx) {
   double t0 = now_sec();
   g_deadline = t0 + cfg.declTime; g_has_deadline = true;
-  cfg.declNodes = 0;
+  cfg.declNodes = 0; tc_declReset();
   OutKind out = attempt(c, idxs, nidx);
+  if (out == O_QUEUED) { g_has_deadline = false; return; }
   if (out == O_FAILED) {
     char *m = xstrdup(g_exmsg ? g_exmsg : "");
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
-    g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0;
+    g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0; tc_declReset();
     OutKind o2 = attempt(c, idxs, nidx);
     if (o2 == O_OK) {
       cfg.retried++;
@@ -703,11 +759,14 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
     return;
   }
   const char *msg = out == O_FAILED ? (g_exmsg ? g_exmsg : "") : NULL;
-  addResult(c->name, out, msg, dt);
-  if ((out == O_OK || out == O_TRUSTED || out == O_NOPROOF) && strncmp(c->name, "ImplAux.Iota.", 13) == 0)
-    tc_addEqRule(name_intern(c->name));
+  report(c->name, out, msg, dt);
+}
+static void report(const char *name, OutKind out, const char *msg, double dt) {
+  addResult(name, out, msg, dt);
+  if ((out == O_OK || out == O_TRUSTED || out == O_NOPROOF) && strncmp(name, "ImplAux.Iota.", 13) == 0)
+    tc_addEqRule(name_intern(name));
   if (cfg.verbose || !(out == O_OK || out == O_TRUSTED || out == O_NOPROOF) || dt > 2.0) {
-    printf("    %s: ", c->name);
+    printf("    %s: ", name);
     switch (out) {
       case O_OK: printf("ok"); break;
       case O_TRUSTED: printf("trusted"); break;
@@ -721,6 +780,390 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
 }
 
+/* a queued proof checked (by a worker, or by the main thread again) */
+static void proofCheck(File *f, PJob *j) {
+  double t0 = now_sec();
+  g_deadline = t0 + cfg.declTime; g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
+  free(j->msg); j->msg = NULL; j->fatal = false;
+  Handler h;
+  if (TRY(h)) {
+    cfg.inProof = true;
+    Term *value = conv(f, j->vi, NULL);
+    bool okp = defeq(tyOf(value), j->t);
+    if (okp) certValue(j->name, "thm", j->lps, j->nlps, j->t, value);
+    cfg.inProof = false;
+    try_pop(&h);
+    j->out = okp ? O_OK : O_FAILED;
+    if (!okp) j->msg = xstrdup("proof does not prove the statement");
+  } else {
+    cfg.inProof = false;
+    j->ex = g_ex;
+    switch (g_ex) {
+      case EX_UNKNOWN: { char m[4096]; snprintf(m, sizeof m, "unknown constant %s", name_str(g_exconst)); j->out = O_FAILED; j->msg = xstrdup(m); break; }
+      case EX_TYPE: j->out = O_FAILED; j->msg = xstrdup(g_exmsg ? g_exmsg : ""); break;
+      case EX_TIMEOUT: j->out = O_TIMEDOUT; break;
+      case EX_SUBSCRIPT: j->out = O_FAILED; j->msg = xstrdup("subscript (malformed input?)"); break;
+      default: j->out = O_FAILED; j->fatal = true; j->msg = xstrdup(g_exmsg ? g_exmsg : ""); break;
+    }
+  }
+  g_has_deadline = false;
+  j->dt = now_sec() - t0;
+}
+
+/* a worker: its file of records (one for its life, emptied when a batch it begins is the first
+   of the queue: every record of the batches before it merged), the batch it is on, and what its
+   certificate starts from in that batch's module */
+/* each worker's records in memory (cfmt.c), read by the main thread for the merge */
+#include "cfmt.h"
+static MBuf wBuf[MAX_WORKERS];
+static TLS MBuf *wOut = NULL;
+static TLS long wBatch = 0;
+static TLS bool wShOn = false; static TLS long wShL = 0, wShT = 0;
+static long envSize(const char *v, long d) { const char *e = getenv(v); return e ? atol(e) : d; }
+void worker_init(void) {
+  cfg = *g_mainCfg; cfg.nodeLimit = cfg.workerNodeLimit;
+  term_threadInit(); level_threadInit(); tc_threadInit();
+  im_init(&ctxTab, 4096); im_init(&closedW, 4096); im_init(&openCW, 4096);
+}
+/* a worker's facts, caches, conversions and nodes freed: at a batch's start, and after a proof
+   when they take more than cfg.workerResetBytes or the heap is past cfg.heapGate. Its next
+   proof starts its facts from 1 again and refers to none of before, so the merge, which maps a
+   worker's facts as their records come, in job order, is not affected */
+long g_workerResets = 0;
+static void workerFree(void) {
+  cert_workerPhase(wOut, wShOn, wShL, wShT);
+  im_clear(&closedW); im_clear(&openCW);
+  /* its nodes: nothing refers to them now (main thread's nodes it read are not its own) */
+  { const char *e = getenv("MLCHECK_RECLAIM"); if (!(e && strcmp(e, "0") == 0)) term_reclaim(false); else clearTemp(); }
+}
+/* a worker with no job left: what it has is of no use to the next module's proofs */
+void worker_idle(void) { if (wOut && worker_bytes() > (1u << 24)) workerFree(); }
+
+/* a module's queued proofs, checked by the workers, merged by the main thread in the module's
+   order. Stages: all of them; those stopped at the heap limit beside others, again one at a
+   time; with MLCHECK_OVERLAP the failed ones again by a worker with nothing cached (without it
+   the main thread does that, as run does) */
+typedef struct PMod {
+  PJob *jobs; int n;
+  File *f; char *buf; ABlk *arena;
+  bool shOn; long shLOff, shTOff;
+  CertW *cw;                   /* MLCHECK_OVERLAP: the module's certificate, detached */
+  int stage; int *idx; int nidx; char **msg0;
+  ParBatch *b;
+  double t0; int heapRetried, heapRetriedOk; int fatalK;
+  Result *res; int nres, capres; bool ended;   /* the module's end in main.c reached */
+  ModFinish finish; void *arg;
+  struct PMod *next;
+} PMod;
+
+static long syncId = 0;   /* without overlap: each par_run a batch of its own (ids below 0) */
+static void jobRun(PMod *pm, ParBatch *b, PJob *j, bool fresh) {
+  long id = b ? par_batchId(b) : syncId;
+  if (wBatch != id) {
+    wBatch = id;
+    cfg = *g_mainCfg; cfg.nodeLimit = cfg.workerNodeLimit;
+    wShOn = pm->shOn; wShL = pm->shLOff; wShT = pm->shTOff;
+    if (!wOut) { wOut = &wBuf[par_worker()]; mb_init(wOut, (size_t)envSize("MLCHECK_WORKER_RECORDS_GB", 64) << 30); }
+    else if (!b || par_isFirst(b)) mb_reset(wOut);
+    workerFree();
+  } else if (fresh) workerFree();
+  j->w = par_worker();
+  j->off0 = (long long)wOut->len;
+  cert_jobStart();
+  long s0[4] = {cfg.stackStops, cfg.nodeStops, cfg.bigNatStops, cfg.heapStops};
+  proofCheck(pm->f, j);
+  j->stops[0] = cfg.stackStops - s0[0]; j->stops[1] = cfg.nodeStops - s0[1];
+  j->stops[2] = cfg.bigNatStops - s0[2]; j->stops[3] = cfg.heapStops - s0[3];
+  j->off1 = (long long)wOut->len;
+  /* its own past the limit, or the heap past the gate: freed */
+  if (fresh || worker_bytes() > cfg.workerResetBytes || heap_used() > cfg.heapGate) { workerFree(); ATOMIC_ADD(g_workerResets, 1); }
+  /* the proof tier past its limit, as maybeClear */
+  else if ((!cfg.keepTerms && (long)tempCount() > cfg.tempLimit) || (long)cacheEntries() > cfg.tempLimit) {
+    clearTemp(); clearCaches(); im_clear(&closedW); im_clear(&openCW);
+  }
+  g_wBytes[j->w] = 0;   /* not in a proof: not a candidate to stop */
+}
+/* stopped at the heap limit, other workers' proofs beside it: checked again alone, after them */
+static bool heapStopped(const PJob *j) { return j->out == O_TIMEDOUT && j->stops[3] > 0; }
+static void mergeRecords(PJob *j) {
+  cfg.stackStops += j->stops[0]; cfg.nodeStops += j->stops[1]; cfg.bigNatStops += j->stops[2]; cfg.heapStops += j->stops[3];
+  if (j->off1 > j->off0) {
+    cert_mergeRangeMem(&wBuf[j->w], j->off0, j->off1, j->w);
+  }
+}
+static void proofMerged(PJob *j) {
+  mergeRecords(j);
+  if (j->out != O_FAILED && (j->retry || !heapStopped(j))) report(j->name, j->out, NULL, j->dt);
+}
+
+/* without MLCHECK_OVERLAP: the module waits for its proofs */
+static PMod *syncPM; static int *retryK = NULL, nRetry = 0;
+static void proofJobS(int k) { jobRun(syncPM, NULL, &syncPM->jobs[k], false); }
+static void proofMergedS(int k) { proofMerged(&syncPM->jobs[k]); }
+static void proofJobR(int i) { jobRun(syncPM, NULL, &syncPM->jobs[retryK[i]], false); }
+static void proofMergedR(int i) { proofMerged(&syncPM->jobs[retryK[i]]); }
+static long statR0 = 0, statG0 = 0;
+static void threadsLine(int n, double sum, double wall, int heapRetried, int heapRetriedOk) {
+  extern long g_gateWaits;
+  printf("    [threads] %d proofs, %.1f s of checking in %.1f s; workers freed after a proof %ld times, held at the heap gate %ld times; %d stopped at the heap limit checked again alone, %d then ok\n", n, sum, wall, g_workerResets - statR0, g_gateWaits - statG0, heapRetried, heapRetriedOk);
+  statR0 = g_workerResets; statG0 = g_gateWaits;
+}
+static void freeJobs(void) {
+  for (int k = 0; k < npj; k++) { free(pjobs[k].name); free(pjobs[k].msg); }
+  npj = 0;
+}
+static void runProofsSync(File *f) {
+  double t0 = now_sec();
+  PMod pm; memset(&pm, 0, sizeof pm); pm.jobs = pjobs; pm.n = npj; pm.f = f;
+  syncPM = &pm; syncId--;
+  /* a batch is taken by the workers as a new one: their files emptied (each module's merge has
+     ended before the next is submitted) */
+  cert_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
+  par_run(npj, proofJobS, proofMergedS);
+  cert_mergeEnd();
+  /* those stopped at the heap limit beside the others: again, one at a time, each by a worker
+     that frees its own after it */
+  int heapRetried = 0, heapRetriedOk = 0;
+  nRetry = 0; retryK = xrealloc(retryK, (npj ? npj : 1) * sizeof(int));
+  for (int k = 0; k < npj; k++) if (heapStopped(&pjobs[k])) retryK[nRetry++] = k;
+  if (nRetry > 0) {
+    for (int i = 0; i < nRetry; i++) { PJob *j = &pjobs[retryK[i]]; cfg.heapStops -= j->stops[3]; j->retry = true; }
+    cert_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
+    syncId--;
+    par_runAlone(nRetry, proofJobR, proofMergedR);
+    cert_mergeEnd();
+    for (int i = 0; i < nRetry; i++) { heapRetried++; if (pjobs[retryK[i]].out == O_OK) heapRetriedOk++; }
+  }
+  double wall = now_sec() - t0, sum = 0;
+  for (int k = 0; k < npj; k++) sum += pjobs[k].dt;
+  int fatalK = -1;
+  for (int k = 0; k < npj; k++) {
+    PJob *j = &pjobs[k];
+    if (j->fatal) { if (fatalK < 0) fatalK = k; continue; }
+    if (j->out != O_FAILED) continue;
+    /* checked again, as run does, the caches dropped */
+    char *m = j->msg ? xstrdup(j->msg) : xstrdup("");
+    clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
+    proofCheck(f, j);
+    if (j->fatal) { if (fatalK < 0) fatalK = k; free(m); continue; }
+    if (j->out == O_OK) { cfg.retried++; printf("    %s: failed, then checked after the caches were dropped: %.300s\n", j->name, m); }
+    else cfg.retryFail++;
+    free(m);
+    report(j->name, j->out, j->out == O_FAILED ? (j->msg ? j->msg : "") : NULL, j->dt);
+  }
+  threadsLine(npj, sum, wall, heapRetried, heapRetriedOk);
+  fflush(stdout);
+  dropProofTier(f);
+  if (fatalK >= 0) {
+    PJob *j = &pjobs[fatalK];
+    free(g_exmsg); g_exmsg = j->msg ? xstrdup(j->msg) : NULL;
+    int ex = j->ex;
+    freeJobs();
+    throw_ex(ex);
+  }
+  freeJobs();
+}
+
+/* ---- MLCHECK_OVERLAP: the main thread goes on with the next modules while the workers check a
+   module's proofs. The modules end in order (ovHead first): a module's records are merged into
+   its detached certificate, its results reported and its end in main.c (finish) done once its
+   proofs are. The workers see none of the environment tier (tc.c), and the tables they read
+   are grown or freed only while they are paused (ov_pause) */
+static PMod *ovHead = NULL, *ovTail = NULL;
+static PMod *ovCur = NULL;   /* the module being read: its proofs, once queued */
+static void swapIn(PMod *pm, Result **sr, int *sn, int *sc) {
+  *sr = g_results; *sn = g_nresults; *sc = g_capresults;
+  g_results = pm->res; g_nresults = pm->nres; g_capresults = pm->capres;
+  cert_mergeInto(pm->cw);
+}
+static void swapOut(PMod *pm, Result *sr, int sn, int sc) {
+  cert_mergeInto(NULL);
+  pm->res = g_results; pm->nres = g_nresults; pm->capres = g_capresults;
+  g_results = sr; g_nresults = sn; g_capresults = sc;
+}
+static void ovJob(ParBatch *b, int k) {
+  PMod *pm = par_ctx(b);
+  jobRun(pm, b, &pm->jobs[pm->idx[k]], pm->stage == 2);
+}
+static void ovDone(ParBatch *b, int k) {
+  PMod *pm = par_ctx(b);
+  PJob *j = &pm->jobs[pm->idx[k]];
+  Result *sr; int sn, sc;
+  swapIn(pm, &sr, &sn, &sc);
+  if (pm->stage < 2) proofMerged(j);
+  else {
+    /* a failed proof checked again with nothing cached */
+    mergeRecords(j);
+    if (j->fatal) { if (pm->fatalK < 0) pm->fatalK = pm->idx[k]; }
+    else {
+      if (j->out == O_OK) { cfg.retried++; printf("    %s: failed, then checked after the caches were dropped: %.300s\n", j->name, pm->msg0[k]); }
+      else cfg.retryFail++;
+      report(j->name, j->out, j->out == O_FAILED ? (j->msg ? j->msg : "") : NULL, j->dt);
+    }
+  }
+  swapOut(pm, sr, sn, sc);
+}
+static void ovSubmit(PMod *pm, int *idx, int n, bool alone) {
+  free(pm->idx); pm->idx = idx; pm->nidx = n;
+  pm->b = n > 0 ? par_submit(n, ovJob, ovDone, pm, alone) : NULL;
+}
+/* the module's proofs taken further: true once all are merged */
+static bool ovAdvance(PMod *pm) {
+  for (;;) {
+    if (pm->b) {
+      if (!par_pollBatch(pm->b)) return false;
+      par_freeBatch(pm->b); pm->b = NULL;
+    }
+    if (pm->stage == 0) {
+      pm->stage = 1;
+      int *idx = xmalloc((pm->n ? pm->n : 1) * sizeof(int)), n = 0;
+      for (int k = 0; k < pm->n; k++) if (heapStopped(&pm->jobs[k])) {
+        PJob *j = &pm->jobs[k]; cfg.heapStops -= j->stops[3]; j->retry = true; idx[n++] = k;
+      }
+      pm->heapRetried = n;
+      ovSubmit(pm, idx, n, true);
+    } else if (pm->stage == 1) {
+      for (int i = 0; i < pm->nidx; i++) if (pm->jobs[pm->idx[i]].out == O_OK) pm->heapRetriedOk++;
+      pm->stage = 2;
+      int *idx = xmalloc((pm->n ? pm->n : 1) * sizeof(int)), n = 0;
+      for (int k = 0; k < pm->n; k++) {
+        PJob *j = &pm->jobs[k];
+        if (j->fatal) { if (pm->fatalK < 0) pm->fatalK = k; continue; }
+        if (j->out == O_FAILED) idx[n++] = k;
+      }
+      pm->msg0 = xcalloc(n ? n : 1, sizeof(char *));
+      for (int i = 0; i < n; i++) pm->msg0[i] = xstrdup(pm->jobs[idx[i]].msg ? pm->jobs[idx[i]].msg : "");
+      ovSubmit(pm, idx, n, false);
+    } else return true;
+  }
+}
+/* a module whose proofs are all merged and whose end main.c has reached: done */
+static void ovFinish(PMod *pm) {
+  if (pm->n > 0) {
+    double sum = 0; for (int k = 0; k < pm->n; k++) sum += pm->jobs[k].dt;
+    threadsLine(pm->n, sum, now_sec() - pm->t0, pm->heapRetried, pm->heapRetriedOk);
+  }
+  Result *sr; int sn, sc;
+  swapIn(pm, &sr, &sn, &sc);
+  cert_mergeInto(NULL);
+  if (pm->fatalK >= 0) {
+    PJob *j = &pm->jobs[pm->fatalK];
+    if (j->ex == EX_FAIL) printf("  module: reader failure %s\n", j->msg ? j->msg : "");
+    else fatal("a proof's check failed: %s", j->msg ? j->msg : "");
+  }
+  cert_finishDetached(pm->cw); pm->cw = NULL;
+  for (int k = 0; k < pm->n; k++) { free(pm->jobs[k].name); free(pm->jobs[k].msg); }
+  free(pm->jobs);
+  if (pm->msg0) { for (int i = 0; i < pm->nidx; i++) free(pm->msg0[i]); free(pm->msg0); }
+  free(pm->idx);
+  if (pm->f) { free(pm->f->levels); free(pm->f->ex); free(pm->f); }
+  free(pm->buf);
+  while (pm->arena) { ABlk *n = pm->arena->next; free(pm->arena); pm->arena = n; }
+  if (pm->finish) pm->finish(pm->arg);
+  /* main.c's finish freed the results' strings */
+  free(g_results);
+  g_results = sr; g_nresults = sn; g_capresults = sc;
+  free(pm);
+}
+/* the modules at the head whose proofs are done, ended; true if none is left */
+bool overlap_poll(void) {
+  static long seen = -1;
+  seen = __atomic_load_n(&g_parDoneCount, __ATOMIC_ACQUIRE);
+  while (ovHead && ovHead->ended && ovAdvance(ovHead)) {
+    PMod *pm = ovHead; ovHead = pm->next; if (!ovHead) ovTail = NULL;
+    ovFinish(pm);
+  }
+  (void)seen;
+  return ovHead == NULL;
+}
+/* between declarations: only when a job has finished since */
+static void overlap_pollQuick(void) {
+  static long last = -1;
+  long now = __atomic_load_n(&g_parDoneCount, __ATOMIC_ACQUIRE);
+  if (now != last) { last = now; overlap_poll(); }
+}
+static int ovCount(void) { int n = 0; for (PMod *p = ovHead; p; p = p->next) n++; return n; }
+/* until at most maxLeft modules wait for their proofs */
+void overlap_wait(int maxLeft) {
+  for (;;) {
+    overlap_poll();
+    if (ovCount() <= maxLeft || !ovHead) return;
+    PMod *h = ovHead;
+    if (h->b) par_waitBatch(h->b);
+  }
+}
+/* while the heap is over limit: the oldest waiting module finished, one at a time */
+void overlap_waitHeap(size_t limit) {
+  while (ovHead && heap_used() > limit) { int n = ovCount(); overlap_wait(n - 1); g_ovHeapWaits++; }
+}
+long g_ovHeapWaits = 0;
+/* main.c at a module's end: its results and the rest of its end (finish) wait for its proofs,
+   and for the modules before it */
+void overlap_moduleEnd(ModFinish finish, void *arg) {
+  PMod *pm = ovCur; ovCur = NULL;
+  if (!pm) { pm = xcalloc(1, sizeof *pm); pm->stage = 2; pm->fatalK = -1; }
+  pm->res = g_results; pm->nres = g_nresults; pm->capres = g_capresults;
+  g_results = NULL; g_nresults = 0; g_capresults = 0;
+  pm->finish = finish; pm->arg = arg; pm->ended = true;
+  if (ovTail) ovTail->next = pm; else ovHead = pm;
+  ovTail = pm;
+  overlap_poll();
+}
+static void runProofsOverlap(File *f) {
+  PMod *pm = xcalloc(1, sizeof *pm);
+  pm->t0 = now_sec(); pm->fatalK = -1;
+  pm->jobs = xmalloc(npj * sizeof(PJob)); memcpy(pm->jobs, pjobs, npj * sizeof(PJob)); pm->n = npj; npj = 0;
+  /* the file stays with the proofs (its expressions; the arena and source in load_module) */
+  pm->f = xmalloc(sizeof(File)); *pm->f = *f; f->levels = NULL; f->ex = NULL; f->nex = f->nlevels = 0;
+  cert_mergeBegin(&pm->shOn, &pm->shLOff, &pm->shTOff);
+  pm->cw = cert_detach();
+  /* no node of the environment tier left where a worker reads (a permanent node's type slot):
+     the tier is freed at the module's end, while the workers go on */
+  clearEnvCaches();
+  int *idx = xmalloc((pm->n ? pm->n : 1) * sizeof(int));
+  for (int k = 0; k < pm->n; k++) idx[k] = k;
+  ovSubmit(pm, idx, pm->n, false);
+  ovCur = pm;
+}
+
+static void runProofs(File *f) {
+  if (npj == 0) return;
+  dropProofTier(f);
+  tc_mainPrepare();
+  name_reserve(1 << 20);
+  if (g_overlap) runProofsOverlap(f); else runProofsSync(f);
+}
+
+/* MLCHECK_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
+   listed are left out (the cone of a theorem by declaration); inductive types are all kept */
+static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
+static bool onlyWanted(const char *kind, const char *name) {
+  if (!onlyInit) {
+    onlyInit = true;
+    const char *p = getenv("MLCHECK_NEEDED");
+    FILE *in = p ? fopen(p, "rb") : NULL;
+    if (p && !in) { printf("cannot read %s\n", p); exit(1); }
+    if (in) {
+      char *line = xmalloc(1 << 16);
+      capOnly = 1 << 20; onlySet = xcalloc(capOnly, 1);
+      while (fgets(line, 1 << 16, in)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (n == 0) continue;
+        int id = name_intern(line);
+        if (id >= capOnly) { int nc = capOnly; while (nc <= id) nc *= 2; onlySet = xrealloc(onlySet, nc); memset(onlySet + capOnly, 0, nc - capOnly); capOnly = nc; }
+        onlySet[id] = 1;
+      }
+      free(line); fclose(in);
+    }
+  }
+  if (!onlySet) return true;
+  if (strcmp(kind, "def") != 0 && strcmp(kind, "thm") != 0 && strcmp(kind, "opaque") != 0 && strcmp(kind, "axiom") != 0) return true;
+  int id = name_intern(name);
+  if (id < capOnly && onlySet[id]) return true;
+  onlySkipped++;
+  return false;
+}
 static void decl(File *f, const char *modName, Sx *sx) {
   if (sx->k != SX_L || sx->n == 0 || sx->l[0]->k != SX_A) { printf("    unknown declaration form\n"); return; }
   Sx **l = sx->l; int n = sx->n;
@@ -761,6 +1204,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   }
   if (!form) { printf("    unknown declaration form\n"); return; }
   c.name = sx_str(l[1]);
+  if (!onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
   run(f, modName, &c, idxs, nidx);
 }
@@ -786,7 +1230,7 @@ static void drain(File *f, const char *modName) {
 static int groupCounter = 0;
 static bool initDone = false;
 void load_module(const char *path, const char *modName) {
-  if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); initDone = true; }
+  if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); im_share(&groupOf); im_share(&groups); initDone = true; }
   FILE *in = fopen(path, "rb");
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
   fseek(in, 0, SEEK_END); long sz = ftell(in); fseek(in, 0, SEEK_SET);
@@ -838,7 +1282,7 @@ void load_module(const char *path, const char *modName) {
           if (!im_find(&posOf, (uint64_t)name_intern(pending[k].name), &pv) || !eager[pv]) continue; \
           if (!im_find(&posOf, (uint64_t)pending[k].c, &qv) || done[qv]) continue; \
           done[qv] = eager[qv] = true; found = true; \
-          prevInd = false; decl(f, modName, decls[qv]); maybeClear(f); drain(f, modName); \
+          prevInd = false; decl(f, modName, decls[qv]); maybeClear(f); drain(f, modName); if (g_overlap) overlap_pollQuick(); \
         } \
       } \
     } while (0)
@@ -866,15 +1310,19 @@ void load_module(const char *path, const char *modName) {
         for (int k = 0; k + 1 < nl->n; k++) nl->v[k] = old->v[k];
         nl->v[nl->n - 1] = cI;
         im_insert(&groups, groupCounter, (uint64_t)(uintptr_t)nl);
-        decl(f, modName, x); maybeClear(f); drain(f, modName);
+        decl(f, modName, x); maybeClear(f); drain(f, modName); if (g_overlap) overlap_pollQuick();
         continue;
-      } else { prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName); continue; }
+      } else { prevInd = false; decl(f, modName, x); maybeClear(f); drain(f, modName); if (g_overlap) overlap_pollQuick(); continue; }
     }
     PULL_EAGER();
     #undef PULL_EAGER
+    runProofs(f);
+    if (ovCur) { ovCur->buf = buf; buf = NULL; ovCur->arena = marena; marena = NULL; }
     free(done); free(eager); im_free(&posOf); free(decls);
     try_pop(&h);
   } else {
+    for (int k = 0; k < npj; k++) { free(pjobs[k].name); free(pjobs[k].msg); }
+    npj = 0;
     free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);
     rethrow();
   }

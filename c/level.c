@@ -3,9 +3,14 @@
 
 Level *lv_zero;
 LevelList *ll_empty;
-static Level **ltab = NULL; static uint32_t lcap = 0, lused = 0;
+/* the tables: the main thread's, which a worker reads (the environment is not changed while
+   workers run), and a worker's own for the levels and lists the main thread's lacks */
+typedef struct { Level **a; uint32_t cap, used; } LTab;
+typedef struct { LevelList **a; uint32_t cap, used; } LLTab;
+static LTab ltS; static TLS LTab ltW;
+static LLTab lltS; static TLS LLTab lltW;
 static int lcounter = 0;
-static IMap eqCache;
+static TLS IMap eqCache;
 
 static uint32_t lhash(int kind, Level *a, Level *b, int p) {
   uint64_t h = (uint64_t)kind * 0x9E3779B97F4A7C15ULL;
@@ -16,68 +21,89 @@ static uint32_t lhash(int kind, Level *a, Level *b, int p) {
 }
 static uint32_t lhashL(Level *l) { return lhash(l->kind, l->a, l->b, l->p); }
 
+static Level *lt_find(const LTab *t, uint32_t h, int kind, Level *a, Level *b, int p, uint32_t *slot) {
+  if (!t->cap) { if (slot) *slot = 0; return NULL; }
+  uint32_t i = h & (t->cap - 1);
+  for (;;) {
+    Level *l = t->a[i];
+    if (!l) { if (slot) *slot = i; return NULL; }
+    if (l->kind == kind && l->a == a && l->b == b && l->p == p) return l;
+    i = (i + 1) & (t->cap - 1);
+  }
+}
+static void lt_grow(LTab *t) {
+  if ((t->used + 1) * 2 <= t->cap) return;
+  bool pz = t == &ltS && ov_pause();
+  uint32_t oc = t->cap; Level **ot = t->a;
+  t->cap = t->cap ? 2 * t->cap : 4096; t->a = xcalloc(t->cap, sizeof(Level *));
+  for (uint32_t j = 0; j < oc; j++) if (ot[j]) {
+    uint32_t i = lhashL(ot[j]) & (t->cap - 1);
+    while (t->a[i]) i = (i + 1) & (t->cap - 1);
+    t->a[i] = ot[j];
+  }
+  free(ot);
+  ov_resume(pz);
+}
 Level *lv_mk(int kind, Level *a, Level *b, int p) {
   if (kind != L_PARAM) p = 0;
-  if ((lused + 1) * 2 > lcap) {
-    uint32_t oc = lcap; Level **ot = ltab;
-    lcap = lcap ? 2 * lcap : 4096; ltab = xcalloc(lcap, sizeof(Level *));
-    for (uint32_t j = 0; j < oc; j++) if (ot[j]) {
-      uint32_t i = lhashL(ot[j]) & (lcap - 1);
-      while (ltab[i]) i = (i + 1) & (lcap - 1);
-      ltab[i] = ot[j];
-    }
-    free(ot);
-  }
-  uint32_t i = lhash(kind, a, b, p) & (lcap - 1);
-  for (;;) {
-    Level *l = ltab[i];
-    if (!l) break;
-    if (l->kind == kind && l->a == a && l->b == b && l->p == p) return l;
-    i = (i + 1) & (lcap - 1);
-  }
+  uint32_t h = lhash(kind, a, b, p), i;
+  Level *r;
+  if (g_worker && (r = lt_find(&ltS, h, kind, a, b, p, NULL))) return r;
+  LTab *t = g_worker ? &ltW : &ltS;
+  lt_grow(t);
+  if ((r = lt_find(t, h, kind, a, b, p, &i))) return r;
   Level *l = palloc(sizeof(Level));
-  l->id = lcounter++; l->kind = kind; l->a = a; l->b = b; l->p = p;
+  l->id = g_worker || g_overlap ? ATOMIC_ADD(lcounter, 1) : lcounter++; l->kind = kind; l->a = a; l->b = b; l->p = p;
   switch (kind) {
     case L_ZERO: l->hp = false; break;
     case L_SUCC: l->hp = a->hp; break;
     case L_MAX: case L_IMAX: l->hp = a->hp || b->hp; break;
     default: l->hp = true;
   }
-  ltab[i] = l; lused++;
+  __atomic_store_n(&t->a[i], l, __ATOMIC_RELEASE); t->used++;
   return l;
 }
 
 /* interned lists of levels (the levels of a constant) */
-static LevelList **lltab = NULL; static uint32_t llcap = 0, llused = 0;
 static uint32_t llhash(Level **ls, int n) {
   uint64_t h = 0x12345 + n;
   for (int i = 0; i < n; i++) h = mix64(h ^ (uint64_t)(ls[i]->id + 1));
   return (uint32_t)h;
 }
-LevelList *ll_intern(Level **ls, int n) {
-  if ((llused + 1) * 2 > llcap) {
-    uint32_t oc = llcap; LevelList **ot = lltab;
-    llcap = llcap ? 2 * llcap : 4096; lltab = xcalloc(llcap, sizeof(LevelList *));
-    for (uint32_t j = 0; j < oc; j++) if (ot[j]) {
-      uint32_t i = ot[j]->hash & (llcap - 1);
-      while (lltab[i]) i = (i + 1) & (llcap - 1);
-      lltab[i] = ot[j];
-    }
-    free(ot);
-  }
-  uint32_t h = llhash(ls, n), i = h & (llcap - 1);
+static LevelList *llt_find(const LLTab *t, uint32_t h, Level **ls, int n, uint32_t *slot) {
+  if (!t->cap) { if (slot) *slot = 0; return NULL; }
+  uint32_t i = h & (t->cap - 1);
   for (;;) {
-    LevelList *l = lltab[i];
-    if (!l) break;
+    LevelList *l = t->a[i];
+    if (!l) { if (slot) *slot = i; return NULL; }
     if (l->hash == h && l->n == n) {
       int k = 0; while (k < n && l->l[k] == ls[k]) k++;
       if (k == n) return l;
     }
-    i = (i + 1) & (llcap - 1);
+    i = (i + 1) & (t->cap - 1);
   }
+}
+LevelList *ll_intern(Level **ls, int n) {
+  uint32_t h = llhash(ls, n), i;
+  LevelList *r;
+  if (g_worker && (r = llt_find(&lltS, h, ls, n, NULL))) return r;
+  LLTab *t = g_worker ? &lltW : &lltS;
+  if ((t->used + 1) * 2 > t->cap) {
+    bool pz = t == &lltS && ov_pause();
+    uint32_t oc = t->cap; LevelList **ot = t->a;
+    t->cap = t->cap ? 2 * t->cap : 4096; t->a = xcalloc(t->cap, sizeof(LevelList *));
+    for (uint32_t j = 0; j < oc; j++) if (ot[j]) {
+      uint32_t q = ot[j]->hash & (t->cap - 1);
+      while (t->a[q]) q = (q + 1) & (t->cap - 1);
+      t->a[q] = ot[j];
+    }
+    free(ot);
+    ov_resume(pz);
+  }
+  if ((r = llt_find(t, h, ls, n, &i))) return r;
   LevelList *l = palloc(sizeof(LevelList) + n * sizeof(Level *));
   l->n = n; l->hash = h; memcpy(l->l, ls, n * sizeof(Level *));
-  lltab[i] = l; llused++;
+  __atomic_store_n(&t->a[i], l, __ATOMIC_RELEASE); t->used++;
   return l;
 }
 
@@ -86,6 +112,7 @@ void level_init(void) {
   ll_empty = ll_intern(NULL, 0);
   im_init(&eqCache, 4096);
 }
+void level_threadInit(void) { im_init(&eqCache, 4096); }
 
 Level *lv_inst(const LSubst *s, int n, Level *l) {
   if (n == 0 || !l->hp) return l;

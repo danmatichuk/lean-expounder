@@ -11,13 +11,26 @@
 #include <string.h>
 #include <gmp.h>
 
+/* threads (MLCHECK_THREADS, par.c): the proofs of a module's theorems checked by workers at its
+   end, the environment then read-only. What a check builds and caches is the thread's own */
+#define TLS __thread
+extern TLS bool g_worker;         /* this thread is a worker */
+extern TLS long g_my_bytes;       /* this thread's maps, facts and variable sets, in bytes */
+void tc_declReset(void);           /* tc.c: per-declaration modes back to their defaults */
+size_t heap_used(void);           /* the bytes counted as in use, all threads */
+#define MAX_WORKERS 256
+extern volatile size_t g_wBytes[MAX_WORKERS]; /* each worker's own bytes, published at its ticks; 0 when idle */
+size_t worker_bytes(void);        /* this worker's own: g_my_bytes and its nodes since its last reclaim */
+#define ATOMIC_ADD(x, n) __atomic_fetch_add(&(x), (n), __ATOMIC_RELAXED)
+#define ATOMIC_SUB(x, n) __atomic_fetch_sub(&(x), (n), __ATOMIC_RELAXED)
+
 /* ---------------- exceptions (SML: TypeError, Unknown, Timeout, Subscript, Fail) ---------------- */
 enum { EX_TYPE = 1, EX_UNKNOWN, EX_TIMEOUT, EX_SUBSCRIPT, EX_FAIL };
 typedef struct Handler { void *jb[5]; struct Handler *prev; size_t smark; } Handler;
-extern Handler *g_handler;
-extern int g_ex;            /* kind of the exception in flight */
-extern char *g_exmsg;       /* its message (TypeError, Fail), malloc'd */
-extern int g_exconst;       /* its constant (Unknown) */
+extern TLS Handler *g_handler;
+extern TLS int g_ex;            /* kind of the exception in flight */
+extern TLS char *g_exmsg;       /* its message (TypeError, Fail), malloc'd */
+extern TLS int g_exconst;       /* its constant (Unknown) */
 void try_push(Handler *h);
 void try_pop(Handler *h);
 #define TRY(h) (try_push(&(h)), __builtin_setjmp((h).jb) == 0)
@@ -56,7 +69,13 @@ void str_free(Str *b);
 /* ---------------- hash maps ---------------- */
 /* integer keys (as IHT): insert overwrites (SML: shadows; find returns the newest) and counts,
    update replaces */
-typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch; } IMap;
+typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch, shared; } IMap;
+/* MLCHECK_OVERLAP: the main thread goes on with the next modules while workers check proofs. A
+   table the workers read (shared) is then grown or freed only while they are paused */
+extern bool g_overlap;
+bool ov_pause(void);                 /* the workers paused if they may be reading (main thread, overlap) */
+void ov_resume(bool paused);
+void im_share(IMap *m);
 void im_init(IMap *m, uint32_t cap);
 void im_init_s(IMap *m, uint32_t cap);   /* in the scratch arena */
 bool im_find(const IMap *m, uint64_t key, uint64_t *val);
@@ -84,7 +103,8 @@ const char *name_str(int i);
 /* ---------------- config ---------------- */
 typedef struct {
   double declTime;
-  long tempLimit, envCacheLimit, nodeLimit;
+  long tempLimit, envCacheLimit, nodeLimit, workerNodeLimit;
+  size_t workerResetBytes, heapGate;
   bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
   int argsRule;            /* 0 table, 1 lean, 2 all */
@@ -94,11 +114,12 @@ typedef struct {
   long declNodes;
   size_t stackLimit, heapLimit;
 } Config;
-extern Config cfg;
-extern bool g_has_deadline;
-extern double g_deadline;
-extern uint64_t g_ticks;
-extern char *g_stack_base;
+extern TLS Config cfg;
+extern Config *g_mainCfg;
+extern TLS bool g_has_deadline;
+extern TLS double g_deadline;
+extern TLS uint64_t g_ticks;
+extern TLS char *g_stack_base;
 double now_sec(void);
 void tick_check(void);
 static inline void tick(void) {
@@ -142,7 +163,7 @@ bool fvs_subset(const Fvs *a, const Fvs *b);
 bool fvs_equal(const Fvs *a, const Fvs *b);
 Fvs *fvs_from(const int32_t *v, int n);   /* sorted, distinct */
 Fvs *fvs_copy(const Fvs *a);
-extern bool g_fvs_scratch;
+extern TLS bool g_fvs_scratch;
 
 /* ---------------- terms ---------------- */
 enum { K_SORT, K_CONST, K_VAR, K_APP, K_LAM, K_PI, K_LET, K_LIT, K_PROJ };
@@ -169,9 +190,11 @@ static inline int32_t varId(const Term *v) { return v->x; }
 static inline Term *varTy(const Term *v) { return v->u.c.a; }
 static inline Term *varValOpt(const Term *v) { return v->u.c.b; }
 Term *varVal(Term *v);
-extern uint64_t g_built, g_found;
+extern TLS uint64_t g_built, g_found;
 extern bool g_can_free;
 void term_init(void);
+void term_threadInit(void);
+size_t term_reclaim(bool withEnv);   /* a worker's own temporary table */
 Term *mkSort(Level *l);
 Term *mkConst(int c, LevelList *ls);
 Term *mkConstL(int c, Level **ls, int n);
@@ -228,13 +251,14 @@ extern IMap tc_classes;
 extern const int abbrevHeight;
 void tc_init(void);
 void tc_addEqRule(int thm);
-extern long eqRuleSteps, eqRuleMisses;
+extern TLS long eqRuleSteps, eqRuleMisses;
 Term *tyOf(Term *t);
 Term *whnf(Term *t);
 Term *whnfCore(Term *t);
 bool defeq(Term *t, Term *s);
 Level *sortOf(Term *t);
 bool isProp(Term *t);
+bool isProof(Term *t);
 Term *inst1(Term *b, Term *v, Term *a);
 Term *projType(int s, int i, Term *e);
 Term *constType(int c, LevelList *ls);
@@ -251,7 +275,7 @@ void checkRec(const int *block, int nblock, int name, const int *recLps, int nre
               int np, int ni, int nmot, int nmin, bool k, Rule *rules, int nrules);
 
 /* ---------------- certificates (cert.c) ---------------- */
-extern bool cert_on;
+extern TLS bool cert_on;
 typedef struct { int *v; int n, cap; } IVec;
 void iv_push(IVec *v, int x);   /* scratch-backed growth */
 void cert_open(const char *path);
@@ -270,6 +294,8 @@ int cert_chain(Term **l, int n);
 Fvs *cert_vars(Term *t);
 int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+int cert_infer(Term *t, Term *ty, const int *prem, int np);
+bool cert_isZeroProof(Term *t);
 void cert_markProof(Term *t);
 void cert_levelOrigin(Term *inst, Term *generic);
 bool cert_hasOrigin(Term *t);
@@ -283,8 +309,53 @@ void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Ter
 
 /* ---------------- loader / driver ---------------- */
 void load_module(const char *path, const char *modName);
-typedef enum { O_OK, O_FAILED, O_TIMEDOUT, O_TRUSTED, O_NOPROOF, O_DEFERRED } OutKind;
+typedef enum { O_OK, O_FAILED, O_TIMEDOUT, O_TRUSTED, O_NOPROOF, O_DEFERRED, O_QUEUED } OutKind;
 typedef struct { char *name; OutKind kind; char *msg; double secs; } Result;
 extern Result *g_results; extern int g_nresults, g_capresults;
+
+/* threads (par.c, and the parts of each file a worker needs) */
+int par_threads(void);                       /* MLCHECK_THREADS: workers, 0 or 1 for none */
+typedef void (*ParJobFn)(int job);
+void par_run(int njobs, ParJobFn fn, void (*done)(int job));   /* done(k) on the main thread, k in order */
+void par_runAlone(int njobs, ParJobFn fn, void (*done)(int job));   /* each job with no other beside it */
+typedef struct ParBatch ParBatch;
+typedef void (*ParBatchFn)(ParBatch *b, int job);
+typedef void (*ParDoneFn)(ParBatch *b, int job);
+ParBatch *par_submit(int n, ParBatchFn fn, ParDoneFn done, void *ctx, bool alone);
+void *par_ctx(ParBatch *b);
+long par_batchId(ParBatch *b);
+bool par_isFirst(ParBatch *b);               /* every batch submitted before b merged and freed */
+bool par_pollBatch(ParBatch *b);             /* done(b, k) for the jobs finished, in order; true: all merged */
+void par_waitBatch(ParBatch *b);
+void par_freeBatch(ParBatch *b);
+void par_pause(void);                        /* no job running or started until par_resume */
+void par_resume(void);
+bool par_active(void);                       /* jobs queued or running */
+extern volatile long g_parDoneCount;
+extern long g_parPauses;
+typedef void (*ModFinish)(void *arg);
+bool overlap_poll(void);                     /* MLCHECK_OVERLAP: the modules whose proofs are done, ended */
+void overlap_waitHeap(size_t limit);          /* modules finished, oldest first, until the heap is under limit */
+extern long g_ovHeapWaits;
+void overlap_wait(int maxLeft);              /* until at most maxLeft modules wait for their proofs */
+void overlap_moduleEnd(ModFinish finish, void *arg);   /* main.c: the module's end, done in order */
+int par_worker(void);                        /* this worker's number (0 on the main thread) */
+void name_reserve(int n);
+void level_threadInit(void);
+void tc_threadInit(void);
+void tc_workerReset(void);
+void tc_mainPrepare(void);
+void cert_jobStart(void);                   /* a worker's job: its records a part of their own */
+struct MBuf_;
+void cert_workerPhase(struct MBuf_ *o, bool shOn, long shLOff, long shTOff);   /* a worker: fresh facts, its records to o */
+void cert_mergeBegin(bool *shOn, long *shLOff, long *shTOff);   /* what the workers start from */
+typedef struct Writer CertW;
+CertW *cert_detach(void);                    /* MLCHECK_OVERLAP: the module's certificate kept for its merge */
+void cert_mergeInto(CertW *w);               /* the merge writes to w (NULL: the thread's own) */
+void cert_finishDetached(CertW *w);
+void cert_mergeRange(FILE *in, long long off0, long long off1, int worker);
+void cert_mergeRangeMem(const struct MBuf_ *m, long long off0, long long off1, int worker);
+extern size_t g_mbuf_bytes;
+void cert_mergeEnd(void);
 
 #endif

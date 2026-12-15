@@ -85,10 +85,18 @@ static Term *natConst = NULL;
 static Term *natTy(void) { if (!natConst) { natConst = mkConst(nNat, ll_empty); promote(natConst); } return natConst; }
 
 /* ---- caches ---- */
-static IMap whnfE, whnfCoreE, defeqE, unfoldE, tyTmp, whnfC, whnfCoreC, defeqC, unfoldC, ufE, ufC, localsC;
-static KMap instC, instE;
+/* the environment tier (E) is the main thread's: workers read it, never add to it (they check
+   proofs, whose caches are of the proof tier); the proof tier (C, tyTmp) is each thread's own */
+static IMap whnfE, whnfCoreE, whnfCoreKE, defeqE, unfoldE, ufE;
+static TLS IMap tyTmp, whnfC, whnfCoreC, whnfCoreKC, defeqC, unfoldC, ufC, localsC;
+/* whnfCore with cheap projections (Lean's whnf_core(e, false, true)), as conversion uses it first:
+   a projection reduces only when its structure's whnfCore is a constructor. Its own caches. */
+static TLS bool cheapProj = false;
+void tc_declReset(void) { cheapProj = false; }   /* a timeout's longjmp may leave it set */
+static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
+static KMap instE; static TLS KMap instC;
 typedef struct { const char *name; uint64_t h, m; } Counter;
-static Counter cWhnf = {"whnf"}, cWhnfCore = {"whnf_core"}, cDefeq = {"defeq"}, cInst = {"instantiate"},
+static TLS Counter cWhnf = {"whnf"}, cWhnfCore = {"whnf_core"}, cDefeq = {"defeq"}, cInst = {"instantiate"},
                cUnfold = {"unfold (level instance of a value)"}, cTy = {"type slot (infer)"};
 /* MLCHECK_UNFOLDS: steps per constant (delta, iota), the most frequent reported at the end */
 static int traceOn = -1; static uint64_t traceCount; static IMap traceDelta, traceIota;
@@ -122,7 +130,7 @@ static void traceTerm(int c, uint64_t n, Term *t) {
   if (only >= 0 && c == only) {
     static long stopAt = -2; if (stopAt == -2) { const char *a = getenv("MLCHECK_UNFOLDS_STOP"); stopAt = a ? atol(a) : -1; }
     if (stopAt > 0 && n == (uint64_t)stopAt) { fflush(stdout); __builtin_trap(); }   /* for a debugger's backtrace */
-    printf("  [trace] %s #%llu: ", name_str(c), (unsigned long long)n); ppTerm(t, 6); printf("\n");
+    printf("  [trace] %s #%llu id %llu L %llu: ", name_str(c), (unsigned long long)n, (unsigned long long)t->id, (unsigned long long)(traceL ? traceL->id : 0)); ppTerm(t, 6); printf("\n");
     if (traceWhy) { printf("    by %s: ", traceWhy); if (traceL) ppTerm(traceL, 7); printf("\n      =?= "); if (traceR) ppTerm(traceR, 7); printf("\n");
       if (traceL && traceR) { printf("      diff: "); ppDiff(traceL, traceR, 200); printf("\n"); } }
   }
@@ -161,9 +169,11 @@ void stats_report(void) {
                   (unsigned long long)t, (unsigned long long)(100 * all[i]->h / t));
   }
 }
+/* a worker does not read the environment tier's caches of reductions and conversions: their facts
+   are the main thread's (it reads instE, substitutions, which have none) */
 static bool tfind(IMap *e, IMap *tm, uint64_t k, Term **r) {
   uint64_t v;
-  if (im_find(e, k, &v) || im_find(tm, k, &v)) { *r = (Term *)(uintptr_t)v; return true; }
+  if ((!g_worker && im_find(e, k, &v)) || im_find(tm, k, &v)) { *r = (Term *)(uintptr_t)v; return true; }
   return false;
 }
 static bool envMode(bool keyEnv) { return keyEnv && !cfg.inProof; }
@@ -172,28 +182,37 @@ static void tstore(IMap *e, IMap *tm, bool keyEnv, uint64_t k, Term *r) {
   else im_insert(tm, k, (uint64_t)(uintptr_t)r);
 }
 void clearCaches(void) {
-  im_clear(&whnfC); im_clear(&whnfCoreC); im_clear(&defeqC); im_clear(&unfoldC); km_clear(&instC);
+  im_clear(&whnfC); im_clear(&whnfCoreC); im_clear(&whnfCoreKC); im_clear(&defeqC); im_clear(&unfoldC); km_clear(&instC);
   im_clear(&localsC); im_clear(&ufC); im_clear(&tyTmp);
+  { extern void tc_propForget(void); tc_propForget(); }
+  { extern void tc_constTypeForget(void); tc_constTypeForget(); }
 }
 uint64_t cacheEntries(void) {
-  return whnfC.cnt + whnfCoreC.cnt + defeqC.cnt + unfoldC.cnt + instC.cnt + tyTmp.cnt + ufC.cnt;
+  return whnfC.cnt + whnfCoreC.cnt + whnfCoreKC.cnt + defeqC.cnt + unfoldC.cnt + instC.cnt + tyTmp.cnt + ufC.cnt;
+}
+/* MLCHECK_CERT_FORGET: the facts end with the module; what the checker knows by them goes too */
+bool g_cert_forget = false;
+void tc_forget(void) {
+  g_cert_forget = true;
+  clearEnvCaches(); clearCaches(); im_clear(&ufE);
 }
 void clearEnvCaches(void) {
-  im_clear(&whnfE); im_clear(&whnfCoreE); im_clear(&defeqE); im_clear(&unfoldE); km_clear(&instE);
+  im_clear(&whnfE); im_clear(&whnfCoreE); im_clear(&whnfCoreKE); im_clear(&defeqE); im_clear(&unfoldE); km_clear(&instE);
+  { extern void tc_constTypeForget(void); tc_constTypeForget(); }
   im_clear(&ufE); im_clear(&ufC);
   clearEnvGen();
 }
-uint64_t envEntries(void) { return whnfE.cnt + whnfCoreE.cnt + defeqE.cnt + unfoldE.cnt + instE.cnt + ufE.cnt; }
+uint64_t envEntries(void) { return whnfE.cnt + whnfCoreE.cnt + whnfCoreKE.cnt + defeqE.cnt + unfoldE.cnt + instE.cnt + ufE.cnt; }
 
 static uint32_t repE(uint32_t x) { uint64_t p; while (im_find(&ufE, x, &p)) x = (uint32_t)p; return x; }
 /* the representative, with path compression in ufC as tc.sml's repAll: on the way back from the
    representative r, a ufC link x -> p whose p now links to r directly is replaced by x -> r, its
    fact by the composite (cert_compress); innermost links first, as the SML recursion does */
-static uint32_t *ra_x, *ra_p; static size_t ra_cap;
+static TLS uint32_t *ra_x, *ra_p; static TLS size_t ra_cap;
 static uint32_t repAll(uint32_t x) {
   uint64_t p; size_t n = 0;
   for (;;) {
-    if (im_find(&ufE, x, &p)) { x = (uint32_t)p; continue; }
+    if (!g_worker && im_find(&ufE, x, &p)) { x = (uint32_t)p; continue; }
     if (im_find(&ufC, x, &p)) {
       if (n == ra_cap) {
         ra_cap = ra_cap ? 2 * ra_cap : 256;
@@ -213,14 +232,26 @@ static uint32_t repAll(uint32_t x) {
 }
 static bool ufParent(uint32_t x, uint32_t *p) {
   uint64_t v;
-  if (im_find(&ufE, x, &v) || im_find(&ufC, x, &v)) { *p = (uint32_t)v; return true; }
+  if ((!g_worker && im_find(&ufE, x, &v)) || im_find(&ufC, x, &v)) { *p = (uint32_t)v; return true; }
   return false;
 }
 
+/* a worker's own tier: made at its start, emptied at each module's (its facts are new then) */
+void tc_threadInit(void) {
+  IMap *ms[] = {&tyTmp, &whnfC, &whnfCoreC, &whnfCoreKC, &defeqC, &unfoldC, &ufC, &localsC};
+  for (int i = 0; i < 8; i++) im_init(ms[i], 4096);
+  km_init(&instC, 4096);
+}
+void tc_mainPrepare(void) { natTy(); }   /* what a worker would otherwise promote */
+void tc_workerReset(void) {
+  clearCaches(); im_clear(&ufC);
+  extern void tc_inferForget(void); tc_inferForget();
+}
 void tc_init(void) {
   im_init(&env, 65536); im_init(&inspects, 4096); im_init(&tc_classes, 4096); im_init(&classProjs, 4096);
-  IMap *ms[] = {&whnfE, &whnfCoreE, &defeqE, &unfoldE, &tyTmp, &whnfC, &whnfCoreC, &defeqC, &unfoldC, &ufE, &ufC, &localsC};
-  for (int i = 0; i < 12; i++) im_init(ms[i], 4096);
+  im_share(&env); im_share(&inspects); im_share(&tc_classes); im_share(&classProjs);
+  IMap *ms[] = {&whnfE, &whnfCoreE, &whnfCoreKE, &defeqE, &unfoldE, &tyTmp, &whnfC, &whnfCoreC, &whnfCoreKC, &defeqC, &unfoldC, &ufE, &ufC, &localsC};
+  for (int i = 0; i < 14; i++) im_init(ms[i], 4096);
   km_init(&instC, 4096); km_init(&instE, 4096);
   nNat = name_intern("Nat"); nZero = name_intern("Nat.zero"); nSucc = name_intern("Nat.succ");
   nTrue = name_intern("Bool.true"); nFalse = name_intern("Bool.false"); nQuotMk = name_intern("Quot.mk");
@@ -238,7 +269,9 @@ Term *inst1(Term *b, Term *v, Term *a) {
   int32_t i = varId(v);
   if (!fvs_member(i, b->fvs)) return b;
   uint64_t k1 = pair_key(b->id, (uint32_t)i), k2 = a->id, rv;
-  if (km_find(&instE, k1, k2, &rv) || km_find(&instC, k1, k2, &rv)) { cInst.h++; return (Term *)(uintptr_t)rv; }
+  /* with MLCHECK_OVERLAP a worker reads none of the environment tier: its nodes are freed at
+     the end of the module the main thread is on */
+  if ((!(g_worker && g_overlap) && km_find(&instE, k1, k2, &rv)) || km_find(&instC, k1, k2, &rv)) { cInst.h++; return (Term *)(uintptr_t)rv; }
   cInst.m++;
   SigmaE s = { i, a };
   Term *r = substMany(&s, 1, b);
@@ -321,17 +354,24 @@ static Fvs *freeLocals(Term *t) {
 }
 
 static Term *knownTy(Term *t) {
-  if (t->ty) return t->ty;
   uint64_t v;
+  /* a worker's types of shared nodes are its own (tyTmp), the slot only read */
+  if (g_worker && isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
+  if (t->ty) return t->ty;
   if (isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
   return NULL;
 }
 static void placeTy(Term *r, Term *u) {
-  if (!isEnv(r)) r->ty = u;
+  if (g_worker && isEnv(r)) im_update(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
+  else if (!isEnv(r)) r->ty = u;
   else if (cfg.inProof && u->gen < r->gen) im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
+  /* MLCHECK_OVERLAP: a permanent node's slot, which workers read, holds permanent types only
+     while they run */
+  else if (g_overlap && isPerm(r) && !isPerm(u) && par_active()) { promoteEnv(u); im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u); }
   else { promoteEnv(u); r->ty = u; }
 }
 /* r was reached from t by reduction: a known type of t is passed on */
+static void tyCert(Term *t, Term *u);
 static void inheritTy(Term *t, Term *r) {
   if (t == r || !cfg.inheritTypes) return;
   if (knownTy(r)) return;
@@ -343,7 +383,10 @@ static void inheritTy(Term *t, Term *r) {
   if (cert_on && !fvs_subset(cert_vars(t), cert_vars(r))) return;
   if (cert_on) {
     int p[2], i;
-    p[0] = cert_tyKnown(t, &i) ? i : cert_miss("type", t, u);
+    /* t's type can be known without its fact: from an earlier module whose facts are gone
+       (MLCHECK_CERT_FORGET) */
+    if (!cert_tyKnown(t, &i)) { tyCert(t, u); if (!cert_tyKnown(t, &i)) i = cert_miss("type", t, u); }
+    p[0] = i;
     p[1] = cert_get(t, r);
     cert_typing("conv", r, u, p, 2);
     /* a proof reached by reduction is marked, as tyCert marks one */
@@ -422,23 +465,51 @@ static Term *cheapBetaReduce(Term *e) {
   return r;
 }
 
+/* MLCHECK_LAZY_TY: the typing fact of an
+   inferred type made only when tyFact asks for it. In Mathlib.LinearAlgebra.TensorProduct.Tower
+   the eager facts are 99.7% unused (37M made for LinearMap.baseChange_add, 0.1M written). A
+   proof is still marked when its type is inferred; a node without a typing fact is a proof if
+   its type is a proposition (zeroProof, isProof) */
+static int eagerTy(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_LAZY_TY") || getenv("MLCHECK_CERT_INFER") ? 0 : 1; return e; }
+
 /* ---------------- the type slot ---------------- */
 static Term *infer(Term *t);
 Term *tyOf(Term *t) {
-  if (t->ty) { cTy.h++; return t->ty; }
+  /* MLCHECK_CERT_FORGET: a type kept from an earlier module has no typing fact now; it is
+     inferred again, so that the type and the fact made with it are the same term */
   uint64_t v;
+  if (g_worker && isEnv(t)) {
+    if (im_find(&tyTmp, t->id, &v)) { cTy.h++; return (Term *)(uintptr_t)v; }
+    int i;
+    if (t->ty && (!cert_on || cert_tyKnown(t, &i))) { cTy.h++; return t->ty; }
+    cTy.m++;
+    Term *u = infer(t);
+    placeTy(t, u);
+    return u;
+  }
+  if (t->ty) { int i; if (!g_cert_forget || !cert_on || cert_tyKnown(t, &i)) { cTy.h++; return t->ty; } t->ty = NULL; }
   if (isEnv(t) && im_find(&tyTmp, t->id, &v)) { cTy.h++; return (Term *)(uintptr_t)v; }
   cTy.m++;
   Term *u = infer(t);
   placeTy(t, u);
   return u;
 }
+/* a constant's type at levels ls, by the constant and the (interned) level list: instantiating the
+   levels rebuilds the type node by node, and a type not permanent is not kept in the constant's
+   type slot, so this was a fifth of a check (sampled). Cleared with the caches, as the nodes it
+   holds may be temporary */
+static TLS KMap ctyC; static TLS bool ctyInit = false;
+void tc_constTypeForget(void) { if (ctyInit) km_clear(&ctyC); }
 Term *constType(int c, LevelList *ls) {
+  if (!ctyInit) { km_init(&ctyC, 4096); ctyInit = true; }
+  uint64_t v;
+  if (km_find(&ctyC, (uint64_t)(uint32_t)c, (uint64_t)(uintptr_t)ls, &v)) return (Term *)(uintptr_t)v;
   CDecl *d = declOf(c);
   size_t m = smark();
   LSubst *s = levelSubst(d->lps, d->nlps, ls);
   Term *r = instLevels(s, d->nlps, d->ty);
   srelease(m);
+  km_insert(&ctyC, (uint64_t)(uint32_t)c, (uint64_t)(uintptr_t)ls, (uint64_t)(uintptr_t)r);
   return r;
 }
 Level *sortOf(Term *t) {
@@ -448,10 +519,18 @@ Level *sortOf(Term *t) {
   char msg[4096]; snprintf(msg, sizeof msg, "%s", b.s); str_free(&b);
   err(msg);
 }
+static int inferFact(Term *x, bool stated);
+static bool ownStep(Term *t, Term *u);
+static bool hasRedex(Term *t);
+static int inferOn(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_CERT_INFER") ? 1 : 0; return e; }
 int tyFact(Term *x) {
-  tyOf(x);
+  Term *u = tyOf(x);
   int i;
   if (cert_tyKnown(x, &i)) return i;
+  if (inferOn() && !ownStep(x, u)) return inferFact(x, true);
+  /* made when asked for (lazy typing facts), or the type is known from an earlier module,
+     whose facts are gone */
+  if (g_worker || g_cert_forget || !eagerTy()) { tyCert(x, u); if (cert_tyKnown(x, &i)) return i; }
   return cert_miss("type", x, x);
 }
 static int whnfFact(Term *x) { Term *w = whnf(x); return cert_get(x, w); }
@@ -509,6 +588,100 @@ static Term *infer0(Term *t) {
   }
   return NULL;
 }
+/* MLCHECK_CERT_INFER: the typings the replay infers itself, from the term's structure (most of a
+   certificate's typing facts and the inferred types they state). A node's own step needs a
+   certificate fact when it takes a conversion (a function type not a Pi as inferred, a domain
+   that differs from the argument's type, a body type reduced, a sort not visible), and for the
+   rules the replay does not infer (let, projections). A proof applied or abstracted that the
+   certificate reads as 0 is inferred as 0 (zero_app, alam_zero): its proposition's sort is not
+   needed, so the propositions inside a proof's spine are not stated; other proofs are not */
+static bool ownStep(Term *t, Term *u) {
+  bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
+  if (proofKind && isProp(u)) {
+    if (!((t->kind == K_APP || t->kind == K_LAM) && cert_isZeroProof(t))) return true;
+    /* applied: the function a proof too (a proof that is 0, a hypothesis, a theorem); a function
+       into propositions that is not one (a recursor with a motive into Prop) leaves the result's
+       sort to the certificate */
+    if (t->kind == K_APP) {
+      Term *f = t->u.c.a;
+      if (!isProp(tyOf(f))) return true;
+      if ((f->kind == K_APP || f->kind == K_LAM) && !cert_isZeroProof(f)) return true;
+      /* a hypothesis: its type's sort would be the replay's to infer, and the certificate has no
+         facts for its type (a binder's type is checked where it is bound); the first step is a
+         certificate fact, which carries the result type's sort */
+      if (f->kind == K_LET || f->kind == K_PROJ || f->kind == K_VAR) return true;
+      /* a constant whose declaration is not a proposition (a recursor at a level that makes its
+         instance one): the model's value is not 0 */
+      if (f->kind == K_CONST && (!lookup(f->x) || !isProp(lookup(f->x)->ty))) return true;
+    }
+  }
+  switch (t->kind) {
+    case K_SORT: case K_CONST: case K_LIT: return false;
+    case K_VAR: return t->u.c.b && tyOf(t->u.c.b) != varTy(t);
+    case K_APP: {
+      Term *tf = tyOf(t->u.c.a), *w = whnf(tf);
+      if (tf != w || w->kind != K_PI) return true;
+      return varTy(w->u.c.a) != tyOf(t->u.c.b) || hasRedex(varTy(w->u.c.a));
+    }
+    case K_LAM: {
+      Term *tb = tyOf(t->u.c.b);
+      return cfg.cheapBeta && cheapBetaReduce(tb) != tb;
+    }
+    case K_PI: {
+      Term *td = tyOf(varTy(t->u.c.a)), *tb = tyOf(t->u.c.b);
+      return whnf(td) != td || whnf(tb) != tb;
+    }
+    default: return true;
+  }
+}
+/* whether a type has a beta redex: the replay's translation of a redex and the type it infers
+   by substitution need not agree, so such a domain is left to a certificate fact. By node, for
+   the module (cleared with the inferred typings) */
+static TLS IMap redexM; static TLS bool redexInit = false;
+static bool hasRedex(Term *t) {
+  if (!redexInit) { im_init(&redexM, 4096); redexInit = true; }
+  uint64_t v;
+  if (im_find(&redexM, t->id, &v)) return v == 1;
+  bool r = t->kind == K_APP && t->u.c.a->kind == K_LAM;
+  Term *cs[2]; int n = children(t, cs);
+  for (int k = 0; k < n && !r; k++) r = hasRedex(cs[k]);
+  im_update(&redexM, t->id, r ? 1 : 2);
+  return r;
+}
+/* the subterms whose typings an inferred typing rests on */
+static int tyChildren(Term *t, Term *cs[2]) {
+  switch (t->kind) {
+    case K_VAR: if (t->u.c.b) { cs[0] = t->u.c.b; return 1; } return 0;
+    case K_APP: cs[0] = t->u.c.a; cs[1] = t->u.c.b; return 2;
+    case K_LAM: cs[0] = t->u.c.b; return 1;
+    case K_PI: cs[0] = varTy(t->u.c.a); cs[1] = t->u.c.b; return 2;
+    default: return 0;
+  }
+}
+/* whether t's typing and its subterms' are all inferred (1), or not (2); by node, for the module */
+static TLS IMap trivM; static TLS bool trivInit = false;
+void tc_propForget(void);
+void tc_inferForget(void) { if (trivInit) im_clear(&trivM); if (redexInit) im_clear(&redexM); tc_propForget(); }
+static bool allInferred(Term *t) {
+  if (!trivInit) { im_init(&trivM, 4096); trivInit = true; }
+  uint64_t v;
+  if (im_find(&trivM, t->id, &v)) return v == 1;
+  bool r = !ownStep(t, tyOf(t));
+  Term *cs[2]; int n = tyChildren(t, cs);
+  for (int k = 0; k < n && r; k++) r = allInferred(cs[k]);
+  im_update(&trivM, t->id, r ? 1 : 2);
+  return r;
+}
+static int inferFact(Term *x, bool stated) {
+  size_t m = smark();
+  IVec P = {0};
+  Term *cs[2]; int n = tyChildren(x, cs);
+  for (int k = 0; k < n; k++)
+    if (!allInferred(cs[k])) iv_push(&P, ownStep(cs[k], tyOf(cs[k])) ? tyFact(cs[k]) : inferFact(cs[k], false));
+  int i = cert_infer(x, stated ? tyOf(x) : NULL, P.v, P.n);
+  srelease(m);
+  return i;
+}
 static void tyCert(Term *t, Term *u) {
   size_t m = smark();
   IVec P = {0};
@@ -565,7 +738,19 @@ static void tyCert(Term *t, Term *u) {
   cert_typing(rule, t, u, P.v, P.n);
   srelease(m);
 }
-static Term *infer(Term *t) { Term *u = infer0(t); if (cert_on) tyCert(t, u); return u; }
+/* With a certificate, the typing fact of an inferred type is made when tyFact asks for it: made
+   at every inference, the facts of the types of types and of terms only compared were almost all
+   (99.7% in Mathlib.LinearAlgebra.TensorProduct.Tower) never written. A proof is still marked
+   here, as tyCert marks one. MLCHECK_EAGER_TY: a fact at every inference, as before. */
+static Term *infer(Term *t) {
+  Term *u = infer0(t);
+  if (cert_on) {
+    if (eagerTy()) tyCert(t, u);
+    else if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ) && isProp(u))
+      cert_markProof(t);
+  }
+  return u;
+}
 
 /* the type of field i of e, a structure s; with the whnf facts of the walk (certificates) */
 static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
@@ -615,10 +800,26 @@ void cert_typeOf(Term *t) {
   Handler h;
   if (TRY(h)) { tyOf(t); try_pop(&h); }
 }
+/* t is a proof: its type is a proposition (isProp(t) says that t is one) */
+bool isProof(Term *t) {
+  Handler h; volatile bool r = false;
+  if (TRY(h)) { Term *u = tyOf(t); try_pop(&h); r = isProp(u); }
+  else { if (g_ex != EX_TYPE) rethrow(); r = false; }
+  return r;
+}
+/* whether t's type is a proposition, by t's id (ids are never reused): a type's inference and its
+   sort's normalisation each time made isProp most of a declaration's check (sampled on
+   LinearAlgebra.Contraction: 93% of the time under isProp) */
+static TLS IMap propM; static TLS bool propInit = false;
+void tc_propForget(void) { if (propInit) im_clear(&propM); }
 bool isProp(Term *t) {
+  if (!propInit) { im_init(&propM, 4096); propInit = true; }
+  uint64_t v;
+  if (im_find(&propM, t->id, &v)) return v == 1;
   Handler h; volatile bool r = false;
   if (TRY(h)) { r = lv_isZeroL(sortOf(tyOf(t))); try_pop(&h); }
   else { if (g_ex != EX_TYPE) rethrow(); r = false; }
+  im_update(&propM, t->id, r ? 1 : 2);
   return r;
 }
 
@@ -639,7 +840,8 @@ static void tv_push(TVec *v, Term *x) {
 Term *whnfCore(Term *t) {
   if (whnfCoreFinal(t)) return t;
   Term *r;
-  if (tfind(&whnfCoreE, &whnfCoreC, t->id, &r)) { cWhnfCore.h++; return r; }
+  IMap *cE = cheapProj ? &whnfCoreKE : &whnfCoreE, *cC = cheapProj ? &whnfCoreKC : &whnfCoreC;
+  if (tfind(cE, cC, t->id, &r)) { cWhnfCore.h++; return r; }
   cWhnfCore.m++;
   size_t m = smark();
   TVec trail = {0};
@@ -648,7 +850,7 @@ Term *whnfCore(Term *t) {
   for (;;) {
     if (whnfCoreFinal(u)) { r = u; break; }
     Term *c;
-    if (u != t && tfind(&whnfCoreE, &whnfCoreC, u->id, &c)) { inheritTy(u, c); r = c; if (cert_on) tv_push(&trail, c); break; }
+    if (u != t && tfind(cE, cC, u->id, &c)) { inheritTy(u, c); r = c; if (cert_on) tv_push(&trail, c); break; }
     Term *u2 = whnfStep(u);
     if (!u2) { r = u; break; }
     inheritTy(u, u2);
@@ -657,10 +859,15 @@ Term *whnfCore(Term *t) {
   }
   if (cert_on) cert_chain(trail.v, trail.n);
   srelease(m);
-  tstore(&whnfCoreE, &whnfCoreC, isEnv(t), t->id, r);
+  tstore(cE, cC, isEnv(t), t->id, r);
   return r;
 }
 
+static Term *whnfCoreK(Term *t) {
+  if (!cheapOn()) return whnfCore(t);
+  bool o = cheapProj; cheapProj = true; Term *r = whnfCore(t); cheapProj = o; return r;
+}
+static Term *whnfCoreF(Term *t) { bool o = cheapProj; cheapProj = false; Term *r = whnfCore(t); cheapProj = o; return r; }
 static Term *projOfCtor(int i, Term *c) {
   Term *r = NULL;
   size_t m = smark();
@@ -674,7 +881,7 @@ static Term *projOfCtor(int i, Term *c) {
   return r;
 }
 static Term *reduceProj(Term *t, int i, Term *e) {
-  Term *w = whnf(e);
+  Term *w = cheapProj ? whnfCore(e) : whnf(e);
   Term *r = projOfCtor(i, w);
   if (r && cert_on) {
     size_t m = smark();
@@ -827,10 +1034,10 @@ typedef struct EqRule {
 } EqRule;
 static IMap eqRules;              /* R -> EqRule list */
 static bool eqRulesInit = false;
-long eqRuleSteps = 0, eqRuleMisses = 0;
+TLS long eqRuleSteps = 0, eqRuleMisses = 0;
 
 void tc_addEqRule(int thm) {
-  if (!eqRulesInit) { im_init(&eqRules, 256); eqRulesInit = true; }
+  if (!eqRulesInit) { im_init(&eqRules, 256); im_share(&eqRules); eqRulesInit = true; }
   CDecl *d = lookup(thm);
   if (!d) return;
   size_t m = smark();
@@ -883,7 +1090,7 @@ static Term *toRuleCtor(Term *t, EqRule *rs, int *fact) {
   if (cert_on) tv_push(&trail, t);
   Term *u = t, *r = NULL;
   for (;;) {
-    Term *c = whnfCore(u);
+    Term *c = whnfCoreF(u);
     inheritTy(u, c);
     if (cert_on) tv_push(&trail, c);
     if (ruleAt(rs, c)) { r = c; break; }
@@ -1207,6 +1414,8 @@ static Term *reduceNat(Term *t) {
   return r;
 }
 
+/* MLCHECK_WHNF_MID=0 turns off the lookup of whnf's cache on its intermediate terms */
+static int whnfMid(void) { static int e = -1; if (e < 0) { const char *s = getenv("MLCHECK_WHNF_MID"); e = s ? atoi(s) != 0 : 1; } return e; }
 Term *whnf(Term *t) {
   switch (t->kind) {
     case K_SORT: case K_PI: case K_LAM: case K_LIT: return t;
@@ -1216,6 +1425,7 @@ Term *whnf(Term *t) {
   Term *r;
   if (tfind(&whnfE, &whnfC, t->id, &r)) { cWhnf.h++; return r; }
   cWhnf.m++;
+  bool cheap0 = cheapProj; cheapProj = false;
   size_t m = smark();
   TVec trail = {0};
   if (cert_on) tv_push(&trail, t);
@@ -1223,6 +1433,12 @@ Term *whnf(Term *t) {
   for (;;) {
     Term *t1 = whnfCore(u);
     inheritTy(u, t1);
+    /* a step reached a term whose whnf is known: its result (and fact) are reused */
+    if (t1 != t && whnfMid() && tfind(&whnfE, &whnfC, t1->id, &r)) {
+      cWhnf.h++;
+      if (cert_on) { tv_push(&trail, t1); if (r != t1) tv_push(&trail, r); }
+      break;
+    }
     Term *x = reduceNat(t1);
     if (x) { inheritTy(t1, x); if (cert_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
     if (traceOn > 0) { traceL = t; traceR = NULL; traceWhy = "whnf"; }
@@ -1234,11 +1450,13 @@ Term *whnf(Term *t) {
   if (cert_on) cert_chain(trail.v, trail.n);
   srelease(m);
   tstore(&whnfE, &whnfC, isEnv(t), t->id, r);
+  cheapProj = cheap0;
   return r;
 }
 
 /* ---------------- definitional equality ---------------- */
 static bool defeqCore(Term *t, Term *s);
+static bool defeqCore1(Term *t, Term *s);
 static bool ok0(const char *rule, Term *t, Term *s) { if (cert_on) cert_eq(rule, t, s, NULL, 0, NULL, 0, NULL, 0); return true; }
 static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert_eq(rule, t, s, P->v, P->n, NULL, 0, NULL, 0); return true; }
 static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
@@ -1253,9 +1471,19 @@ static bool defeq0(Term *t, Term *s) {
   if (rt == rs && cert_sameClass(t, s, ufParent)) { cDefeq.h++; return true; }
   if (rt == rs) return defeqCore(t, s);
   uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
-  if (im_find(&defeqE, key, &v) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
+  if ((!g_worker && im_find(&defeqE, key, &v)) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
   cDefeq.m++;
+  /* MLCHECK_DEFEQ_COST=<n> (development): each conversion whose check made more than n nodes,
+     with its depth among such checks, printed when it ends */
+  static long costMin = -2; static TLS int costDepth = 0;
+  if (costMin == -2) { const char *c = getenv("MLCHECK_DEFEQ_COST"); costMin = c ? atol(c) : -1; }
+  long n0 = cfg.declNodes; costDepth++;
   bool b = defeqCore(t, s);
+  costDepth--;
+  if (costMin >= 0 && cfg.declNodes - n0 > costMin) {
+    printf("  [cost] d%d %ld nodes %s: ", costDepth, cfg.declNodes - n0, b ? "eq" : "ne"); ppTerm(t, 7);
+    printf("\n           =?= "); ppTerm(s, 7); printf("\n");
+  }
   if (b) {
     if (envMode(isEnv(t) && isEnv(s)) && ufC.cnt == 0) {
       uint32_t a = repE(t->id), c = repE(s->id);
@@ -1297,6 +1525,12 @@ static bool defeqCore(Term *t, Term *s) {
   tick();
   int q = quick(t, s);
   if (q >= 0) return q;
+  bool cheap0 = cheapProj; cheapProj = false;   /* a conversion inside a cheap whnfCore is its own */
+  bool b0 = defeqCore1(t, s);
+  cheapProj = cheap0;
+  return b0;
+}
+static bool defeqCore1(Term *t, Term *s) {
   Term *ty = tyOf(t);
   if (isProp(ty)) {
     Term *ts = tyOf(s);
@@ -1309,7 +1543,7 @@ static bool defeqCore(Term *t, Term *s) {
     }
     return true;
   }
-  Term *t1 = whnfCore(t), *s1 = whnfCore(s);
+  Term *t1 = whnfCoreK(t), *s1 = whnfCoreK(s);
   if (t1 != t || s1 != s) {
     bool b;
     if (t1 == s1) b = true;
@@ -1319,7 +1553,7 @@ static bool defeqCore(Term *t, Term *s) {
   return lazyDelta(t1, s1);
 }
 static bool step(Term *t, Term *s) {
-  Term *t1 = whnfCore(t), *s1 = whnfCore(s);
+  Term *t1 = whnfCoreK(t), *s1 = whnfCoreK(s);
   bool b;
   if (t1 == s1) b = true;
   else { int q = quick(t1, s1); b = q >= 0 ? q : lazyDelta(t1, s1); }
@@ -1405,7 +1639,7 @@ static bool stuck(Term *t, Term *s) {
       return true;
     }
   }
-  Term *t2 = whnfCore(t), *s2 = whnfCore(s);
+  Term *t2 = whnfCoreF(t), *s2 = whnfCoreF(s);
   if (t2 != t || s2 != s) return defeq(t2, s2) && okVia(t, s, t2, s2);
   return stuckWhnf(t, s);
 }
