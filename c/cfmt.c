@@ -300,7 +300,9 @@ bool cr_next(CR *c, Rec *r) {
         if (c->nrules == c->caprules) { c->caprules = c->caprules ? 2 * c->caprules : 64; c->rules = xrealloc(c->rules, c->caprules * sizeof(char *)); }
         c->rules[c->nrules++] = NULL;
       }
-      free(c->rules[code]); c->rules[code] = xstrdup(s);
+      /* interned: a rule's name keeps its pointer (a writer looks codes up by pointer first; a
+         freed name's address reused for another rule took that one's code) */
+      c->rules[code] = (char *)name_str(name_intern(s));
       c->newRule = code;
       if (c->wantRules) { r->k = 'r'; r->x = code; r->rule = c->rules[code]; return true; }
       continue;

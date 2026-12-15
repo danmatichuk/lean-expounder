@@ -734,8 +734,10 @@ void cert_workerPhase(MBuf *o, bool shOn, long shLOff, long shTOff) {
   W->out = NULL; cw_reset_rules(&W->cw); cw_initMem(&W->cw, o); W->rawIds = true;
   tc_workerReset();
 }
-/* a worker's job: its records start a part, which the merge reads alone */
-void cert_jobStart(void) { if (writing() && W->cw.bin) cw_part(&W->cw); }
+/* a worker's job: its records start a part, which the merge reads alone; its rule codes defined
+   in it again (the merge reads a worker's jobs in the module's order, not the order written: a
+   code defined in a job read later took the name it had before, in an earlier phase) */
+void cert_jobStart(void) { if (writing() && W->cw.bin) { cw_reset_rules(&W->cw); cw_part(&W->cw); } }
 
 /* the merge: a worker's fact k is numbered wmap[w][k], given as its record is merged (premises
    come first in a worker's records, and its jobs are merged in order); term and level records
