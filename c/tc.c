@@ -73,7 +73,14 @@ static void classifyDef(int c, Term *value) {
   }
   srelease(m);
 }
+/* the environment's order (CDecl.seq): the main thread adds the declarations */
+static long g_declSeq;
+long declSeqNext(void) { return g_declSeq + 1; }
 void addDecl(int c, CDecl *d) {
+  /* its place in the order, kept by a declaration that replaces an earlier one of the same name
+     (a recursor's, registered before its rules are checked) */
+  CDecl *old = lookup(c);
+  if (d->seq == 0) d->seq = old && old->seq ? old->seq : ++g_declSeq;
   im_update(&env, (uint64_t)c, (uint64_t)(uintptr_t)d);
   if (d->kind == C_DEF) classifyDef(c, d->value);
 }
@@ -523,14 +530,29 @@ Level *sortOf(Term *t) {
   err(msg);
 }
 static int inferFact(Term *x, bool stated);
+static int eqFact(Term *a, Term *b);
 static bool ownStep(Term *t, Term *u);
 static bool hasRedex(Term *t);
 static int inferOn(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_CERT_INFER") ? 1 : 0; return e; }
+/* set while an inductive type's or constructor's statement is certified: its typing facts are
+   structural (pi ..), which the replay's ind rule walks, not left to the replay's inference */
+TLS int g_noInfer;
 int tyFact(Term *x) {
   Term *u = tyOf(x);
   int i;
-  if (cert_tyKnown(x, &i)) return i;
-  if (inferOn() && !ownStep(x, u)) return inferFact(x, true);
+  if (cert_tyKnown(x, &i)) {
+    /* a typing of x with another (convertible) type than the one its user will name: x's type
+       can be passed on by reduction (inheritTy) or kept apart for overlapping modules, while
+       tyOf infers it anew; the fact converted to u (tyconv) */
+    Term *r = cert_tyOfFact(i);
+    if (r && r != u) {
+      int p[2]; p[0] = i; p[1] = eqFact(r, u);
+      cert_typing("tyconv", x, u, p, 2);
+      cert_tyKnown(x, &i);
+    }
+    return i;
+  }
+  if (inferOn() && !g_noInfer && !ownStep(x, u)) return inferFact(x, true);
   /* made when asked for (lazy typing facts), or the type is known from an earlier module,
      whose facts are gone */
   if (g_worker || g_cert_forget || !eagerTy()) { tyCert(x, u); if (cert_tyKnown(x, &i)) return i; }
@@ -616,6 +638,12 @@ static bool ownStep(Term *t, Term *u) {
       /* a constant whose declaration is not a proposition (a recursor at a level that makes its
          instance one): the model's value is not 0 */
       if (f->kind == K_CONST && (!lookup(f->x) || !isProp(lookup(f->x)->ty))) return true;
+    }
+    /* abstracted over a hypothesis that is its body (fun h => h), or a let or projection: the
+       replay would infer the body's type for its sort, as for an applied hypothesis above */
+    if (t->kind == K_LAM) {
+      Term *b = t->u.c.b;
+      if (b->kind == K_VAR || b->kind == K_LET || b->kind == K_PROJ) return true;
     }
   }
   switch (t->kind) {

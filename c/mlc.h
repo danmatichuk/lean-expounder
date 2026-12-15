@@ -243,8 +243,12 @@ typedef struct CDecl {
   /* ctor */ int ind, nf;
   /* rec */ int nmot, nmin; bool k; Rule *rules; int nrules; int recInd;   /* -1: none */
   /* quot */ int quot;
+  /* the order in which the statements came into the environment (the replay takes declarations
+     in it: a theorem's proof is checked later, by a worker, but its statement came first) */
+  long seq;
 } CDecl;
 CDecl *lookup(int c);
+long declSeqNext(void);
 CDecl *declOf(int c);
 void addDecl(int c, CDecl *d);
 extern IMap tc_classes;
@@ -263,6 +267,7 @@ Term *inst1(Term *b, Term *v, Term *a);
 Term *projType(int s, int i, Term *e);
 Term *constType(int c, LevelList *ls);
 int tyFact(Term *x);
+extern TLS int g_noInfer;
 LSubst *levelSubst(const int *lps, int nlps, LevelList *ls);
 void clearCaches(void);
 void clearEnvCaches(void);
@@ -294,6 +299,7 @@ int cert_chain(Term **l, int n);
 Fvs *cert_vars(Term *t);
 int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+Term *cert_tyOfFact(int i);
 int cert_infer(Term *t, Term *ty, const int *prem, int np);
 bool cert_isZeroProof(Term *t);
 void cert_markProof(Term *t);

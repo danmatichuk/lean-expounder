@@ -516,7 +516,14 @@ static IList *recBlock(const char *name) {
 }
 
 static void certStatement(const char *name, const char *kind, int *lps, int nlps, Term *t) {
-  if (cert_on && !cert_isDone(name)) { int r = tyFact(t); cert_decl(name, kind, lps, nlps, t, NULL, &r, 1); }
+  if (cert_on && !cert_isDone(name)) {
+    /* the replay walks an inductive type's and a constructor's typing as pi facts */
+    bool st = strcmp(kind, "ind") == 0 || strcmp(kind, "ctor") == 0;
+    if (st) g_noInfer++;
+    int r = tyFact(t);
+    if (st) g_noInfer--;
+    cert_decl(name, kind, lps, nlps, t, NULL, &r, 1);
+  }
 }
 static void certValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
   if (cert_on && !cert_isDone(name)) {

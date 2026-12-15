@@ -350,6 +350,8 @@ static bool zeroProof(Term *t) {
   return r;
 }
 bool cert_isZeroProof(Term *t) { return zeroProof(t); }
+/* the type a typing fact gives (NULL if the fact is not at hand) */
+Term *cert_tyOfFact(int i) { return i > 0 && i <= nFacts && facts[i].kind != F_EQ ? facts[i].rhs : NULL; }
 bool cert_tyKnown(Term *t, int *res) {
   uint64_t v; if (im_find(&tyF, t->id, &v)) { *res = (int)v; return true; } return false;
 }
@@ -569,7 +571,11 @@ void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Ter
   if (value) str_addf(&b, " %ld", tidS(value));
   str_add(&b, " (");
   for (int k = 0; k < nroots; k++) str_addf(&b, k ? " %ld" : "%ld", writtenF[roots[k]]);
-  str_add(&b, "))");
+  /* then the statement's place in the environment's order (CDecl.seq): a theorem's statement
+     came before its proof (checked by a worker); a definition is certified before it is added,
+     and takes the next place */
+  CDecl *cd = lookup(name_intern(name));
+  str_addf(&b, ") %ld)", cd && cd->seq > 0 ? cd->seq : declSeqNext());
   textRec(&b); str_free(&b);
 }
 
