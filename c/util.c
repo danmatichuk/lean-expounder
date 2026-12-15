@@ -211,47 +211,28 @@ void km_insert(KMap *m, uint64_t k1, uint64_t k2, uint64_t val) {
 void km_clear(KMap *m) { free(m->k); free(m->v); MAP_SUB(KM_BYTES(m->cap)); m->cnt = 0; km_alloc(m, 1024); }
 
 /* ---------------- names ---------------- */
-static char **names = NULL;
-static int nnames = 0, capnames = 0;
+/* the strings by number in chunks that never move: name_str, unlocked, reads a number it was given
+   while another thread interns (an array grown by realloc moved under the workers' reads) */
+#define NCH_BITS 16
+#define NCH_SIZE (1u << NCH_BITS)
+static char **nchunks[1u << 15];          /* 2^31 names */
+static int nnames = 0;
 static int *ntab = NULL; static uint32_t ncap = 0;
 static uint32_t shash(const char *s, size_t n) {
   uint64_t h = 1469598103934665603ULL;
   for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
   return (uint32_t)mix64(h);
 }
-/* a worker interns under a lock; the main thread reserves room before the workers start, so
-   that name_str, unlocked, never sees the array move */
+static inline const char *nameAt(int i) { return nchunks[(uint32_t)i >> NCH_BITS][(uint32_t)i & (NCH_SIZE - 1)]; }
+/* every intern under the lock (the hash table, grown in place, is read only there) */
 static volatile int nameLock = 0;
-static int name_intern_n0(const char *s, size_t n);
-#define NAME_ROOM (1 << 20)
-int name_intern_n(const char *s, size_t n) {
-  if (!g_worker && g_overlap) {
-    /* workers may be interning too: under the lock, and room kept for them (the arrays grown
-       only while they are paused) */
-    if (capnames - nnames < NAME_ROOM / 2 || (uint32_t)(nnames + NAME_ROOM / 2) * 2 > ncap) {
-      bool pz = ov_pause(); name_reserve(NAME_ROOM); ov_resume(pz);
-    }
-    while (__atomic_exchange_n(&nameLock, 1, __ATOMIC_ACQUIRE)) ;
-    int r = name_intern_n0(s, n);
-    __atomic_store_n(&nameLock, 0, __ATOMIC_RELEASE);
-    return r;
-  }
-  if (!g_worker) return name_intern_n0(s, n);
-  while (__atomic_exchange_n(&nameLock, 1, __ATOMIC_ACQUIRE)) ;
-  if (nnames == capnames) fatal("names: no room reserved for the workers");
-  int r = name_intern_n0(s, n);
-  __atomic_store_n(&nameLock, 0, __ATOMIC_RELEASE);
-  return r;
-}
-void name_reserve(int n) {
-  if (capnames - nnames < n) { capnames = nnames + n; names = xrealloc(names, capnames * sizeof(char *)); }
-  /* and the table, so that it does not grow while workers look in it */
-  while ((uint32_t)(nnames + n) * 2 > ncap) {
+static void ntab_grow(uint32_t want) {
+  while (want * 2 > ncap) {
     uint32_t oc = ncap; int *ot = ntab;
     ncap = ncap ? ncap * 2 : 8192; ntab = xmalloc(ncap * sizeof(int));
     for (uint32_t i = 0; i < ncap; i++) ntab[i] = -1;
     for (uint32_t j = 0; j < oc; j++) if (ot[j] >= 0) {
-      const char *q = names[ot[j]]; uint32_t i = shash(q, strlen(q)) & (ncap - 1);
+      const char *q = nameAt(ot[j]); uint32_t i = shash(q, strlen(q)) & (ncap - 1);
       while (ntab[i] >= 0) i = (i + 1) & (ncap - 1);
       ntab[i] = ot[j];
     }
@@ -259,31 +240,37 @@ void name_reserve(int n) {
   }
 }
 static int name_intern_n0(const char *s, size_t n) {
-  if (!ntab || (uint32_t)(nnames + 1) * 2 > ncap) {
-    uint32_t oc = ncap; int *ot = ntab;
-    ncap = ncap ? ncap * 2 : 8192; ntab = xmalloc(ncap * sizeof(int));
-    for (uint32_t i = 0; i < ncap; i++) ntab[i] = -1;
-    for (uint32_t j = 0; j < oc; j++) if (ot[j] >= 0) {
-      const char *q = names[ot[j]]; uint32_t i = shash(q, strlen(q)) & (ncap - 1);
-      while (ntab[i] >= 0) i = (i + 1) & (ncap - 1);
-      ntab[i] = ot[j];
-    }
-    free(ot);
-  }
+  ntab_grow((uint32_t)nnames + 1);
   uint32_t i = shash(s, n) & (ncap - 1);
   for (;;) {
     int k = ntab[i];
     if (k < 0) break;
-    if (strlen(names[k]) == n && memcmp(names[k], s, n) == 0) return k;
+    const char *q = nameAt(k);
+    if (strlen(q) == n && memcmp(q, s, n) == 0) return k;
     i = (i + 1) & (ncap - 1);
   }
-  if (nnames == capnames) { capnames = capnames ? 2 * capnames : 8192; names = xrealloc(names, capnames * sizeof(char *)); }
+  uint32_t ch = (uint32_t)nnames >> NCH_BITS;
+  if (ch >= sizeof nchunks / sizeof nchunks[0]) fatal("names: too many");
+  if (!nchunks[ch]) nchunks[ch] = xmalloc(NCH_SIZE * sizeof(char *));
   char *c = palloc(n + 1); memcpy(c, s, n); c[n] = 0;
-  names[nnames] = c; __atomic_store_n(&ntab[i], nnames, __ATOMIC_RELEASE);
+  nchunks[ch][(uint32_t)nnames & (NCH_SIZE - 1)] = c;
+  ntab[i] = nnames;
   return nnames++;
 }
+int name_intern_n(const char *s, size_t n) {
+  while (__atomic_exchange_n(&nameLock, 1, __ATOMIC_ACQUIRE)) ;
+  int r = name_intern_n0(s, n);
+  __atomic_store_n(&nameLock, 0, __ATOMIC_RELEASE);
+  return r;
+}
+/* kept for its callers: the table grown ahead (no longer needed for safety) */
+void name_reserve(int n) {
+  while (__atomic_exchange_n(&nameLock, 1, __ATOMIC_ACQUIRE)) ;
+  ntab_grow((uint32_t)(nnames + n));
+  __atomic_store_n(&nameLock, 0, __ATOMIC_RELEASE);
+}
 int name_intern(const char *s) { return name_intern_n(s, strlen(s)); }
-const char *name_str(int i) { return names[i]; }
+const char *name_str(int i) { return nameAt(i); }
 
 /* ---------------- config, time ---------------- */
 TLS Config cfg;
