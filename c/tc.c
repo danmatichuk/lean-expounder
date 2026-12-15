@@ -93,6 +93,8 @@ static TLS IMap tyTmp, whnfC, whnfCoreC, whnfCoreKC, defeqC, unfoldC, ufC, local
    a projection reduces only when its structure's whnfCore is a constructor. Its own caches. */
 static TLS bool cheapProj = false;
 void tc_declReset(void) { cheapProj = false; }   /* a timeout's longjmp may leave it set */
+/* proj facts from the structure value's non-zeroness, not the constructor arguments' memberships */
+static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static KMap instE; static TLS KMap instC;
 typedef struct { const char *name; uint64_t h, m; } Counter;
@@ -888,9 +890,16 @@ static Term *reduceProj(Term *t, int i, Term *e) {
     size_t m = smark();
     IVec P = {0};
     iv_push(&P, cert_get(e, w));
-    Spine s = spine(w);
-    iv_cat(&P, constMems(s.h, s.args, s.n));
-    cert_eq("proj", t, r, P.v, P.n, NULL, 0, NULL, 0);
+    if (projNzOn()) {
+      /* the arguments' memberships follow in the model from c ps fs \<noteq> 0, as e is in its
+         structure type: e's type and its whnf S ps */
+      iv_push(&P, tyFact(e)); iv_push(&P, whnfFact(tyOf(e)));
+      cert_eq("projT", t, r, P.v, P.n, NULL, 0, NULL, 0);
+    } else {
+      Spine s = spine(w);
+      iv_cat(&P, constMems(s.h, s.args, s.n));
+      cert_eq("proj", t, r, P.v, P.n, NULL, 0, NULL, 0);
+    }
     srelease(m);
   }
   return r;
