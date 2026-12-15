@@ -21,7 +21,7 @@ Output (TSV, OUT below):
   E  module  name  message     a declaration the kernel did not take
 
 Run (Git Bash), one process, one thread of kernel work:
-  cd CODE/grh-lean/grh-compact && lake env sh -c 'LEAN_PATH="$LEAN_PATH;CODE\grh-lean\cic-tools3;CODE\grh-lean\reproofs_olean" lean --tstack=400000 /c/Users/user/Documents/Code/CIC/mlcheck/lean/KReplay.lean'
+  cd CODE/grh-lean/grh-compact && CIC_DIR=<this repository> lake env sh -c 'LEAN_PATH="$LEAN_PATH;CODE\grh-lean\cic-tools3;CODE\grh-lean\reproofs_olean" lean --tstack=400000 $CIC_DIR/mlcheck/lean/KReplay.lean'
 -/
 import Main
 import BandLimitsSplit
@@ -42,8 +42,9 @@ open Lean
 
 namespace KReplay
 
-def CORE_DIR : String := "C:/Users/user/Documents/Code/CIC/export/mod"
-def CORE_ORDER : String := "C:/Users/user/Documents/Code/CIC/mlcheck/core_order.txt"
+-- core modules and their order, under this repository (CIC_DIR, "." if unset)
+def CORE_DIR : String := "export/mod"
+def CORE_ORDER : String := "mlcheck/core_order.txt"
 def MOD8_DIR : String := "CODE/grh-lean/export/mod8"
 def RESULTS_DIR : String := "CODE/mlcheck_states/results"
 def OUT : String := "CODE/mlcheck_states/lean_replay/replay.tsv"
@@ -281,10 +282,11 @@ run_cmd do
       for l in (← IO.FS.lines e.path) do
         let f := l.splitOn "\t"
         if f.length ≥ 3 && f[0]! == "T" then watch := watch.insert f[2]!
-  let core ← IO.FS.lines CORE_ORDER
+  let cic := (← IO.getEnv "CIC_DIR").getD "."
+  let core ← IO.FS.lines (cic ++ "/" ++ CORE_ORDER)
   let mods ← IO.FS.lines (MOD8_DIR ++ "/modules.txt")
   let files : Array (String × String) :=
-    (core.filter (· ≠ "")).map (fun m => (m, CORE_DIR ++ "/" ++ m ++ ".sexp")) ++
+    (core.filter (· ≠ "")).map (fun m => (m, cic ++ "/" ++ CORE_DIR ++ "/" ++ m ++ ".sexp")) ++
     (mods.filter (· ≠ "")).map (fun m => (m, MOD8_DIR ++ "/" ++ m ++ ".sexp"))
   let out := (← IO.getEnv "KREPLAY_OUT").getD OUT
   let maxN := ((← IO.getEnv "KREPLAY_MAX").bind String.toNat?).getD files.size
