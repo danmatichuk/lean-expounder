@@ -49,6 +49,8 @@ void cw_init(CW *w, FILE *f, bool bin);
 void cw_init_seq(CW *w, FILE *f, long terms, long facts);
 void cw_part(CW *w);
 void cw_reset_rules(CW *w);
+int cw_nrules(CW *w);
+void cw_redefine(CW *w, int k0);
 void cw_known_rule(CW *w, int code, const char *name);
 void cw_rec(CW *w, const Rec *r);
 void cr_init(CR *c, FILE *f);

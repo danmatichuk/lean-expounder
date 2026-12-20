@@ -99,8 +99,9 @@ static TLS IMap tyTmp, whnfC, whnfCoreC, whnfCoreKC, defeqC, unfoldC, ufC, local
 /* whnfCore with cheap projections (Lean's whnf_core(e, false, true)), as conversion uses it first:
    a projection reduces only when its structure's whnfCore is a constructor. Its own caches. */
 static TLS bool cheapProj = false;
+static TLS int ownBusy = 0;
 static void cycReset(void);
-void tc_declReset(void) { cheapProj = false; cycReset(); }   /* a timeout's longjmp may leave them set */
+void tc_declReset(void) { extern void tc_hintReset(void); tc_hintReset(); cheapProj = false; ownBusy = 0; cycReset(); }   /* a timeout's longjmp may leave them set */
 /* proj facts from the structure value's non-zeroness, not the constructor arguments' memberships */
 static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
@@ -368,6 +369,9 @@ static Term *knownTy(Term *t) {
   uint64_t v;
   /* a worker's types of shared nodes are its own (tyTmp), the slot only read */
   if (g_worker && isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
+  /* with a certificate, not one that the main thread found in this module: it has checked every
+     statement of the module, and the type can name a constant declared after the worker's proof */
+  if (t->ty && g_worker && cert_on && isEnv(t) && !(isPerm(t) && isPerm(t->ty))) return NULL;
   if (t->ty) return t->ty;
   if (isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
   return NULL;
@@ -379,7 +383,7 @@ static void placeTy(Term *r, Term *u) {
   /* MLCHECK_OVERLAP: a permanent node's slot, which workers read, holds permanent types only
      while they run */
   else if (g_overlap && isPerm(r) && !isPerm(u) && par_active()) { promoteEnv(u); im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u); }
-  else { promoteEnv(u); r->ty = u; }
+  else { promoteEnv(u); if (isPerm(r) && !isPerm(u)) { extern void term_logPermTy(Term *); term_logPermTy(r); } r->ty = u; }
 }
 /* r was reached from t by reduction: a known type of t is passed on */
 static void tyCert(Term *t, Term *u);
@@ -417,7 +421,10 @@ static Term *unfold(Term *t) {
   if (v) {
     traceStep(&traceDelta, s.h->x); if (traceOn > 0) traceTerm(s.h->x, traceCount, t);
     r = beta(v, s.args, s.n);
-    if (cert_on) { IVec p = betaMems(v, s.args, s.n); cert_eq("delta", t, r, p.v, p.n, NULL, 0, NULL, 0); }
+    /* the arguments' memberships, and the conversions of their types to the binders', once per
+       node: a conversion's unfolding asks for them again, each asking for more (60x the unfolds
+       of the check without a certificate) */
+    if (cert_on && !cert_known(t, r)) { IVec p = betaMems(v, s.args, s.n); cert_eq("delta", t, r, p.v, p.n, NULL, 0, NULL, 0); }
     inheritTy(t, r);
   }
   srelease(m);
@@ -485,6 +492,10 @@ static int eagerTy(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_LAZ
 
 /* ---------------- the type slot ---------------- */
 static Term *infer(Term *t);
+/* MLCHECK_CERT_FORGET: the nodes whose types, kept from an earlier module, were inferred again in
+   this one: each later lookup inferred them again (all of their subterms' with them: 100M type
+   lookups for one declaration, 30x the check without a certificate). For the module */
+static TLS IMap tyAgain; static TLS bool tyAgainInit = false;
 Term *tyOf(Term *t) {
   /* MLCHECK_CERT_FORGET: a type kept from an earlier module has no typing fact now; it is
      inferred again, so that the type and the fact made with it are the same term */
@@ -498,11 +509,21 @@ Term *tyOf(Term *t) {
     placeTy(t, u);
     return u;
   }
-  if (t->ty) { int i; if (!g_cert_forget || !cert_on || cert_tyKnown(t, &i)) { cTy.h++; return t->ty; } t->ty = NULL; }
+  if (t->ty) {
+    int i;
+    if (!g_cert_forget || !cert_on || cert_tyKnown(t, &i)) { cTy.h++; return t->ty; }
+    /* inferred again in this module already: the same type (its fact is made when asked for) */
+    if (tyAgainInit && im_find(&tyAgain, t->id, NULL)) { cTy.h++; return t->ty; }
+    t->ty = NULL;
+  }
   if (isEnv(t) && im_find(&tyTmp, t->id, &v)) { cTy.h++; return (Term *)(uintptr_t)v; }
   cTy.m++;
   Term *u = infer(t);
   placeTy(t, u);
+  if (g_cert_forget && cert_on && t->ty == u) {
+    if (!tyAgainInit) { im_init(&tyAgain, 4096); tyAgainInit = true; }
+    im_insert(&tyAgain, t->id, 1);
+  }
   return u;
 }
 /* a constant's type at levels ls, by the constant and the (interned) level list: instantiating the
@@ -621,7 +642,29 @@ static Term *infer0(Term *t) {
    rules the replay does not infer (let, projections). A proof applied or abstracted that the
    certificate reads as 0 is inferred as 0 (zero_app, alam_zero): its proposition's sort is not
    needed, so the propositions inside a proof's spine are not stated; other proofs are not */
+/* the type that t's structure gives with its parts' types as they are now; NULL: not told here.
+   t's own type can be another, convertible, one: passed on by a reduction (inheritTy), or inferred
+   when a part still had another type. The replay infers from the structure and has to be told */
+static Term *structTy(Term *t) {
+  switch (t->kind) {
+    case K_CONST: return constType(t->x, t->u.ls);
+    case K_APP: {
+      Term *w = whnf(tyOf(t->u.c.a));
+      return w->kind == K_PI ? inst1(w->u.c.b, w->u.c.a, t->u.c.b) : NULL;
+    }
+    case K_LAM: { Term *tb = tyOf(t->u.c.b); return mkPi(t->u.c.a, cfg.cheapBeta ? cheapBetaReduce(tb) : tb); }
+    case K_LET: return inst1(tyOf(t->u.c.b), t->u.c.a, varVal(t->u.c.a));
+    case K_PROJ: return projType(t->u.pj.s, t->x, t->u.pj.e);
+    default: return NULL;
+  }
+}
+static bool otherTy(Term *t, Term *u) {
+  if (t->kind != K_CONST && t->kind != K_APP && t->kind != K_LAM) return false;
+  Term *r = structTy(t);
+  return r && r != u;
+}
 static bool ownStep(Term *t, Term *u) {
+  if (otherTy(t, u)) return true;
   bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
   if (proofKind && isProp(u)) {
     if (!((t->kind == K_APP || t->kind == K_LAM) && cert_isZeroProof(t))) return true;
@@ -693,29 +736,54 @@ static int tyChildren(Term *t, Term *cs[2]) {
 /* whether t's typing and its subterms' are all inferred (1), or not (2); by node, for the module */
 static TLS IMap trivM; static TLS bool trivInit = false;
 void tc_propForget(void);
-void tc_inferForget(void) { if (trivInit) im_clear(&trivM); if (redexInit) im_clear(&redexM); tc_propForget(); }
+static TLS int nHint;
+void tc_inferForget(void) { nHint = 0; if (trivInit) im_clear(&trivM); if (redexInit) im_clear(&redexM); if (tyAgainInit) im_clear(&tyAgain); tc_propForget(); }
+/* MLCHECK_CERT_TYOF: the types of applications that the replay would make by a substitution,
+   written out (cert_tyOfHint): those met since the last inferred typing was made, its premises */
+static TLS int *hintV = NULL; static TLS int capHint = 0;
+void tc_hintReset(void) { nHint = 0; }
+static int hintsOn(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_CERT_TYOF") ? 1 : 0; return e; }
+static void tyHint(Term *t) {
+  if (t->kind != K_APP || !hintsOn()) return;
+  Term *w = whnf(tyOf(t->u.c.a)), *u = tyOf(t);
+  if (w->kind != K_PI || w->u.c.b == u) return;
+  if (nHint == capHint) { capHint = capHint ? 2 * capHint : 256; hintV = xrealloc(hintV, capHint * sizeof(int)); }
+  hintV[nHint++] = cert_tyOfHint(t, u);
+}
 static bool allInferred(Term *t) {
   if (!trivInit) { im_init(&trivM, 4096); trivInit = true; }
   uint64_t v;
   if (im_find(&trivM, t->id, &v)) return v == 1;
   bool r = !ownStep(t, tyOf(t));
+  if (r) tyHint(t);
   Term *cs[2]; int n = tyChildren(t, cs);
   for (int k = 0; k < n && r; k++) r = allInferred(cs[k]);
   im_update(&trivM, t->id, r ? 1 : 2);
   return r;
 }
 static int inferFact(Term *x, bool stated) {
+  /* asked for first, so that a shared subterm is gone through once */
+  int known;
+  if (!stated && cert_inferKnown(x, &known)) return known;
   size_t m = smark();
   IVec P = {0};
   Term *cs[2]; int n = tyChildren(x, cs);
   for (int k = 0; k < n; k++)
     if (!allInferred(cs[k])) iv_push(&P, ownStep(cs[k], tyOf(cs[k])) ? tyFact(cs[k]) : inferFact(cs[k], false));
+  for (int k = 0; k < nHint; k++) iv_push(&P, hintV[k]);
+  nHint = 0;
   int i = cert_infer(x, stated ? tyOf(x) : NULL, P.v, P.n);
   srelease(m);
   return i;
 }
+static TLS long ownArgTy = 0;
+int tc_cycDepth(void);
+static Term *infer0(Term *t);
 static void tyCert(Term *t, Term *u) {
   size_t m = smark();
+  /* the structure's type first, then converted */
+  Term *stated = u, *su = structTy(t);
+  if (su) u = su;
   IVec P = {0};
   const char *rule = NULL;
   switch (t->kind) {
@@ -731,7 +799,23 @@ static void tyCert(Term *t, Term *u) {
       Term *tf = tyOf(f), *w = whnf(tf);
       rule = "app";
       iv_push(&P, tyFact(f)); iv_push(&P, cert_get(tf, w));
-      if (w->kind == K_PI) { iv_push(&P, tyFact(a)); Term *ta = tyOf(a); iv_push(&P, eqFact(varTy(w->u.c.a), ta)); }
+      if (w->kind == K_PI) {
+        /* the argument's type can be one passed on by a reduction (inheritTy), and its conversion
+           to the domain the one under way around this typing (the unfolding being made asks for
+           it): no fact to be had here. The argument's own inferred type then, with its typing */
+        int ia = tyFact(a), ie = -1; Term *dom = varTy(w->u.c.a), *ta = tyOf(a);
+        if (dom != ta && !cert_find(dom, ta, &ie) && tc_cycDepth() > 0 && ownBusy < 8 && !(defeq(dom, ta) && cert_find(dom, ta, &ie))) {
+          ownBusy++;
+          Term *own = infer0(a); int io = -1, e2 = -1;
+          if (own != ta && (own == dom || cert_find(dom, own, &e2) || (defeq(dom, own) && cert_find(dom, own, &e2)))) {
+            tyCert(a, own);
+            if (cert_tyKnown(a, &io) && io != ia) { ownArgTy++; ie = own == dom ? cert_refl(dom) : e2; cert_tySet(a, ia); ia = io; }
+          }
+          ownBusy--;
+          if (io < 0 || ie < 0) ie = eqFact(dom, ta);
+        } else if (ie < 0) ie = eqFact(dom, ta);
+        iv_push(&P, ia); iv_push(&P, ie);
+      }
       break;
     }
     case K_LAM: {
@@ -768,6 +852,10 @@ static void tyCert(Term *t, Term *u) {
     cert_markProof(t);
   }
   cert_typing(rule, t, u, P.v, P.n);
+  if (stated != u) {
+    int p[2];
+    if (cert_tyKnown(t, &p[0])) { p[1] = eqFact(u, stated); cert_typing("tyconv", t, stated, p, 2); }
+  }
   srelease(m);
 }
 /* With a certificate, the typing fact of an inferred type is made when tyFact asks for it: made
@@ -831,6 +919,7 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
 void cert_typeOf(Term *t) {
   Handler h;
   if (TRY(h)) { tyOf(t); try_pop(&h); }
+  else if (g_ex != EX_TYPE) rethrow();   /* a stop at a limit is the proof's, not "no type" */
 }
 /* t is a proof: its type is a proposition (isProp(t) says that t is one) */
 bool isProof(Term *t) {
@@ -1145,6 +1234,13 @@ static Term *toRuleCtor(Term *t, EqRule *rs, int *fact) {
   srelease(m);
   return r;
 }
+static bool appEq(Term *t, Term *s);
+/* f args converts to the instantiated left side l, argument by argument */
+static bool eqnConv(Term *f, Term **args, int n, int na, Term *l) {
+  Spine x = spine(l);
+  if (x.h != f || x.n != na + 1) return false;
+  return appEq(mkApps(f, args, n), mkApps(l, args + na + 1, n - na - 1));
+}
 static Term *eqnRed(Term *f, Term **args, int n) {
   EqRule *rs = rulesOf(f->x);
   if (!rs || n <= rs->na) return NULL;
@@ -1183,6 +1279,25 @@ static Term *eqnRed(Term *f, Term **args, int n) {
         iv_cat(&P, constMems(thmC, vals, rule->nx));
         int nums[2] = {na, rule->nx};
         cert_eq("eqn", t, res, P.v, P.n, &thmC, 1, nums, 2);
+      }
+    } else if (T && e.n == 3 && eqnConv(f, args, n, na, e.args[1])) {
+      /* the left side up to conversion: an index of the recursor that is the major's only so (the
+         nil of a path from x to y, y reducing to x). As Lean, whose rule looks at neither: the
+         arguments converted (congApp), then the rule. Not applied, R was unfolded, and an
+         encoded inductive type's R into an encoding where the indices are equal by a proof only */
+      Term *t = mkApps(f, args, n), *t1 = mkApps(e.args[1], args + na + 1, n - na - 1);
+      res = mkApps(e.args[2], args + na + 1, n - na - 1);
+      eqRuleSteps++;
+      if (cert_on) {
+        Spine l1 = spine(e.args[1]);
+        IVec P = {0};
+        iv_push(&P, cert_refl(l1.args[na]));
+        iv_push(&P, tyFact(thmC));
+        iv_cat(&P, constMems(thmC, vals, rule->nx));
+        int nums[2] = {na, rule->nx}, q[2];
+        q[0] = cert_get(t, t1);
+        q[1] = cert_eq("eqn", t1, res, P.v, P.n, &thmC, 1, nums, 2);
+        cert_trans(q, 2);
       }
     } else {
       eqRuleMisses++;
@@ -1521,6 +1636,13 @@ static void cycPop(char *here) {
   }
 }
 static void cycReset(void) { if (cycInit) im_clear(&cycM); nCyc = 0; }
+int tc_cycDepth(void) { return nCyc; }
+void tc_cycRestore(int k) {
+  while (nCyc > k) {
+    uint64_t v = 0; nCyc--;
+    if (im_find(&cycM, cycS[nCyc].key, &v) && v > 0) im_update(&cycM, cycS[nCyc].key, v - 1);
+  }
+}
 static bool defeqCore(Term *t, Term *s);
 /* defeqCore, the pair marked as under way; false at once if it is already */
 static bool defeqCycle(Term *t, Term *s, bool *cut) {
@@ -1610,6 +1732,13 @@ static bool defeqCore(Term *t, Term *s) {
 static bool defeqCore1(Term *t, Term *s) {
   Term *ty = tyOf(t);
   if (isProp(ty)) {
+    /* two proofs that the certificate reads as 0: the same value whatever they prove, and a
+       replay takes an equation between two such nodes without premises. Their types are not
+       compared (the terms were checked by Lean; a certificate needs only what holds of the
+       values), nor typed: for a structure's proof fields that was most of a conversion's cost
+       (20x the nodes of the check without a certificate). MLCHECK_PIRR_FULL=1: as before */
+    static int full = -1; if (full < 0) full = getenv("MLCHECK_PIRR_FULL") ? 1 : 0;
+    if (cert_on && !full && cert_isZeroProof(t) && cert_isZeroProof(s)) return ok0("pirr", t, s);
     Term *ts = tyOf(s);
     if (!defeq(ty, ts)) return false;
     if (cert_on) {

@@ -26,7 +26,7 @@ size_t worker_bytes(void);        /* this worker's own: g_my_bytes and its nodes
 
 /* ---------------- exceptions (SML: TypeError, Unknown, Timeout, Subscript, Fail) ---------------- */
 enum { EX_TYPE = 1, EX_UNKNOWN, EX_TIMEOUT, EX_SUBSCRIPT, EX_FAIL };
-typedef struct Handler { void *jb[5]; struct Handler *prev; size_t smark; } Handler;
+typedef struct Handler { void *jb[5]; struct Handler *prev; size_t smark; int cyc; } Handler;
 extern TLS Handler *g_handler;
 extern TLS int g_ex;            /* kind of the exception in flight */
 extern TLS char *g_exmsg;       /* its message (TypeError, Fail), malloc'd */
@@ -90,6 +90,7 @@ void km_init(KMap *m, uint32_t cap);
 bool km_find(const KMap *m, uint64_t k1, uint64_t k2, uint64_t *val);
 void km_insert(KMap *m, uint64_t k1, uint64_t k2, uint64_t val);
 void km_clear(KMap *m);
+void km_free(KMap *m);
 static inline uint64_t mix64(uint64_t x) {
   x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL; x ^= x >> 27; x *= 0x94d049bb133111ebULL; x ^= x >> 31; return x;
 }
@@ -102,8 +103,8 @@ const char *name_str(int i);
 
 /* ---------------- config ---------------- */
 typedef struct {
-  double declTime;
-  long tempLimit, envCacheLimit, nodeLimit, workerNodeLimit;
+  double declTime, againTime;
+  long tempLimit, envCacheLimit, nodeLimit, workerNodeLimit, againNodeLimit;
   size_t workerResetBytes, heapGate;
   bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
@@ -194,6 +195,8 @@ extern TLS uint64_t g_built, g_found;
 extern bool g_can_free;
 void term_init(void);
 void term_threadInit(void);
+double term_idsUsed(void);
+void term_idsAgain(void);
 size_t term_reclaim(bool withEnv);   /* a worker's own temporary table */
 Term *mkSort(Level *l);
 Term *mkConst(int c, LevelList *ls);
@@ -285,6 +288,7 @@ typedef struct { int *v; int n, cap; } IVec;
 void iv_push(IVec *v, int x);   /* scratch-backed growth */
 void cert_open(const char *path);
 void cert_close(void);
+void cert_partWait(void);   /* the certificates closed so far partitioned (MLCHECK_SCOPED=3) */
 void cert_switch(const char *path);
 bool cert_isDone(const char *name);
 extern long cert_skipped;
@@ -300,17 +304,25 @@ Fvs *cert_vars(Term *t);
 int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
 Term *cert_tyOfFact(int i);
+bool cert_isConv(int i);
 int cert_infer(Term *t, Term *ty, const int *prem, int np);
+bool cert_inferKnown(Term *t, int *i);
+int cert_tyOfHint(Term *t, Term *ty);
 bool cert_isZeroProof(Term *t);
 void cert_markProof(Term *t);
 void cert_levelOrigin(Term *inst, Term *generic);
 bool cert_hasOrigin(Term *t);
 void cert_typeOf(Term *t);
 bool cert_tyKnown(Term *t, int *out);
+void cert_tySet(Term *t, int i);
+void cert_scopeBegin(void);
+void cert_scopeEnd(void);
+void cert_keepTerm(Term *t);
 void cert_via(Term *a, Term *b, Term *a1, Term *b1);
 typedef bool (*ParentFn)(uint32_t x, uint32_t *p);
 void cert_link(uint32_t a, Term *t, Term *s, ParentFn parentOf);
 bool cert_sameClass(Term *t, Term *s, ParentFn parentOf);
+bool cert_known(Term *t, Term *s);
 void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots);
 
 /* ---------------- loader / driver ---------------- */
@@ -361,6 +373,7 @@ void cert_mergeInto(CertW *w);               /* the merge writes to w (NULL: the
 void cert_finishDetached(CertW *w);
 void cert_mergeRange(FILE *in, long long off0, long long off1, int worker);
 void cert_mergeRangeMem(const struct MBuf_ *m, long long off0, long long off1, int worker);
+void cert_deferSeg(int after); void cert_deferStop(void); void cert_deferMerge(int upto); void cert_deferFinish(void);
 extern size_t g_mbuf_bytes;
 void cert_mergeEnd(void);
 

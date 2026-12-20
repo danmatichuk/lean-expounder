@@ -10,7 +10,9 @@ TLS char *g_exmsg = NULL;
 TLS int g_exconst = 0;
 TLS bool g_worker = false;
 
-void try_push(Handler *h) { h->smark = smark(); h->prev = g_handler; g_handler = h; }
+/* the conversions under way (tc.c) as they were at the handler: those an exception leaves are no longer */
+extern int tc_cycDepth(void); extern void tc_cycRestore(int k);
+void try_push(Handler *h) { h->smark = smark(); h->cyc = tc_cycDepth(); h->prev = g_handler; g_handler = h; }
 void try_pop(Handler *h) { g_handler = h->prev; }
 
 _Noreturn void throw_ex(int kind) {
@@ -23,6 +25,7 @@ _Noreturn void throw_ex(int kind) {
   }
   g_handler = h->prev;
   srelease(h->smark);
+  tc_cycRestore(h->cyc);
   __builtin_longjmp(h->jb, 1);
 }
 _Noreturn void rethrow(void) { throw_ex(g_ex); }
@@ -208,6 +211,7 @@ void km_insert(KMap *m, uint64_t k1, uint64_t k2, uint64_t val) {
     i = (i + 1) & mask;
   }
 }
+void km_free(KMap *m) { if (m->k) { free(m->k); free(m->v); MAP_SUB(KM_BYTES(m->cap)); } m->k = m->v = NULL; m->cap = 0; m->cnt = 0; }
 void km_clear(KMap *m) { free(m->k); free(m->v); MAP_SUB(KM_BYTES(m->cap)); m->cnt = 0; km_alloc(m, 1024); }
 
 /* ---------------- names ---------------- */

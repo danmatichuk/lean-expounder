@@ -17,7 +17,7 @@ static void realStr(char *buf, size_t n, double x) {
   o[k] = 0;
   if (!hasDot) snprintf(buf, n, "%s.0", o); else snprintf(buf, n, "%s", o);
 }
-static double memMB(void) { extern size_t g_scratch_bytes, g_map_bytes, g_cert_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB, maps %.0f MB, cert %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0, g_map_bytes / 1048576.0, g_cert_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes + g_map_bytes + g_cert_bytes) / 1048576.0; }
+static double memMB(void) { extern size_t g_scratch_bytes, g_map_bytes, g_cert_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB, maps %.0f MB, cert %.0f MB, ids %.1f%%\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0, g_map_bytes / 1048576.0, g_cert_bytes / 1048576.0, 100 * term_idsUsed()); return (term_bytes() + g_palloc_bytes + g_scratch_bytes + g_map_bytes + g_cert_bytes) / 1048576.0; }
 
 /* sample.c, linked into development builds only */
 extern void sample_start(void) __attribute__((weak));
@@ -72,11 +72,19 @@ int main(int argc, char **argv) {
   const char *outPath = envs("MLCHECK_OUT", "results.tsv");
   cfg.instArgsSameFvs = strcmp(envs("MLCHECK_INST_ARGS", "fvs"), "all") != 0;
   cfg.cheapBeta = strcmp(envs("MLCHECK_CHEAP_BETA", "1"), "0") != 0;
-  cfg.certNatUnfold = envl("MLCHECK_CERT_NAT_UNFOLD", 16);
+  /* small closed arithmetic unfolded by definitions in a certificate: from before the replay had
+     the literal rule (nat); 0 (the default) computes wherever that rule can be used */
+  cfg.certNatUnfold = envl("MLCHECK_CERT_NAT_UNFOLD", 0);
   cfg.nodeLimit = envl("MLCHECK_NODE_LIMIT", 6000000);
   /* a worker's: it reads none of the environment tier's caches of reductions (their facts are
      the main thread's), so it makes more nodes for the same proof */
   cfg.workerNodeLimit = envl("MLCHECK_WORKER_NODE_LIMIT", 2 * cfg.nodeLimit);
+  /* a worker's proof stopped at the node or the time limit is checked again alone with these (0:
+     it is not): a few proofs take ten times the conversions with a certificate, since every
+     step's arguments are typed in it, and a busy machine makes others late. The limits above
+     stay small, so that a search that does not end is seen early */
+  cfg.againTime = (double)envl("MLCHECK_AGAIN_SECONDS", 300);
+  cfg.againNodeLimit = envl("MLCHECK_AGAIN_NODE_LIMIT", getenv("MLCHECK_CERT_DIR") ? 100000000 : 0);
   /* a worker frees its facts, caches and nodes after a proof when they take more than this */
   cfg.workerResetBytes = (size_t)envl("MLCHECK_WORKER_RESET_MB", 512) * 1048576;
   cfg.envCacheLimit = envl("MLCHECK_ENV_CACHE_LIMIT", 2000000);
@@ -141,8 +149,19 @@ int main(int argc, char **argv) {
       if (g_overlap) { overlap_wait(ovDepth); overlap_waitHeap(ovHeap); }
       if (budget >= 0 && now_sec() - t0 > budget) break;
       const char *line = lines[li];
-      /* MLCHECK_HEAP_STOP_MB=<n>: no module to check is begun once the heap is past n MB (its
-         nodes are never freed, so past the heap limit every later declaration would time out);
+      /* MLCHECK_IDS_AGAIN_PCT: past this share of the node ids (or of the fresh variables) the
+         numbering starts again, what was not permanent being gone */
+      {
+        static double at = -1; if (at < 0) at = atof(envs("MLCHECK_IDS_AGAIN_PCT", "50")) / 100;
+        static double last = 0;   /* 1: cannot (the facts are kept over modules) */
+        if (term_idsUsed() - last > at) {
+          extern bool checker_idsAgain(void);
+          if (g_overlap) overlap_wait(0);
+          if (!checker_idsAgain()) last = 1;
+        }
+      }
+      /* MLCHECK_HEAP_STOP_MB=<n>: no module to check is begun once the heap is past n MB (past
+         the heap limit every later declaration would time out);
          the run ends, and its caller goes on from that module in a new process */
       {
         static long stopMB = -2; if (stopMB == -2) { const char *e = getenv("MLCHECK_HEAP_STOP_MB"); stopMB = e ? atol(e) : -1; }
@@ -229,6 +248,7 @@ int main(int argc, char **argv) {
     cert_close();
     try_pop(&h);
   } else {
+    cert_partWait();
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
   }

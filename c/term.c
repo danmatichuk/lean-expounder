@@ -110,12 +110,29 @@ TLS uint64_t g_built = 0, g_found = 0;
 static uint64_t counter = 0;
 static TLS uint64_t idNext = 0, idEnd = 0;
 #define ID_BLOCK 4096
+/* ids are 32 bits wide (two make a key) and a freed node's is not reused while the process goes
+   on, so a long run would end at 4.3e9 nodes: term_idsAgain starts the counter again where
+   nothing but permanent nodes is left, and the blocks with an id of one of those (a bit each)
+   are passed over from then on. The same for the fresh variables below */
+static uint8_t *idTaken = NULL, *freshTaken = NULL;
+static void idBlock(void) {
+  for (;;) {
+    uint64_t b = ATOMIC_ADD(counter, ID_BLOCK), k = b / ID_BLOCK;
+    if (b + ID_BLOCK > UINT32_MAX) fatal("node ids exhausted");
+    if (idTaken && (idTaken[k >> 3] >> (k & 7) & 1)) continue;
+    idNext = b; idEnd = b + ID_BLOCK; return;
+  }
+}
 static int32_t freshCounter = 0;
 /* the ids below RENAME_TOP are the renamings of binders that substitution makes to avoid capture */
 #define RENAME_TOP (INT32_MIN + (1 << 30))
 int32_t freshId(void) {
-  if (freshCounter == RENAME_TOP + 1) fatal("fresh variable ids exhausted");
-  return g_worker || g_overlap ? ATOMIC_SUB(freshCounter, 1) - 1 : --freshCounter;
+  for (;;) {
+    int32_t i = g_worker || g_overlap ? ATOMIC_SUB(freshCounter, 1) - 1 : --freshCounter;
+    if (i <= RENAME_TOP) fatal("fresh variable ids exhausted");
+    uint32_t k = (uint32_t)(-(int64_t)i) / ID_BLOCK;
+    if (!freshTaken || !(freshTaken[k >> 3] >> (k & 7) & 1)) return i;
+  }
 }
 /* a binder i renamed to avoid capturing the variables of avoid and the free variables of its
    body: a function of i and those sets, never a counter, so that the same substitution
@@ -260,10 +277,7 @@ static Term *mk(Term *key) {
   uint32_t h = hashNode(key);
   Term *r = findNode(h, key);
   if (r) { g_found++; return r; }
-  if (idNext == idEnd) {
-    idNext = ATOMIC_ADD(counter, ID_BLOCK); idEnd = idNext + ID_BLOCK;
-    if (idEnd > UINT32_MAX) fatal("node ids exhausted");
-  }
+  if (idNext == idEnd) idBlock();
   Term *t = t_alloc();
   if (nodeLog.n == nodeLog.cap) { nodeLog.cap = nodeLog.cap ? 2 * nodeLog.cap : 1 << 16; nodeLog.v = xrealloc(nodeLog.v, nodeLog.cap * sizeof(Term *)); }
   nodeLog.v[nodeLog.n++] = t;
@@ -375,6 +389,8 @@ size_t term_reclaim(bool withEnv) {
   while (cHead) { Term *t = cHead; cHead = *(Term **)t; *(Term **)t = t_free; t_free = t; }
   nodeLog.n = j;
   if (g_worker) {
+    /* the rest of its block of ids: not its own once the counter starts again */
+    idNext = idEnd = 0;
     while (f_blocks) { FvBlk *b = f_blocks; f_blocks = b->next; ATOMIC_SUB(f_bytes, b->size); g_my_bytes -= (long)b->size; free(b); }
     f_cur = f_end = NULL;
   }
@@ -388,17 +404,56 @@ size_t term_reclaim(bool withEnv) {
    a term made again gets a new id (its facts are then made and written again). With
    cfg.keepTerms the table stays and the nodes are found; only the caches are dropped */
 void clearTemp(void) { if (cfg.keepTerms) return; tt_free(&tempT); tt_init(&tempT, 65536); }
+/* the permanent nodes given a type that is not permanent (tc.c, placeTy: the main thread only),
+   so that clearEnvGen resets those and does not go through the whole permanent table, which grew
+   with the chain and took most of the main thread's time between small modules.
+   MLCHECK_ENVGEN_CHECK=1: the whole table is gone through after all, and one missed is fatal */
+static Term **tyLog = NULL; static size_t tyLogN = 0, tyLogCap = 0;
+void term_logPermTy(Term *t) {
+  if (tyLogN == tyLogCap) { tyLogCap = tyLogCap ? 2 * tyLogCap : 65536; tyLog = xrealloc(tyLog, tyLogCap * sizeof(Term *)); }
+  tyLog[tyLogN++] = t;
+}
 void clearEnvGen(void) {
   tt_free(&envT); tt_init(&envT, 65536);
-  for (uint32_t i = 0; i < permT.cap; i++) {
-    Term *t = permT.a[i];
-    if (t && t->ty && !isPerm(t->ty)) t->ty = NULL;
-  }
+  for (size_t k = 0; k < tyLogN; k++) { Term *t = tyLog[k]; if (t->ty && !isPerm(t->ty)) t->ty = NULL; }
+  tyLogN = 0;
+  if (tyLogCap > (1u << 22)) { tyLogCap = 65536; tyLog = xrealloc(tyLog, tyLogCap * sizeof(Term *)); }
+  static int check = -1; if (check < 0) { const char *e = getenv("MLCHECK_ENVGEN_CHECK"); check = e && strcmp(e, "1") == 0; }
+  if (check)
+    for (uint32_t i = 0; i < permT.cap; i++) {
+      Term *t = permT.a[i];
+      if (t && t->ty && !isPerm(t->ty)) fatal("clearEnvGen: node %u has a type that is not permanent, not logged", t->id);
+    }
 }
 uint64_t envGenCount(void) { return envT.cnt; }
 uint64_t tempCount(void) { return tempT.cnt; }
 uint64_t permCount(void) { return permT.cnt; }
 void reclaim(void) {}
+/* the share of the node ids, or of the fresh variables, that is used */
+double term_idsUsed(void) {
+  double a = (double)__atomic_load_n(&counter, __ATOMIC_RELAXED) / UINT32_MAX;
+  double b = (double)__atomic_load_n(&freshCounter, __ATOMIC_RELAXED) / RENAME_TOP;
+  return a > b ? a : b;
+}
+/* both counters from the start again. The caller (checker_idsAgain) makes sure that no proof is
+   under way and that every node left is permanent: what a worker still has is freed before its
+   next proof (workerFree), and no table keyed by ids has an entry of a freed node */
+void term_idsAgain(void) {
+  if (nodeLog.n) fatal("ids started again with %zu nodes left", nodeLog.n);
+  if (!idTaken) { idTaken = xmalloc((1u << 20) / 8); freshTaken = xmalloc((1u << 20) / 8); }
+  memset(idTaken, 0, (1u << 20) / 8); memset(freshTaken, 0, (1u << 20) / 8);
+  idTaken[0] = 1;   /* node 0, the certificate's dummy */
+  for (uint32_t i = 0; i < permT.cap; i++) {
+    Term *t = permT.a[i]; if (!t) continue;
+    uint32_t k = t->id / ID_BLOCK; idTaken[k >> 3] |= (uint8_t)(1 << (k & 7));
+    if (t->kind == K_VAR && t->x < 0 && t->x > RENAME_TOP) { k = (uint32_t)(-(int64_t)t->x) / ID_BLOCK; freshTaken[k >> 3] |= (uint8_t)(1 << (k & 7)); }
+  }
+  long n = 0, m = 0;
+  for (uint32_t k = 0; k < (1u << 20) / 8; k++) { n += __builtin_popcount(idTaken[k]); m += __builtin_popcount(freshTaken[k]); }
+  printf("[ids] started again after %llu node ids and %ld fresh variables; %ld and %ld blocks of %d stay in use\n",
+         (unsigned long long)counter, -(long)freshCounter, n, m, ID_BLOCK);
+  counter = 0; idNext = idEnd = 0; freshCounter = 0;
+}
 
 /* ---------------- substitution ---------------- */
 typedef struct { const SigmaE *sig; int n; Fvs *rfv; IMap memo; } SubstCtx;

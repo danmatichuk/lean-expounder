@@ -2,6 +2,7 @@
    The format is described at the top of ../cert.sml. */
 #include "mlc.h"
 #include "cfmt.h"
+#include <windows.h>
 
 /* a worker's certificate state is its own (cert_workerPhase): its facts numbered from 1, its
    records to its file, merged by the main thread (cert_mergeRange) */
@@ -18,15 +19,39 @@ typedef struct Writer {
   long mNext, mStart; int mFrom;
   long lastSkipped, skipped;
   bool shOn; long shLOff, shTOff;            /* what the workers of its proofs start from */
+  /* the certificate's terms and facts by their records (children and premises as its numbers):
+     a record equal to one written is not written again, its number taken (a worker's nodes and
+     facts are its own, so two proofs' equal terms came with two ids) */
+  KMap structT, structF; bool structInit;
+  /* what the certificate leaves out (PREM_*): the first own typing written of each term, and those
+     facts by number */
+  IMap ownT, ownF; bool ownInit;
+  long leftRefl, leftInfer;
+  long dedupT, dedupF;
+  /* the merge: the last term record taken (a mark may follow it) */
+  Rec pend; bool pendOn, pendDedup; long pendRaw, pendNum; uint64_t pk1, pk2;
+  char *pendS; size_t pendScap; long *pendLs; int pendLcap;
+  /* MLCHECK_SCOPED: a proof's records as a block that nothing after it refers to. While its job
+     is merged (scope), what the merge enters goes to these maps, looked at before the writer's
+     own, and they are emptied at the block's end: a later record that needs one of its terms or
+     facts gets it written again. The blocks: bytes off0..off1, terms t0+1..t1, facts f0+1..f1 */
+  bool scope, scRec, scInit; IMap scT, scL, scOwnT, scOwnF; KMap scST, scSF;
+  struct ScopeEnt { long long off0, off1; long t0, t1, f0, f1; } *sc; int nSc, capSc;
+  long long scOff0; long scT0, scF0; int scRule0;
+  char *path;             /* the certificate's file (MLCHECK_SCOPED=3: partitioned when closed) */
 } Writer;
 static TLS Writer wself = {.lastSkipped = -1, .skipped = -1};
 static TLS Writer *wswap = NULL;
 #define W (wswap ? wswap : &wself)
+static bool scopeTrailer(Writer *w);
+static void partitionClosed(Writer *w, bool blocks);
+static FILE *openCert(const char *path, bool bin);
 bool g_ctrace = false;   /* MLCHECK_CTRACE=1: facts and links printed as made (debugging) */
-/* the records' writer (cfmt.c), on out; MLCHECK_CERT_FORMAT=binary: the binary format */
+/* the records' writer (cfmt.c), on out; binary unless MLCHECK_CERT_FORMAT=text */
 static bool certBin(void) {
   static int b = -1;
-  if (b < 0) { const char *e = getenv("MLCHECK_CERT_FORMAT"); b = e && strcmp(e, "binary") == 0; }
+  if (b < 0) { const char *e = getenv("MLCHECK_CERT_FORMAT"); b = !(e && strcmp(e, "text") == 0);
+    if (e && *e && strcmp(e, "text") != 0 && strcmp(e, "binary") != 0) fatal("MLCHECK_CERT_FORMAT: %s (text or binary)", e); }
   return b == 1;
 }
 /* out set to f, a new file: its rule codes from 0 (bin: the format, as the base's when extending) */
@@ -43,6 +68,48 @@ static void sqstr(Str *b, const char *s) {
   for (; *s; s++) { if (*s == '"' || *s == '\\') str_addn(b, "\\", 1); str_addn(b, s, 1); }
   str_addn(b, "\"", 1);
 }
+/* a record's key: two hashes of its kind, payload and children (or premises), and its mark */
+static uint64_t hmix(uint64_t h, uint64_t x) { h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); h *= 0xff51afd7ed558ccdULL; return h ^ (h >> 33); }
+static uint64_t fnv(uint64_t h, const void *s, size_t n) { const unsigned char *c = s; for (size_t i = 0; i < n; i++) { h ^= c[i]; h *= 0x100000001b3ULL; } return h; }
+static void recKey(const Rec *r, int mark, uint64_t *k1, uint64_t *k2) {
+  uint64_t a = 0xcbf29ce484222325ULL, b = 0x84222325cbf29ce4ULL;
+  bool term = r->k == 't';
+  uint64_t v[10] = {(uint64_t)r->k, (uint64_t)r->tk, (uint64_t)(term ? r->a : 0), (uint64_t)(term ? r->b : 0),
+                    (uint64_t)(term && r->hasB), (uint64_t)(term ? r->x : 0),
+                    (uint64_t)(term ? 0 : r->lhs), (uint64_t)(term ? 0 : r->rhs), (uint64_t)mark, (uint64_t)r->nls};
+  for (int i = 0; i < 10; i++) { a = hmix(a, v[i]); b = hmix(b ^ 0x5bd1e995, v[i] * 31 + i); }
+  if (r->s) { a = fnv(a, r->s, r->slen); b = fnv(b ^ 1, r->s, r->slen); a = hmix(a, r->slen); }
+  if (!term && r->rule) { size_t n = strlen(r->rule); a = fnv(a, r->rule, n); b = fnv(b ^ 2, r->rule, n); }
+  for (int i = 0; i < r->nls; i++) { a = hmix(a, (uint64_t)r->ls[i]); b = hmix(b, (uint64_t)r->ls[i] + 7); }
+  if (!term) {
+    a = hmix(a, (uint64_t)r->naux); for (int i = 0; i < r->naux; i++) { a = hmix(a, (uint64_t)r->aux[i]); b = hmix(b, (uint64_t)r->aux[i] + 11); }
+    a = hmix(a, (uint64_t)r->nnums); for (int i = 0; i < r->nnums; i++) { a = hmix(a, (uint64_t)r->nums[i]); b = hmix(b, (uint64_t)r->nums[i] + 13); }
+  }
+  if (a == UINT64_MAX) a--;
+  *k1 = a; *k2 = b;
+}
+/* MLCHECK_CERT_DEDUP=0: every record written, as before */
+static bool dedupOn(void) {
+  static int d = -1;
+  if (d < 0) { const char *e = getenv("MLCHECK_CERT_DEDUP"); d = !(e && strcmp(e, "0") == 0); }
+  return d == 1;
+}
+static void structReset(Writer *w) {
+  if (w->structInit) { km_clear(&w->structT); km_clear(&w->structF); }
+  else { km_init(&w->structT, 4096); km_init(&w->structF, 4096); w->structInit = true; }
+  w->pendOn = false;
+}
+/* MLCHECK_SCOPED=1: blocks with their own dedup maps (terms written again); 2: one dedup for all,
+   the jobs' extents recorded (a later pass partitions the file, cpart) */
+static int scopedMode(void) { static int b = -1; if (b < 0) { const char *e = getenv("MLCHECK_SCOPED"); b = e ? atoi(e) : 0; } return b; }
+static bool scopedOn(void) { return scopedMode() != 0; }
+static bool wtFind(uint64_t key, uint64_t *v) { return (W->scope && im_find(&W->scT, key, v)) || im_find(&W->writtenT, key, v); }
+static void wtIns(uint64_t key, uint64_t v) { if (W->scope) im_update(&W->scT, key, v); else im_insert(&W->writtenT, key, v); }
+static void wtUpd(uint64_t key, uint64_t v) { im_update(W->scope ? &W->scT : &W->writtenT, key, v); }
+static bool stFind(uint64_t k1, uint64_t k2, uint64_t *v) { return (W->scope && km_find(&W->scST, k1, k2, v)) || km_find(&W->structT, k1, k2, v); }
+static void stIns(uint64_t k1, uint64_t k2, uint64_t v) { km_insert(W->scope ? &W->scST : &W->structT, k1, k2, v); }
+static bool sfFind(uint64_t k1, uint64_t k2, uint64_t *v) { return (W->scope && km_find(&W->scSF, k1, k2, v)) || km_find(&W->structF, k1, k2, v); }
+static void sfIns(uint64_t k1, uint64_t k2, uint64_t v) { km_insert(W->scope ? &W->scSF : &W->structF, k1, k2, v); }
 static void textRec(Str *b) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = b->s; r.slen = b->n; cw_rec(&W->cw, &r); }
 
 enum { F_EQ, F_TY };
@@ -77,7 +144,7 @@ static long fnum(int i) {
   return lo > 0 ? r + brCum[lo - 1] : r;
 }
 
-static const char *R_REFL = "refl", *R_SYM = "sym", *R_TRANS = "trans", *R_MISSING = "missing", *R_INFER = "infer", *R_INFERU = "inferu";
+static const char *R_REFL = "refl", *R_SYM = "sym", *R_TRANS = "trans", *R_MISSING = "missing", *R_INFER = "infer", *R_INFERU = "inferu", *R_TYOF = "tyof";
 
 void iv_push(IVec *v, int x) {
   if (v->n == v->cap) {
@@ -218,8 +285,9 @@ static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *pre
     hyps[nFacts] = shared ? h : fvs_copy(h);
     srelease(m);
   }
-  if (kind == F_EQ) { if (!dirty) im_update(&eqF, key(lhs, rhs), nFacts); else dirtyEq++; }
-  else if (rule != R_INFERU) im_update(&tyF, lhs->id, nFacts);
+  if (rule == R_MISSING) ;   /* not for a lookup: the conversion may still be made (missF, repair) */
+  else if (kind == F_EQ) { if (!dirty) im_update(&eqF, key(lhs, rhs), nFacts); else dirtyEq++; }
+  else if (rule != R_INFERU && rule != R_TYOF) im_update(&tyF, lhs->id, nFacts);
   return nFacts;
 }
 
@@ -242,6 +310,10 @@ int cert_sym(int i) {
   return j;
 }
 
+/* the equations asked for without a reason, by their ends: most are asked for by a conversion
+   that is itself under way (tc.c, defeqCycle: a subterm's typing asks for the conversion that is
+   being made around it), and have one once it ends: repair */
+static TLS IMap missF; static TLS bool missInit = false;
 int cert_miss(const char *rule, Term *a, Term *b) {
   missing++;
   if (missingShown < 20) {
@@ -250,7 +322,9 @@ int cert_miss(const char *rule, Term *a, Term *b) {
     printf("    [cert] no fact for %s: %s  ==  %s\n", rule, x, y);
     free(x); free(y);
   }
-  return fnew(strcmp(rule, "type") == 0 ? F_TY : F_EQ, R_MISSING, a, b, NULL, 0, NULL, 0, NULL, 0);
+  int i = fnew(strcmp(rule, "type") == 0 ? F_TY : F_EQ, R_MISSING, a, b, NULL, 0, NULL, 0, NULL, 0);
+  if (strcmp(rule, "type") != 0) { if (!missInit) { im_init(&missF, 64); missInit = true; } im_update(&missF, key(a, b), i); }
+  return i;
 }
 
 bool cert_find(Term *a, Term *b, int *res) {
@@ -260,7 +334,25 @@ bool cert_find(Term *a, Term *b, int *res) {
   if (im_find(&eqF, key(b, a), &v)) { *res = cert_sym((int)v); return true; }
   return false;
 }
-int cert_get(Term *a, Term *b) { int i; if (cert_find(a, b, &i)) return i; return cert_miss("equation", a, b); }
+/* the fact of a conversion made. The terms asked for can be others than those converted (a type
+   inferred anew meanwhile, a reduction kept without its fact): converted once more then, and
+   inside such a repeat only so deep, as one could ask for itself */
+static TLS int getAgain = 0;
+static TLS long repeated = 0;
+int cert_get(Term *a, Term *b) {
+  int i;
+  if (cert_find(a, b, &i)) return i;
+  { uint64_t v; if (missInit && im_find(&missF, key(a, b), &v)) return (int)v; }
+  if (getAgain < 16) {
+    Handler h; volatile bool ok = false;
+    getAgain++; repeated++;
+    if (TRY(h)) { ok = defeq(a, b); try_pop(&h); }
+    else { getAgain--; rethrow(); }
+    getAgain--;
+    if (ok && cert_find(a, b, &i)) return i;
+  }
+  return cert_miss("equation", a, b);
+}
 
 int cert_trans(const int *l, int n) {
   if (n == 0) raise_fail("Cert.trans");
@@ -310,6 +402,12 @@ void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np) {
 /* a typing the replay infers from t's structure; the premises are the typings of the subterms
    whose own step needs a conversion (or whose subterms do). ty NULL: its type not stated (inferu,
    written with t itself as its type), for the premises of other inferred typings */
+/* t's inferred typing, its type not stated, if it is made already */
+bool cert_inferKnown(Term *t, int *i) {
+  uint64_t v;
+  if (!im_find(&infF, t->id, &v)) return false;
+  *i = (int)v; return true;
+}
 int cert_infer(Term *t, Term *ty, const int *prem, int np) {
   uint64_t v;
   if (!ty) {
@@ -320,6 +418,10 @@ int cert_infer(Term *t, Term *ty, const int *prem, int np) {
   }
   return fnew(F_TY, R_INFER, t, ty, prem, np, NULL, 0, NULL, 0);
 }
+/* MLCHECK_CERT_TYOF: the type of an application that an inferred typing goes through, where the
+   replay would have to make it by a substitution. Not a step: the replay's own step states this
+   type, and is checked. It is a premise of an inferred typing until it is written, then left out */
+int cert_tyOfHint(Term *t, Term *ty) { return fnew(F_TY, R_TYOF, t, ty, NULL, 0, NULL, 0, NULL, 0); }
 void cert_markProof(Term *t) { im_update(&proofT, t->id, 1); }
 /* a node made by instantiating level parameters, and the node it came from (the first) */
 void cert_levelOrigin(Term *inst, Term *generic) {
@@ -329,6 +431,46 @@ bool cert_hasOrigin(Term *t) { return im_find(&originM, t->id, NULL); }
 /* whether a proof is read as 0 (the certificate's p): a proof whose level instance's origin is
    not one would make the origin's translation (a definition c_T, c_V with the levels as
    parameters) differ from the instance's; such a proof is written q, not read as 0 */
+/* the same answer without inference for most nodes, which are no proofs: a term whose type, as its
+   head's type has it before its arguments are put in, is in a sort that is at no level Prop.
+   (Inferring the type of every node written, only for this mark, was 29% of a run.) */
+static bool neverZero(Level *l) {
+  switch (l->kind) {
+    case L_SUCC: return true;
+    case L_MAX: return neverZero(l->a) || neverZero(l->b);
+    case L_IMAX: return neverZero(l->b);
+    default: return false;
+  }
+}
+/* the type of a head applied to n arguments (these not put in), NULL if that takes reduction */
+static Term *resultTy(Term *ty, int n) {
+  for (; n > 0; n--) { if (ty->kind != K_PI) return NULL; ty = ty->u.c.b; }
+  return ty;
+}
+static Term *spineTy(Term *t) {
+  int n = 0;
+  while (t->kind == K_APP) { t = t->u.c.a; n++; }
+  if (t->kind == K_CONST) { CDecl *d = lookup(t->x); return d ? resultTy(d->ty, n) : NULL; }
+  if (t->kind == K_VAR && !varValOpt(t)) return resultTy(varTy(t), n);
+  return NULL;
+}
+static bool typeNotProp(Term *T) {
+  for (;;) switch (T->kind) {
+    case K_PI: case K_LET: T = T->u.c.b; continue;
+    case K_SORT: return true;
+    case K_VAR: case K_CONST: case K_APP: {
+      Term *S = spineTy(T);
+      return S && S->kind == K_SORT && neverZero(S->u.l);
+    }
+    default: return false;
+  }
+}
+static bool surelyNoProof(Term *t) {
+  while (t->kind == K_LAM || t->kind == K_LET) t = t->u.c.b;
+  if (t->kind == K_SORT || t->kind == K_PI || t->kind == K_LIT) return true;
+  Term *T = spineTy(t);
+  return T && typeNotProp(T);
+}
 static bool zeroProof(Term *t) {
   uint64_t v;
   if (im_find(&markM, t->id, &v)) return v == 1;
@@ -336,6 +478,7 @@ static bool zeroProof(Term *t) {
   /* a projection is not read as 0: a field's type names the fields before it by their
      projections (the structure's definition), a proof field's too; it is small */
   if (!(t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET)) r = false;
+  else if (surelyNoProof(t)) r = false;
   else {
     cert_typeOf(t);
     /* a proof without a typing fact (its type cached before the certificate) is one too: the
@@ -351,7 +494,11 @@ static bool zeroProof(Term *t) {
 }
 bool cert_isZeroProof(Term *t) { return zeroProof(t); }
 /* the type a typing fact gives (NULL if the fact is not at hand) */
+/* a typing passed on by a reduction (inheritTy) */
+bool cert_isConv(int i) { return i > 0 && i <= nFacts && facts[i].kind != F_EQ && strcmp(facts[i].rule, "conv") == 0; }
 Term *cert_tyOfFact(int i) { return i > 0 && i <= nFacts && facts[i].kind != F_EQ ? facts[i].rhs : NULL; }
+/* t's typing fact for lookups: i again (tc.c, tyCert: after a typing at another type was made) */
+void cert_tySet(Term *t, int i) { im_update(&tyF, t->id, (uint64_t)i); }
 bool cert_tyKnown(Term *t, int *res) {
   uint64_t v; if (im_find(&tyF, t->id, &v)) { *res = (int)v; return true; } return false;
 }
@@ -439,6 +586,17 @@ void cert_compress(uint32_t x, uint32_t p) {
   }
 }
 
+/* a fact t == s already made, whose hypotheses are among t's and s's variables (as
+   cert_sameClass asks of a union-find path) */
+bool cert_known(Term *t, Term *s) {
+  if (!cert_on) return false;
+  int i; if (!cert_find(t, s, &i)) return false;
+  if (facts[i].rule == R_MISSING) return false;
+  size_t m = smark(); bool was = g_fvs_scratch; g_fvs_scratch = true;
+  bool sub = fvs_subset(hyps[i], fvs_union(cert_vars(t), cert_vars(s)));
+  g_fvs_scratch = was; srelease(m);
+  return sub;
+}
 bool cert_sameClass(Term *t, Term *s, ParentFn parentOf) {
   if (!cert_on) return true;
   if (g_ctrace) printf("SAME %u %u\n", t->id, s->id);
@@ -501,9 +659,12 @@ static void term(Term *t) {
   /* every written proof marked: its type inferred, if no step of the check needed it */
   bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
   bool zero = proofKind && zeroProof(t);
-  if (!W->rawIds) im_update(&W->writtenT, t->id, (uint64_t)++W->tCount);
+  /* a theorem's constant is a proof read as 0 too: marked, so that a term with it and the same
+     term with 0 for it (a type read back from a definition on the replay's side) are one to a reader */
+  if (t->kind == K_CONST) { CDecl *cd = lookup(t->x); if (cd && cd->kind == C_THM) zero = true; }
+  bool marked = zero || (proofKind && im_find(&proofT, t->id, NULL));
   Rec r; memset(&r, 0, sizeof r);
-  r.k = 't'; r.tk = t->kind; r.id = tidS(t);
+  r.k = 't'; r.tk = t->kind;
   char *lit = NULL;
   switch (t->kind) {
     case K_SORT: r.a = t->u.l->id + W->lOff; break;
@@ -518,10 +679,130 @@ static void term(Term *t) {
     case K_LIT: lit = mpz_get_str(NULL, 10, t->u.n); r.s = lit; r.slen = strlen(lit); break;
     case K_PROJ: r.s = name_str(t->u.pj.s); r.slen = strlen(r.s); r.x = t->x; r.a = tidS(t->u.pj.e); break;
   }
+  uint64_t k1 = 0, k2 = 0, have;
+  bool dd = !W->rawIds && dedupOn();
+  if (dd) {
+    if (!W->structInit) structReset(W);
+    /* one node for a term whether it is known as a proof not read as 0 (q) or not: a reader takes both the same */
+    recKey(&r, zero ? 'p' : 0, &k1, &k2);
+    if (km_find(&W->structT, k1, k2, &have)) {
+      im_update(&W->writtenT, t->id, have); W->dedupT++;
+      if (lit) { void (*fr)(void *, size_t); mp_get_memory_functions(NULL, NULL, &fr); fr(lit, strlen(lit) + 1); }
+      return;
+    }
+  }
+  if (!W->rawIds) im_update(&W->writtenT, t->id, (uint64_t)++W->tCount);
+  r.id = tidS(t);
+  if (dd) km_insert(&W->structT, k1, k2, (uint64_t)r.id);
   cw_rec(&W->cw, &r);
   if (lit) { void (*fr)(void *, size_t); mp_get_memory_functions(NULL, NULL, &fr); fr(lit, strlen(lit) + 1); }
-  if (zero || (proofKind && im_find(&proofT, t->id, NULL))) {
+  if (marked) {
     Rec m; memset(&m, 0, sizeof m); m.k = zero ? 'p' : 'q'; m.id = tidS(t); cw_rec(&W->cw, &m);
+  }
+}
+
+/* What a certificate leaves out, as the replay has it without (cfmt.c, "left out"):
+   - refl: a premise that is t == t is written as the term (PREM_REFL);
+   - inferu, and the premises of infer: a typing inferred from a term's structure rests on the typings
+     of subterms whose own step took a conversion; a reader takes for a subterm the first typing
+     fact of it in the certificate that is neither inferred nor a conversion (its own typing). Only a
+     premise that is another fact than that one is written; an inferu without any is not.
+   A fact's number in a worker's records or in writtenF is then PREM_NONE (left out) or PREM_REFL. */
+#define PREM_NONE (-1L)
+#define PREM_REFL(t) (-(t) - 1)      /* t >= 1 */
+static bool ruleIs(const char *r, const char *c) { return r == c || strcmp(r, c) == 0; }
+static bool inferRule(const char *r) { return ruleIs(r, R_INFER) || ruleIs(r, R_INFERU); }
+static void ownReset(Writer *w) {
+  if (w->ownInit) { im_clear(&w->ownT); im_clear(&w->ownF); }
+  else { im_init(&w->ownT, 1024); im_init(&w->ownF, 1024); w->ownInit = true; }
+}
+/* a fact about to be written (its terms and premises the certificate's numbers): true if it is
+   left out, *num what stands for it; its premises cut to those written */
+static bool leaveOut(Rec *r, long *p, long *num) {
+  if (ruleIs(r->rule, R_REFL) && r->lhs == r->rhs) { *num = PREM_REFL(r->lhs); W->leftRefl++; return true; }
+  if (!inferRule(r->rule)) {
+    for (int k = 0; k < r->nls; k++) if (p[k] == PREM_NONE) fatal("cert: a premise of %s left out", r->rule);
+    return false;
+  }
+  int n = 0;
+  /* a certificate partitioned into blocks (MLCHECK_SCOPED=3): own typings stated, so that what a
+     fact rests on is in its records (cpart.c moves records between the kept part and blocks) */
+  bool keepOwn = scopedMode() == 3;
+  for (int k = 0; k < r->nls; k++)
+    if (p[k] != PREM_NONE && (keepOwn || !(p[k] > 0 && ((W->scope && im_find(&W->scOwnF, (uint64_t)p[k], NULL)) || (W->ownInit && im_find(&W->ownF, (uint64_t)p[k], NULL)))))) p[n++] = p[k];
+  r->nls = n;
+  if (n == 0 && ruleIs(r->rule, R_INFERU)) { *num = PREM_NONE; W->leftInfer++; return true; }
+  return false;
+}
+/* a declaration's root: a fact's number, or =t */
+static void rootNum(Str *b, long n) {
+  if (n == PREM_NONE) fatal("cert: a root left out");
+  if (n < 0) str_addf(b, "=%ld", -n - 1); else str_addf(b, "%ld", n);
+}
+/* a fact written under a new number */
+static void ownNote(const Rec *r) {
+  if (r->k != 'y' || inferRule(r->rule) || ruleIs(r->rule, R_TYOF) || ruleIs(r->rule, "conv") || ruleIs(r->rule, "tyconv")) return;
+  if (!W->ownInit) ownReset(W);
+  if (im_find(&W->ownT, (uint64_t)r->lhs, NULL)) return;
+  if (W->scope) {
+    if (im_find(&W->scOwnT, (uint64_t)r->lhs, NULL)) return;
+    im_insert(&W->scOwnT, (uint64_t)r->lhs, (uint64_t)r->id); im_insert(&W->scOwnF, (uint64_t)r->id, 1);
+    return;
+  }
+  im_insert(&W->ownT, (uint64_t)r->lhs, (uint64_t)r->id); im_insert(&W->ownF, (uint64_t)r->id, 1);
+}
+
+/* facts without a reason written into a certificate, which the replay will reject: by this
+   thread, and by all */
+static TLS long missingWritten = 0;
+long g_missingWritten = 0;
+
+/* Before a declaration is written: the facts without a reason that its roots rest on, each given
+   the fact of its equation if there is one now (or the conversion is made, none being under way),
+   as long as that does not rest on it in turn. writeFact then takes that one's number for it */
+static TLS IMap repairM; static TLS bool repairInit = false;
+static TLS long repaired = 0;
+static int repairOf(int i) { uint64_t v; return repairInit && im_find(&repairM, (uint64_t)i, &v) ? (int)v : 0; }
+/* the facts i0 rests on, not yet written: those without a reason into out; target met: *hit.
+   A fact given another is gone through as that one */
+static void restsOn(const int *i0, int n0, int target, bool *hit, IVec *out) {
+  IMap seen; im_init(&seen, 1024);
+  int cap = 1024, n = 0; int *st = xmalloc(cap * sizeof(int));
+  for (int k = 0; k < n0; k++) { if (n == cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); } st[n++] = i0[k]; }
+  while (n > 0) {
+    int i = st[--n];
+    if (i == target) { *hit = true; break; }
+    if (writtenF[i] || im_find(&seen, (uint64_t)i, NULL)) continue;
+    im_insert(&seen, (uint64_t)i, 1);
+    int r = repairOf(i);
+    if (r) { if (n == cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); } st[n++] = r; continue; }
+    Fact *f = fact(i);
+    if (f->rule == R_MISSING && out) iv_push(out, i);
+    if (n + f->nprem > cap) { while (n + f->nprem > cap) cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+    for (int k = 0; k < f->nprem; k++) st[n++] = f->prem[k];
+  }
+  free(st); im_free(&seen);
+}
+static void repair(const int *roots, int nroots) {
+  if (!missInit || im_count(&missF) == 0) return;
+  if (!repairInit) { im_init(&repairM, 64); repairInit = true; }
+  for (int round = 0; round < 8; round++) {
+    size_t m = smark();
+    IVec miss = {0}; bool hit = false, some = false;
+    restsOn(roots, nroots, -1, &hit, &miss);
+    for (int k = 0; k < miss.n; k++) {
+      int i = miss.v[k]; Fact *f = fact(i); Term *a = f->lhs, *b = f->rhs;
+      if (f->kind != F_EQ) continue;
+      int j;
+      if (!cert_find(a, b, &j) && !(defeq(a, b) && cert_find(a, b, &j))) continue;
+      if (fact(j)->rule == R_MISSING) continue;
+      bool back = false;
+      restsOn(&j, 1, i, &back, NULL);
+      if (back) continue;
+      im_insert(&repairM, (uint64_t)i, (uint64_t)j); repaired++; some = true;
+    }
+    srelease(m);
+    if (!some) break;
   }
 }
 
@@ -534,20 +815,44 @@ static void writeFact(int i0) {
   while (n > 0) {
     int e = st[--n]; int i = e >> 1; bool expanded = e & 1;
     if (writtenF[i]) continue;
+    { int r = repairOf(i);
+      if (r) {
+        if (writtenF[r]) { writtenF[i] = writtenF[r]; continue; }
+        if (n + 2 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+        st[n++] = e; st[n++] = 2 * r; continue;
+      } }
     Fact *f = fact(i);
     if (expanded) {
       /* writing a term may infer its type, making facts: f is fetched again */
       term(f->lhs); f = fact(i); term(f->rhs); f = fact(i);
       for (int k = 0; k < f->naux; k++) { term(f->aux[k]); f = fact(i); }
-      writtenF[i] = W->rawIds ? fnum(i) : ++W->fCount; written++;
-      if (writing()) {
+      written++;
+      if (f->rule == R_MISSING) { missingWritten++; ATOMIC_ADD(g_missingWritten, 1); }
+      if (!writing()) { writtenF[i] = W->rawIds ? fnum(i) : ++W->fCount; continue; }
+      {
         Rec r; memset(&r, 0, sizeof r);
-        r.k = f->kind == F_EQ ? 'e' : 'y'; r.id = writtenF[i]; r.rule = f->rule; r.lhs = tidS(f->lhs); r.rhs = tidS(f->rhs);
+        r.k = f->kind == F_EQ ? 'e' : 'y'; r.rule = f->rule; r.lhs = tidS(f->lhs); r.rhs = tidS(f->rhs);
         long *p = lb(0, f->nprem), *a = lb(1, f->naux), *nu = lb(2, f->nnums);
         for (int k = 0; k < f->nprem; k++) p[k] = writtenF[f->prem[k]];
         for (int k = 0; k < f->naux; k++) a[k] = tidS(f->aux[k]);
         for (int k = 0; k < f->nnums; k++) nu[k] = f->nums[k];
         r.ls = p; r.nls = f->nprem; r.aux = a; r.naux = f->naux; r.nums = nu; r.nnums = f->nnums;
+        if (W->rawIds) writtenF[i] = fnum(i);
+        else {
+          uint64_t k1 = 0, k2 = 0, have;
+          bool dd = dedupOn();
+          if (leaveOut(&r, p, &writtenF[i])) continue;
+          if (dd) {
+            if (!W->structInit) structReset(W);
+            recKey(&r, 0, &k1, &k2);
+            if (km_find(&W->structF, k1, k2, &have)) { writtenF[i] = ruleIs(r.rule, R_TYOF) ? PREM_NONE : (long)have; W->dedupF++; continue; }
+          }
+          writtenF[i] = ++W->fCount;
+          if (dd) km_insert(&W->structF, k1, k2, (uint64_t)writtenF[i]);
+        }
+        r.id = writtenF[i];
+        if (!W->rawIds && ruleIs(r.rule, R_TYOF)) writtenF[i] = PREM_NONE;
+        if (!W->rawIds) ownNote(&r);
         cw_rec(&W->cw, &r);
       }
     } else {
@@ -562,7 +867,10 @@ static void writeFact(int i0) {
 
 void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots) {
   if (!cert_on) return;
+  long miss0 = missingWritten;
+  repair(roots, nroots);
   for (int k = 0; k < nroots; k++) writeFact(roots[k]);
+  if (missingWritten > miss0) { printf("    [cert] %s: %ld facts MISSING in its certificate\n", name, missingWritten - miss0); fflush(stdout); }
   term(ty); if (value) term(value);
   Str b; str_init(&b);
   str_add(&b, "(d "); sqstr(&b, name); str_addf(&b, " %s (", kind);
@@ -570,7 +878,10 @@ void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Ter
   str_addf(&b, ") %ld", tidS(ty));
   if (value) str_addf(&b, " %ld", tidS(value));
   str_add(&b, " (");
-  for (int k = 0; k < nroots; k++) str_addf(&b, k ? " %ld" : "%ld", writtenF[roots[k]]);
+  for (int k = 0; k < nroots; k++) {
+    if (k) str_add(&b, " ");
+    rootNum(&b, writtenF[roots[k]]);
+  }
   /* then the statement's place in the environment's order (CDecl.seq): a theorem's statement
      came before its proof (checked by a worker); a definition is certified before it is added,
      and takes the next place */
@@ -655,8 +966,9 @@ void cert_open(const char *path) {
       printf("certificate: extending %s, %llu declarations done\n", base, (unsigned long long)im_count(&doneDecls));
     }
   }
-  W->out = fopen(path, bin ? "wb" : "w");   /* text mode: CRLF lines, as Poly/ML writes them */
+  W->out = openCert(path, bin);   /* text mode: CRLF lines, as Poly/ML writes them */
   if (!W->out) fatal("cannot write the certificate %s", path);
+  free(W->path); W->path = xstrdup(path);
   setvbuf(W->out, NULL, _IOFBF, 1 << 20);
   /* the numbers go on from the base's */
   W->rawIds = false; W->tCount = W->tOff > 0 ? W->tOff - 1 : 0; W->fCount = W->fOff > 0 ? W->fOff - 1 : 0;
@@ -674,15 +986,21 @@ static void forgetFacts(void) {
   tc_forget();
   if (varsInit) { im_clear(&varsM); im_clear(&nodeVarM); }
   clearTemp();
-  im_clear(&eqF); im_clear(&tyF); im_clear(&linkF); im_clear(&reflF); im_clear(&symF); im_clear(&infF);
+  im_clear(&eqF); im_clear(&tyF); im_clear(&linkF); im_clear(&reflF); im_clear(&symF); im_clear(&infF); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
   extern void tc_inferForget(void); tc_inferForget();
   im_clear(&pathM); npathE = 0;
 }
+static void deferDrop(void); static bool defOn = false;
 void cert_switch(const char *path) {
   if (!cert_on) { cert_open(path); return; }
-  if (W->out) fclose(W->out);
+  if (defOn) { wswap = NULL; deferDrop(); }
+  { bool part = scopeTrailer(W);
+    if (W->out) fclose(W->out);
+    partitionClosed(W, part); }
   im_free(&W->writtenT); im_free(&W->writtenL);
   im_init(&W->writtenT, 4096); im_init(&W->writtenL, 1024);
+  if (W->structInit) structReset(W);
+  if (W->ownInit) ownReset(W);
   if (writtenF) memset(writtenF, 0, capFacts * sizeof(long));
   if (getenv("MLCHECK_CERT_FORGET")) {
     forgetFacts(); nFacts = 0; nBr = 0;
@@ -696,18 +1014,36 @@ void cert_switch(const char *path) {
     /* the tables of a module with very many facts are not kept at that size */
     if (capFacts > (1 << 20)) { free(facts); free(hyps); free(writtenF); facts = NULL; hyps = NULL; writtenF = NULL; ATOMIC_SUB(g_cert_bytes, (size_t)capFacts * (sizeof(Fact) + sizeof(Fvs *) + sizeof(long))); capFacts = 0; }
   }
-  W->out = fopen(path, certBin() ? "wb" : "w");
+  W->out = openCert(path, certBin());
   if (!W->out) fatal("cannot write the certificate %s", path);
+  free(W->path); W->path = xstrdup(path);
   setvbuf(W->out, NULL, _IOFBF, 1 << 20);
   setOut(W->out, certBin());
   W->rawIds = false; W->tCount = 0; W->fCount = 0;
   if (certBin()) cw_init_seq(&W->cw, W->out, 0, 0); else cw_init(&W->cw, W->out, false);
 }
+/* the node ids started again (term_idsAgain), once everything but the permanent nodes is gone.
+   Between modules, with no proof under way. False if the facts are kept over modules */
+bool checker_idsAgain(void) {
+  const char *e = getenv("MLCHECK_RECLAIM");
+  if (e && strcmp(e, "0") == 0) return false;
+  if (cert_on) { if (!getenv("MLCHECK_CERT_FORGET")) return false; cert_switch("NUL"); }
+  else {
+    extern void tc_inferForget(void);
+    clearEnvCaches(); clearCaches(); tc_inferForget(); tc_declReset();
+    term_reclaim(true);
+  }
+  term_idsAgain();
+  return true;
+}
 void cert_close(void) {
-  if (!W->out) return;
-  fclose(W->out); W->out = NULL; W->cw.f = NULL;
-  printf("certificate: %d facts made, %ld written, %ld roots written before, %ld missing, %ld chains found made, %ld chains through other variables",
-         nFacts, written, reused, missing, transReused, dirtyEq);
+  if (!W->out) { cert_partWait(); return; }
+  { bool part = scopeTrailer(W);
+    fclose(W->out); W->out = NULL; W->cw.f = NULL;
+    partitionClosed(W, part); }
+  cert_partWait();
+  printf("certificate: %d facts made, %ld written, %ld roots written before, %ld without a reason asked for and %ld written (by all threads), %ld conversions repeated, %ld chains found made, %ld chains through other variables",
+         nFacts, written, reused, missing, __atomic_load_n(&g_missingWritten, __ATOMIC_RELAXED), repeated, transReused, dirtyEq);
   if (cert_skipped > 0) printf(", %ld declarations certified before", cert_skipped);
   printf("\n");
   if (statsOn > 0)
@@ -726,7 +1062,7 @@ void cert_workerPhase(MBuf *o, bool shOn, long shLOff, long shTOff) {
     for (int k = 0; k < 12; k++) im_clear(ms[k]);
     im_clear(&varsM); im_clear(&nodeVarM);
   }
-  npathE = 0; nFacts = 0; nBr = 0; ffreeAll();
+  npathE = 0; nFacts = 0; nBr = 0; ffreeAll(); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
   /* a large fact table not kept */
   if (capFacts > (1 << 20)) { free(facts); free(hyps); free(writtenF); facts = NULL; hyps = NULL; writtenF = NULL; size_t b = (size_t)capFacts * (sizeof(Fact) + sizeof(Fvs *) + sizeof(long)); ATOMIC_SUB(g_cert_bytes, b); g_my_bytes -= (long)b; capFacts = 0; }
   if (writtenF) memset(writtenF, 0, capFacts * sizeof(long));
@@ -763,7 +1099,12 @@ static long wget(int w, long k) {
   if (w >= W->nW || k < 1 || (size_t)k >= W->wcap[w]) fatal("merge: worker %d fact %ld unknown", w, k);
   return W->wmap[w][k];
 }
-static long rdnum(const char **p) { long n = 0; while (**p >= '0' && **p <= '9') { n = n * 10 + (**p - '0'); (*p)++; } return n; }
+/* a number, with its sign: long is 32 bits here, so a worker's term past id 2^31 is written negative */
+static long rdnum(const char **p) {
+  bool neg = **p == '-'; if (neg) (*p)++;
+  unsigned long n = 0; while (**p >= '0' && **p <= '9') { n = n * 10 + (unsigned long)(**p - '0'); (*p)++; }
+  return (long)(neg ? 0 - n : n);
+}
 /* the numbers of the list at p (after its '('), mapped; p past its ')' */
 static const char *mapList(const char *p, int w) {
   bool first = true;
@@ -812,7 +1153,7 @@ static CR **wcr = NULL; static int nWcr = 0;
 /* a worker's term (node id + tOff) by its number in the certificate */
 static long mapT(long raw) {
   uint64_t v;
-  if (!im_find(&W->writtenT, (uint64_t)(raw - W->tOff), &v) || v == 0) fatal("merge: term %ld not written", raw);
+  if (!wtFind((uint64_t)(raw - W->tOff), &v) || v == 0) fatal("merge: term %ld not written", raw);
   return (long)v;
 }
 /* a quoted string at p: p past it */
@@ -822,12 +1163,13 @@ static const char *skipQ(const char *p) {
   if (*p == '"') p++;
   return p;
 }
+static void scopeEnd(void);
 static void mergeText(const char *l, size_t n, int w) {
   if (n > 3 && l[0] == '(' && l[1] == 'l' && l[2] == ' ') {
     const char *p = l + 3; long id = rdnum(&p);
     uint64_t key = (uint64_t)(id - W->lOff);
-    if (im_find(&W->writtenL, key, NULL)) return;
-    im_insert(&W->writtenL, key, 1);
+    if ((W->scope && im_find(&W->scL, key, NULL)) || im_find(&W->writtenL, key, NULL)) return;
+    if (W->scope) im_insert(&W->scL, key, 1); else im_insert(&W->writtenL, key, 1);
   } else if (n > 3 && l[0] == '(' && l[1] == 'd' && l[2] == ' ') {
     /* (d "name" kind ("lp" ...) ty [value] (roots)): the terms and roots mapped */
     const char *p = skipQ(l + 3);
@@ -841,27 +1183,83 @@ static void mergeText(const char *l, size_t n, int w) {
     while (*p == ' ') p++;
     long ty = rdnum(&p); str_addf(&b, " %ld", mapT(ty));
     while (*p == ' ') p++;
-    if (*p >= '0' && *p <= '9') { long v = rdnum(&p); str_addf(&b, " %ld", mapT(v)); while (*p == ' ') p++; }
+    if ((*p >= '0' && *p <= '9') || *p == '-') { long v = rdnum(&p); str_addf(&b, " %ld", mapT(v)); while (*p == ' ') p++; }
     if (*p != '(') fatal("merge: a declaration line: roots expected");
     str_add(&b, " (");
     p++; bool first = true;
     while (*p && *p != ')') {
       if (*p == ' ') { p++; continue; }
       long k = rdnum(&p);
-      str_addf(&b, first ? "%ld" : " %ld", wget(w, k)); first = false;
+      if (!first) str_add(&b, " ");
+      rootNum(&b, wget(w, k)); first = false;
     }
     str_add(&b, p);
+    /* the declaration's record after its proof's block: read without the block */
+    scopeEnd();
     textRec(&b); str_free(&b);
     return;
   }
   Rec x; memset(&x, 0, sizeof x); x.k = 'x'; x.s = l; x.slen = n; cw_rec(&W->cw, &x);
 }
+/* the merge's last term record, kept unwritten: it is settled by the record after it, which may
+   be its mark (part of its key: a term read as 0 is another node than the same term not read so).
+   pendDedup: an equal unmarked term was written (pendNum) */
+static void pendKeep(const Rec *m) {
+  W->pend = *m;
+  if (m->s) {
+    if (m->slen + 1 > W->pendScap) { W->pendScap = m->slen + 64; W->pendS = xrealloc(W->pendS, W->pendScap); }
+    memcpy(W->pendS, m->s, m->slen); W->pendS[m->slen] = 0; W->pend.s = W->pendS;
+  }
+  if (m->nls) {
+    if (m->nls > W->pendLcap) { W->pendLcap = m->nls + 16; W->pendLs = xrealloc(W->pendLs, W->pendLcap * sizeof(long)); }
+    memcpy(W->pendLs, m->ls, m->nls * sizeof(long)); W->pend.ls = W->pendLs;
+  }
+  W->pendOn = true;
+}
+/* the kept term written under the next number, its key k1, k2 */
+static long pendWrite(uint64_t k1, uint64_t k2) {
+  Rec m = W->pend; m.id = ++W->tCount;
+  wtUpd((uint64_t)(W->pendRaw - W->tOff), (uint64_t)m.id);
+  cw_rec(&W->cw, &m);
+  stIns(k1, k2, (uint64_t)m.id);
+  return m.id;
+}
+/* the last term not followed by its mark: unmarked */
+static void pendSettle(void) {
+  if (!W->pendOn) return;
+  W->pendOn = false;
+  if (!W->pendDedup) pendWrite(W->pk1, W->pk2);
+}
+/* the last term followed by its mark */
+static void pendMark(char mark) {
+  W->pendOn = false;
+  if (mark == 'q') {
+    /* a proof not read as 0 is of the same node as the unmarked term (a reader takes both the same) */
+    if (W->pendDedup) return;
+    Rec mk; memset(&mk, 0, sizeof mk); mk.k = mark; mk.id = pendWrite(W->pk1, W->pk2); cw_rec(&W->cw, &mk);
+    return;
+  }
+  uint64_t k1, k2, have;
+  recKey(&W->pend, mark, &k1, &k2);
+  if (W->pendDedup) W->dedupT--;
+  if (stFind(k1, k2, &have)) {
+    wtUpd((uint64_t)(W->pendRaw - W->tOff), have); W->dedupT++;
+    return;
+  }
+  Rec mk; memset(&mk, 0, sizeof mk); mk.k = mark; mk.id = pendWrite(k1, k2); cw_rec(&W->cw, &mk);
+}
 static void mergeRec(Rec *r, int w) {
+  bool dd = dedupOn();
+  if (dd && !W->structInit) structReset(W);
+  if (dd && W->pendOn) {
+    if ((r->k == 'p' || r->k == 'q') && r->id == W->pendRaw) { pendMark(r->k); return; }
+    pendSettle();
+  }
   switch (r->k) {
     case 'x': mergeText(r->s, r->slen, w); return;
     case 't': {
       uint64_t key = (uint64_t)(r->id - W->tOff);
-      if (im_find(&W->writtenT, key, NULL)) { W->skipped = r->id; return; }
+      if (wtFind(key, NULL)) { W->skipped = r->id; return; }
       Rec m = *r;
       switch (r->tk) {
         case K_VAR: m.a = mapT(r->a); if (r->hasB) m.b = mapT(r->b); break;
@@ -869,8 +1267,22 @@ static void mergeRec(Rec *r, int w) {
         case K_PROJ: m.a = mapT(r->a); break;
         default: break;
       }
+      W->skipped = -1;
+      if (dd) {
+        uint64_t k1, k2, have;
+        recKey(&m, 0, &k1, &k2);
+        pendKeep(&m); W->pendRaw = r->id; W->pk1 = k1; W->pk2 = k2;
+        if (stFind(k1, k2, &have)) {
+          W->pendDedup = true; W->pendNum = (long)have; W->dedupT++;
+          wtIns(key, have);
+          return;
+        }
+        /* written once the next record shows whether it is marked */
+        W->pendDedup = false;
+        return;
+      }
       m.id = ++W->tCount;
-      im_insert(&W->writtenT, key, (uint64_t)m.id); W->skipped = -1;
+      wtIns(key, (uint64_t)m.id);
       cw_rec(&W->cw, &m); return;
     }
     case 'p': case 'q': {
@@ -878,17 +1290,143 @@ static void mergeRec(Rec *r, int w) {
       Rec m = *r; m.id = mapT(r->id); cw_rec(&W->cw, &m); return;
     }
     case 'e': case 'y': {
-      long g = ++W->fCount; W->mNext++;
+      W->mNext++;
       long *p = lb(0, r->nls), *a = lb(1, r->naux);
       for (int k = 0; k < r->nls; k++) p[k] = wget(w, r->ls[k]);
       for (int k = 0; k < r->naux; k++) a[k] = mapT(r->aux[k]);
-      wset(w, r->id, g);
-      Rec m = *r; m.id = g; m.ls = p; m.aux = a; m.lhs = mapT(r->lhs); m.rhs = mapT(r->rhs);
+      Rec m = *r; m.ls = p; m.aux = a; m.lhs = mapT(r->lhs); m.rhs = mapT(r->rhs);
+      long left;
+      if (leaveOut(&m, p, &left)) { wset(w, r->id, left); return; }
+      if (dd) {
+        uint64_t k1, k2, have;
+        recKey(&m, 0, &k1, &k2);
+        if (sfFind(k1, k2, &have)) { wset(w, r->id, ruleIs(m.rule, R_TYOF) ? PREM_NONE : (long)have); W->dedupF++; return; }
+        long g = ++W->fCount;
+        sfIns(k1, k2, (uint64_t)g);
+        wset(w, r->id, g); m.id = g;
+      } else {
+        long g = ++W->fCount; wset(w, r->id, g); m.id = g;
+      }
+      if (ruleIs(m.rule, R_TYOF)) wset(w, r->id, PREM_NONE);
+      ownNote(&m);
       cw_rec(&W->cw, &m); return;
     }
   }
   fatal("merge: a record of kind %c", r->k);
 }
+/* MLCHECK_SCOPED: the merge of a proof's job begins (the main thread, between cert_mergeBegin
+   and cert_mergeEnd) */
+void cert_scopeBegin(void) {
+  if (!scopedOn() || !W->out || !W->cw.bin || !W->cw.seq || W->scope) return;
+  if (!W->scInit) {
+    im_init(&W->scT, 4096); im_init(&W->scL, 64); im_init(&W->scOwnT, 4096); im_init(&W->scOwnF, 4096);
+    km_init(&W->scST, 4096); km_init(&W->scSF, 4096); W->scInit = true;
+  }
+  if (dedupOn() && !W->structInit) structReset(W);
+  if (!W->ownInit) ownReset(W);
+  W->scope = scopedMode() == 1; W->scRec = true;
+  W->scOff0 = ftello64(W->out); W->scT0 = W->tCount; W->scF0 = W->fCount; W->scRule0 = cw_nrules(&W->cw);
+}
+/* its end: at the job's declaration record (which stays outside), or at the job's end */
+static void scopeEnd(void) {
+  if (!W->scRec) return;
+  W->scRec = false;
+  pendSettle();
+  if (W->nSc == W->capSc) { W->capSc = W->capSc ? 2 * W->capSc : 64; W->sc = xrealloc(W->sc, W->capSc * sizeof *W->sc); }
+  struct ScopeEnt *e = &W->sc[W->nSc++];
+  e->off0 = W->scOff0; e->off1 = ftello64(W->out); e->t0 = W->scT0; e->t1 = W->tCount; e->f0 = W->scF0; e->f1 = W->fCount;
+  if (!W->scope) return;
+  W->scope = false;
+  im_clear(&W->scT); im_clear(&W->scL); im_clear(&W->scOwnT); im_clear(&W->scOwnF); km_clear(&W->scST); km_clear(&W->scSF);
+  /* a rule's code defined in the block: once more for a reader that skips it */
+  cw_redefine(&W->cw, W->scRule0);
+}
+void cert_scopeEnd(void) { scopeEnd(); }
+/* the blocks' table, the certificate's last records: (s off0 off1 t0 t1 f0 f1) each, then
+   (sx <offset of the first> <how many>) of a fixed width, so that a reader finds it from the end */
+static bool scopeTrailer(Writer *w) {
+  if (!w->out || !w->cw.bin || !w->cw.seq || w->nSc == 0) { w->nSc = 0; return false; }
+  Writer *sw = wswap; wswap = w;
+  scopeEnd();
+  long long first = ftello64(w->out);
+  for (int i = 0; i < w->nSc; i++) {
+    struct ScopeEnt *e = &w->sc[i];
+    Str b; str_init(&b);
+    str_addf(&b, "(s %lld %lld %ld %ld %ld %ld)", e->off0, e->off1, e->t0, e->t1, e->f0, e->f1);
+    textRec(&b); str_free(&b);
+  }
+  { Str b; str_init(&b); str_addf(&b, "(sx %020lld %010d)", first, w->nSc); textRec(&b); str_free(&b); }
+  w->nSc = 0;
+  wswap = sw;
+  return true;
+}
+/* MLCHECK_SCOPED=3: a certificate is written to <path>.raw, and rewritten in the kept part and
+   blocks (cpart.c) into <path> on a thread of its own once closed, while the main thread goes on
+   with the next module. <path> exists only complete: an older one is removed when the new one is
+   begun. MLCHECK_PART_THREADS=<n> (default 2) such threads, at most 2n certificates waiting or
+   under way (the main thread waits for room); 0: on the main thread, as before */
+static bool rawCert(const char *path) { return scopedMode() == 3 && path && strcmp(path, "NUL") != 0; }
+static FILE *openCert(const char *path, bool bin) {
+  if (!rawCert(path)) return fopen(path, bin ? "wb" : "w");
+  Str raw; str_init(&raw); str_addf(&raw, "%s.raw", path);
+  remove(path);
+  FILE *f = fopen(raw.s, bin ? "wb" : "w");
+  str_free(&raw);
+  return f;
+}
+typedef struct PartJob { char *in, *out; struct PartJob *next; } PartJob;
+static SRWLOCK partLk = SRWLOCK_INIT;
+static CONDITION_VARIABLE partCv = CONDITION_VARIABLE_INIT;
+static PartJob *partHead = NULL, *partTail = NULL;
+static int partPending = 0, partThreads = -1;
+extern int cert_partition(const char *in, const char *out);
+static DWORD WINAPI partProc(LPVOID arg) {
+  (void)arg;
+  for (;;) {
+    AcquireSRWLockExclusive(&partLk);
+    while (!partHead) SleepConditionVariableSRW(&partCv, &partLk, INFINITE, 0);
+    PartJob *j = partHead; partHead = j->next; if (!partHead) partTail = NULL;
+    ReleaseSRWLockExclusive(&partLk);
+    cert_partition(j->in, j->out);
+    free(j->in); free(j->out); free(j);
+    AcquireSRWLockExclusive(&partLk);
+    partPending--;
+    WakeAllConditionVariable(&partCv);
+    ReleaseSRWLockExclusive(&partLk);
+  }
+  return 0;
+}
+static void partitionClosed(Writer *w, bool blocks) {
+  (void)blocks;
+  if (!rawCert(w->path)) return;
+  Str raw; str_init(&raw); str_addf(&raw, "%s.raw", w->path);
+  if (partThreads < 0) {
+    const char *e = getenv("MLCHECK_PART_THREADS");
+    partThreads = e ? atoi(e) : 2; if (partThreads < 0) partThreads = 0;
+    for (int k = 0; k < partThreads; k++) {
+      HANDLE h = CreateThread(NULL, 1 << 20, partProc, NULL, 0, NULL);
+      if (!h) fatal("cannot start a thread for the certificates' partition");
+      CloseHandle(h);
+    }
+  }
+  if (partThreads == 0) { cert_partition(raw.s, w->path); str_free(&raw); return; }
+  PartJob *j = xmalloc(sizeof *j); j->in = xstrdup(raw.s); j->out = xstrdup(w->path); j->next = NULL;
+  str_free(&raw);
+  AcquireSRWLockExclusive(&partLk);
+  while (partPending >= 2 * partThreads) SleepConditionVariableSRW(&partCv, &partLk, INFINITE, 0);
+  if (partTail) partTail->next = j; else partHead = j;
+  partTail = j; partPending++;
+  WakeAllConditionVariable(&partCv);
+  ReleaseSRWLockExclusive(&partLk);
+}
+/* every certificate closed so far partitioned and in its place */
+void cert_partWait(void) {
+  AcquireSRWLockExclusive(&partLk);
+  while (partPending > 0) SleepConditionVariableSRW(&partCv, &partLk, INFINITE, 0);
+  ReleaseSRWLockExclusive(&partLk);
+}
+/* a theorem's statement written before its proof is queued: in no proof's block */
+void cert_keepTerm(Term *t) { if (scopedOn() && cert_on && writing() && !g_worker) term(t); }
 void cert_mergeRange(FILE *in, long long off0, long long off1, int w) {
   if (!W->out || off1 <= off0) return;
   if (fseeko64(in, off0, SEEK_SET) != 0) fatal("merge: cannot seek");
@@ -900,6 +1438,7 @@ void cert_mergeRange(FILE *in, long long off0, long long off1, int w) {
     cr_seek(c, in, (uint64_t)off0);
     Rec rr;
     while (cr_offset(c) < (uint64_t)off1 && cr_next(c, &rr)) mergeRec(&rr, w);
+    pendSettle();
     return;
   }
   long long left = off1 - off0;
@@ -931,6 +1470,7 @@ CertW *cert_detach(void) {
   Writer *d = xmalloc(sizeof *d); *d = wself;
   memset(&wself, 0, sizeof wself); wself.lastSkipped = wself.skipped = -1;
   im_init(&wself.writtenT, 4096); im_init(&wself.writtenL, 1024);
+  wself.structInit = false; wself.ownInit = false; wself.pendS = NULL; wself.pendScap = 0; wself.pendLs = NULL; wself.pendLcap = 0;
   return d;
 }
 /* the merge's writer: a detached certificate, or (NULL) the thread's own */
@@ -938,8 +1478,14 @@ void cert_mergeInto(CertW *w) { wswap = w; }
 /* a detached certificate complete: closed and freed */
 void cert_finishDetached(CertW *w) {
   if (!w) return;
-  if (w->out) fclose(w->out);
+  { bool part = scopeTrailer(w);
+    if (w->out) fclose(w->out);
+    partitionClosed(w, part); }
+  free(w->path);
   im_free(&w->writtenT); im_free(&w->writtenL);
+  if (w->structInit) { km_free(&w->structT); km_free(&w->structF); }
+  if (w->ownInit) { im_free(&w->ownT); im_free(&w->ownF); }
+  free(w->pendS); free(w->pendLs);
   for (int q = 0; q < w->nW; q++) free(w->wmap[q]);
   free(w->wmap); free(w->wcap); free(w);
 }
@@ -953,4 +1499,68 @@ void cert_mergeRangeMem(const MBuf *m, long long off0, long long off1, int w) {
   cr_seekMem(c, m, (uint64_t)off0);
   Rec rr;
   while (cr_offset(c) < (uint64_t)off1 && cr_next(c, &rr)) mergeRec(&rr, w);
+  pendSettle();
+}
+
+/* The main thread's records while proofs are queued. A certificate is in the environment's order
+   (a record names only records of the declarations before its own), and a module's proofs are
+   checked by the workers as one batch at its end: a declaration the main thread certifies after
+   a queued proof is written as a worker writes (the checker's ids, in memory), a part per
+   declaration, and merged in its place among the proofs (cert_deferMerge). The main thread's
+   facts written before are numbered as a worker's meanwhile (their certificate numbers in the
+   merge's map), and get their certificate numbers back at the end (cert_deferFinish) */
+#define MAINW MAX_WORKERS
+static Writer wdef = {.lastSkipped = -1, .skipped = -1};
+static bool defInit = false;
+static MBuf defBuf;
+static int *segAfter = NULL; static long long *segOff = NULL, *segBody = NULL; static int nSeg = 0, capSeg = 0, segNext = 0;
+/* the next declaration's records: a part, merged once the proofs queued before it (after) are */
+void cert_deferSeg(int after) {
+  if (!defInit) {
+    im_init(&wdef.writtenT, 4096); im_init(&wdef.writtenL, 1024);
+    const char *e = getenv("MLCHECK_WORKER_RECORDS_GB");
+    mb_init(&defBuf, (size_t)(e && atoi(e) > 0 ? atoi(e) : 64) << 30);
+    defInit = true;
+  }
+  if (!defOn) {
+    wswap = NULL;
+    for (int i = 0; i <= nFacts && i < capFacts; i++)
+      if (writtenF[i]) { long r = fnum(i); wset(MAINW, r, writtenF[i]); writtenF[i] = r; }
+    wdef.lOff = wself.lOff; wdef.tOff = wself.tOff; wdef.fOff = wself.fOff; wdef.out = NULL; wdef.rawIds = true;
+    cw_reset_rules(&wdef.cw); cw_initMem(&wdef.cw, &defBuf);
+    defOn = true; nSeg = 0; segNext = 0;
+  }
+  wswap = &wdef;
+  /* the part before it without a record (a statement only checked): that part taken (a part
+     without records is not merged: its reader would go on into the next) */
+  if (nSeg > 0 && (long long)defBuf.len == segBody[nSeg - 1]) { segAfter[nSeg - 1] = after; return; }
+  if (nSeg == capSeg) {
+    capSeg = capSeg ? 2 * capSeg : 256; segAfter = xrealloc(segAfter, capSeg * sizeof(int));
+    segOff = xrealloc(segOff, capSeg * sizeof(long long)); segBody = xrealloc(segBody, capSeg * sizeof(long long));
+  }
+  segAfter[nSeg] = after; segOff[nSeg] = (long long)defBuf.len; nSeg++;
+  cert_jobStart();
+  segBody[nSeg - 1] = (long long)defBuf.len;
+}
+/* the main thread writes the certificate again (the merge) */
+void cert_deferStop(void) { if (wswap == &wdef) wswap = NULL; }
+/* the parts that come before proof upto merged (upto < 0: all); inside cert_mergeBegin/End */
+void cert_deferMerge(int upto) {
+  if (!defOn) return;
+  while (segNext < nSeg && (upto < 0 || segAfter[segNext] <= upto)) {
+    long long a = segOff[segNext], b = segNext + 1 < nSeg ? segOff[segNext + 1] : (long long)defBuf.len;
+    segNext++;
+    if (b > segBody[segNext - 1]) cert_mergeRangeMem(&defBuf, a, b, MAINW);
+  }
+}
+static void deferDrop(void) {
+  im_clear(&wdef.writtenT); im_clear(&wdef.writtenL); mb_reset(&defBuf);
+  defOn = false; nSeg = 0; segNext = 0;
+}
+void cert_deferFinish(void) {
+  if (!defOn) return;
+  wswap = NULL;
+  for (int i = 0; i <= nFacts && i < capFacts; i++)
+    if (writtenF[i]) writtenF[i] = wget(MAINW, fnum(i));
+  deferDrop();
 }

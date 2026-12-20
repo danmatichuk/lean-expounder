@@ -1,4 +1,4 @@
-/* Certificate records in two formats (MLCHECK_CERT_FORMAT=text|binary).
+/* Certificate records in two formats (binary; MLCHECK_CERT_FORMAT=text for text).
 
    text: one record a line, as the readers have read them so far:
      (l id ...) (t id kind ...) (p id) (q id) (e|y id rule lhs rhs (prem..) (aux..) (nums..)) (d ...)
@@ -7,7 +7,8 @@
    on all bytes but the last; z one with its sign in bit 0; s a string as v length, then bytes.
      0xFF "MLCB1"              a part's start: the deltas below start again from 0 (a
                                certificate may be parts appended to each other)
-     0xFF "MLCB2"              a part's start, the records after it in order (below)
+     0xFF "MLCB3"              a part's start, the records after it in order (below). MLCB2, before:
+                               the same with nothing left out
      0x01 v code s name        a rule's code, for the facts after it in the file (codes are of the
                                whole file: an appended part goes on with the codes before it)
      0x02 s line               a record kept as its text line (levels and declarations: few)
@@ -21,7 +22,7 @@
    A term or fact at a known offset is read alone, its id known (the index): its references are
    relative to its own id, or to its lhs; only the first number is relative to the record before.
 
-   In order (MLCB2, a certificate as written): the terms are numbered 1, 2, ... in the order of
+   In order (MLCB3, a certificate as written): the terms are numbered 1, 2, ... in the order of
    their records, the facts too (an appended part goes on from the numbers before it), and a
    record has no id: a term is the one after the term before, a fact the one after the fact
    before. References are to records before, so distances, v:
@@ -31,7 +32,16 @@
      0x20/0x21 v(last term's id - id)
      0x30/0x31 v rule v lhs z(rhs - lhs) v np np x v(id - prem) v naux naux x z(aux - lhs)
              v nn nn x z num
-   A reader finds the n-th term or fact by one pass over the file (no index). */
+   A reader finds the n-th term or fact by one pass over the file (no index).
+
+   Left out, as a reader has it without:
+     - t == t (refl). Where it is a premise: v 0, then z(t - lhs), for a premise's distance
+       (text, and as a declaration's root: =t)
+     - a typing inferred from the structure (infer) is stated without the typings of subterms it
+       rests on: for a subterm a reader takes the premise of it, if there is one, else the first
+       fact y of it in the certificate, before the one being read, by a rule other than infer,
+       inferu, conv and tyconv, else the subterm's own structure. inferu (no type stated) is written only
+       where a premise is needed for that. */
 #include "mlc.h"
 #include "cfmt.h"
 
@@ -89,7 +99,7 @@ void cw_initMem(CW *w, MBuf *m) {
 void cw_init_seq(CW *w, FILE *f, long terms, long facts) {
   w->f = f; w->mb = NULL; w->bin = true; w->seq = true; w->prevT = terms; w->prevF = facts;
   if (!w->rulesInit) { im_init(&w->ruleByPtr, 64); w->rulesInit = true; }
-  if (f) { wb(w, 0xFF); wbytes(w, "MLCB2", 5); }
+  if (f) { wb(w, 0xFF); wbytes(w, "MLCB3", 5); }
 }
 /* a new part (same file): deltas from 0 again, the rule codes kept */
 void cw_part(CW *w) {
@@ -117,6 +127,12 @@ static int ruleCode(CW *w, const char *rule) {
   im_update(&w->ruleByPtr, (uint64_t)(uintptr_t)rule, (uint64_t)k);
   return k;
 }
+int cw_nrules(CW *w) { return w->nrules; }
+/* the rules from code k0 on defined once more */
+void cw_redefine(CW *w, int k0) {
+  if ((!w->f && !w->mb) || !w->bin) return;
+  for (int k = k0; k < w->nrules; k++) { wb(w, 0x01); wv(w, (uint64_t)k); ws(w, w->rules[k], strlen(w->rules[k])); }
+}
 /* a rule known from the file being extended (scan): its code taken */
 void cw_known_rule(CW *w, int code, const char *name) {
   while (w->nrules <= code) {
@@ -134,7 +150,10 @@ static void qstr(FILE *f, const char *s, size_t n) {
 static void tnum(FILE *f, long x) { if (x < 0) fprintf(f, "~%ld", -x); else fprintf(f, "%ld", x); }
 static void tlist(FILE *f, const long *v, int n) {
   putc('(', f);
-  for (int k = 0; k < n; k++) fprintf(f, k ? " %ld" : "%ld", v[k]);
+  for (int k = 0; k < n; k++) {
+    if (k) putc(' ', f);
+    if (v[k] < 0) fprintf(f, "=%ld", -v[k] - 1); else fprintf(f, "%ld", v[k]);   /* =t: t == t, left out */
+  }
   putc(')', f);
 }
 
@@ -180,7 +199,11 @@ void cw_rec(CW *w, const Rec *r) {
         wb(w, r->k == 'e' ? 0x30 : 0x31);
         w->prevF = r->id;
         wv(w, (uint64_t)code); wv(w, (uint64_t)r->lhs); wz(w, r->rhs - r->lhs);
-        wv(w, (uint64_t)r->nls); for (int k = 0; k < r->nls; k++) wv(w, (uint64_t)(r->id - r->ls[k]));
+        wv(w, (uint64_t)r->nls); for (int k = 0; k < r->nls; k++) {
+          if (r->ls[k] < 0) { wb(w, 0); wz(w, (-r->ls[k] - 1) - r->lhs); }
+          else if (r->ls[k] < 1 || r->ls[k] >= r->id) fatal("cert: fact %ld rests on %ld", r->id, r->ls[k]);
+          else wv(w, (uint64_t)(r->id - r->ls[k]));
+        }
         wv(w, (uint64_t)r->naux); for (int k = 0; k < r->naux; k++) wz(w, r->aux[k] - r->lhs);
         wv(w, (uint64_t)r->nnums); for (int k = 0; k < r->nnums; k++) wz(w, r->nums[k]);
         return;
@@ -290,7 +313,7 @@ bool cr_next(CR *c, Rec *r) {
     if (tag == 0xFF) {
       char m[5];
       for (int i = 0; i < 5; i++) { int b = rb(c); m[i] = (char)b; }
-      if (memcmp(m, "MLCB2", 5) == 0) { c->seq = true; continue; }
+      if (memcmp(m, "MLCB2", 5) == 0 || memcmp(m, "MLCB3", 5) == 0) { c->seq = true; continue; }
       if (memcmp(m, "MLCB1", 5) != 0) fatal("cert: not a binary certificate part");
       c->seq = false; c->prevT = 0; c->prevF = 0; continue;
     }
@@ -317,7 +340,10 @@ bool cr_next(CR *c, Rec *r) {
         if (code >= c->nrules || !c->rules[code]) fatal("cert: rule %d not defined", code);
         r->rule = c->rules[code];
         r->lhs = (long)rv(c); r->rhs = r->lhs + (long)rz(c);
-        r->nls = (int)rv(c); r->ls = rlist(c, 0, r->nls); for (int k = 0; k < r->nls; k++) ((long *)r->ls)[k] = r->id - (long)rv(c);
+        r->nls = (int)rv(c); r->ls = rlist(c, 0, r->nls); for (int k = 0; k < r->nls; k++) {
+          long d = (long)rv(c);
+          ((long *)r->ls)[k] = d == 0 ? -(r->lhs + (long)rz(c)) - 1 : r->id - d;
+        }
         r->naux = (int)rv(c); r->aux = rlist(c, 1, r->naux); for (int k = 0; k < r->naux; k++) ((long *)r->aux)[k] = r->lhs + (long)rz(c);
         r->nnums = (int)rv(c); r->nums = rlist(c, 2, r->nnums); for (int k = 0; k < r->nnums; k++) ((long *)r->nums)[k] = (long)rz(c);
         return true;
@@ -390,7 +416,7 @@ int cert_format(const char *path) {
   unsigned char m[6] = {0};
   size_t n = fread(m, 1, 6, f); fclose(f);
   if (n < 6 || m[0] != 0xFF) return 0;
-  return memcmp(m + 1, "MLCB2", 5) == 0 ? 2 : 1;
+  return memcmp(m + 1, "MLCB2", 5) == 0 || memcmp(m + 1, "MLCB3", 5) == 0 ? 2 : 1;
 }
 
 /* mlcheck --text x.cert: the binary certificate as text, to stdout (or the file given) */
