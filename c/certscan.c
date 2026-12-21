@@ -18,7 +18,7 @@ static unsigned char *B; static size_t N;
 static void *xr(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) { fprintf(stderr, "out of memory (%zu)\n", n); exit(1); } return p; }
 
 /* terms: 1.. */
-static unsigned char *tk, *tproof; static u32 *ta, *tb; static double *tsz; static size_t nt, capt;
+static unsigned char *tk, *tproof; static u32 *ta, *tb; static int64_t *vid; static double *tsz; static size_t nt, capt;
 static u32 *own;      /* the first typing by a rule other than infer, inferu, conv, tyconv */
 static u32 *okat;     /* infer_struct known to go through for the term, from this fact on */
 /* facts: 1.. */
@@ -34,7 +34,7 @@ static int64_t rz(size_t *p) { u64 x = rv(p); return (x & 1) ? -(int64_t)(x >> 1
 static void need_t(void) {
   if (nt + 2 < capt) return;
   capt = capt ? capt * 2 : 1 << 20;
-  tk = xr(tk, capt); tproof = xr(tproof, capt); ta = xr(ta, 4 * capt); tb = xr(tb, 4 * capt); tsz = xr(tsz, 8 * capt);
+  tk = xr(tk, capt); tproof = xr(tproof, capt); vid = xr(vid, 8 * capt); ta = xr(ta, 4 * capt); tb = xr(tb, 4 * capt); tsz = xr(tsz, 8 * capt);
   own = xr(own, 4 * capt); okat = xr(okat, 4 * capt);
 }
 static void need_f(void) {
@@ -80,6 +80,35 @@ static u64 graph(u32 r) {
     }
   }
   return n;
+}
+
+/* a declaration's term with local definitions (sem_cert_lift, Sem_Cert.lifted): how many, and the size
+   of what is left with all their right sides, each once; a reference counts its variables (hv) */
+#define LIFT 1000
+typedef struct { int64_t *v; int n; double sz; } Li;
+static Li *li; static u32 *lm, lmn; static size_t capl; static u64 ldefs; static double lsum;
+static int isvar(u32 t) { return tk[t] == VAR || tk[t] == VARV; }
+static int islifted(u32 t) { return !tproof[t] && tk[t] >= APP && tk[t] != LIT && tsz[t] >= LIFT; }
+static void addv(Li *r, int64_t x) { for (int k = 0; k < r->n; k++) if (r->v[k] == x) return; r->v = xr(r->v, 8 * (r->n + 1)); r->v[r->n++] = x; }
+static double lref(u32 t);
+static void lvars(Li *r, u32 t, int64_t *without) { Li q = li[t]; for (int k = 0; k < q.n; k++) if (!without || q.v[k] != *without) addv(r, q.v[k]); }
+static void lgo(u32 t) {
+  if (lm[t] == lmn) return;
+  Li r = {0}; r.sz = 1; u32 a, b;
+  if (!tproof[t]) switch (tk[t]) {
+    case VAR: case VARV: addv(&r, vid[t]); break;
+    case APP: a = ta[t]; b = tb[t]; r.sz = 3 + lref(a) + lref(b); lvars(&r, a, 0); lvars(&r, b, 0); break;
+    case LAM: case PI: a = ta[ta[t]]; b = tb[t]; r.sz = 4 + lref(a) + lref(b); lvars(&r, a, 0); lvars(&r, b, &vid[ta[t]]); break;
+    case LET: b = tb[t]; if (tk[ta[t]] != VARV) break; a = tb[ta[t]]; r.sz = 4 + lref(a) + lref(b); lvars(&r, a, 0); lvars(&r, b, &vid[ta[t]]); break;
+    case PROJ: a = ta[t]; r.sz = 4 + lref(a); lvars(&r, a, 0); break;
+  }
+  free(li[t].v); li[t] = r; lm[t] = lmn;
+  if (islifted(t)) { ldefs++; lsum += r.sz + r.n; }
+}
+static double lref(u32 t) { lgo(t); return islifted(t) ? 1 + 2 * li[t].n : li[t].sz; }
+static void lift_start(void) {
+  if (capl < capt) { li = xr(li, capt * sizeof *li); memset(li + capl, 0, (capt - capl) * sizeof *li); lm = xr(lm, 4 * capt); memset(lm + capl, 0, 4 * (capt - capl)); capl = capt; }
+  lmn++; ldefs = 0; lsum = 0;
 }
 
 /* Sem_Cert.infer_struct on fact i's term, its premises given: the first node it has no rule for
@@ -137,7 +166,7 @@ int main(int argc, char **argv) {
   char path[4096], fn[4200]; FILE *o[4]; const char *sfx[4] = {"mod", "decl", "rule", "gap"};
   for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
   fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\n");
-  fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\n");
+  fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\tlocal_defs\tshared_size\n");
   fprintf(o[2], "module\tkind\trule\tcount\n");
   fprintf(o[3], "module\twhat\tfact\tterm\tdetail\n");
   FILE *lst = fopen(argv[2], "rb"); if (!lst) { perror(argv[2]); return 1; }
@@ -164,8 +193,8 @@ int main(int argc, char **argv) {
         switch (t - 16) {
           case SORT: rv(&p); break;
           case CONST: { u64 n = rv(&p); if (ncname == capc) { capc = capc ? 2 * capc : 65536; cname = xr(cname, capc * sizeof *cname); } char *s = xr(NULL, n + 1); memcpy(s, B + p, n); s[n] = 0; p += n; cname[ncname] = s; ta[i] = ncname++; u64 m = rv(&p); while (m--) rv(&p); break; }
-          case VAR: rz(&p); ta[i] = i - rv(&p); break;
-          case VARV: rz(&p); ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
+          case VAR: vid[i] = rz(&p); ta[i] = i - rv(&p); break;
+          case VARV: vid[i] = rz(&p); ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
           case APP: case LAM: case PI: case LET: ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
           case LIT: { u64 n = rv(&p); p += n; break; }
           case PROJ: { u64 n = rv(&p); p += n; tb[i] = (u32)rz(&p); ta[i] = i - rv(&p); break; }
@@ -213,7 +242,8 @@ int main(int argc, char **argv) {
       /* a proposition: the last root types the type in a sort; the statement's own mark is on the value */
       int prop = v && tproof[v];
       double a = ty ? tsz[ty] : 0, c = v && !prop ? tsz[v] : 0; if (a > mx) mx = a; if (c > mx) mx = c;
-      fprintf(o[1], "%s\t%s\t%s\t%d\t%.0f\t%llu\t%.0f\t%llu\n", mod, name, kind, prop, a, (unsigned long long)(ty ? graph(ty) : 0), c, (unsigned long long)(v && !prop ? graph(v) : 0));
+      lift_start(); if (ty) lsum += lref(ty); if (v && !prop) lsum += lref(v);
+      fprintf(o[1], "%s\t%s\t%s\t%d\t%.0f\t%llu\t%.0f\t%llu\t%llu\t%.0f\n", mod, name, kind, prop, a, (unsigned long long)(ty ? graph(ty) : 0), c, (unsigned long long)(v && !prop ? graph(v) : 0), (unsigned long long)ldefs, lsum);
       free(dl[k].s);
     }
     free(dl);
