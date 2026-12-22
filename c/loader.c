@@ -79,9 +79,9 @@ typedef struct {
   Term *closed;
   bool set;
 } Expr;
-/* a field over Nat: countably many values, and a stage is closed under countable unions (slam k is regular and
+/* a field over Nat or Bool: countably many values, and a stage is closed under countable unions (slam k is regular and
    uncountable), so the family over it needs no larger stage */
-static bool overNat(Term *v) { Term *n = whnf(varTy(v)); return n->kind == K_CONST && strcmp(name_str(n->x), "Nat") == 0; }
+static bool overNat(Term *v) { Term *n = whnf(varTy(v)); return n->kind == K_CONST && (strcmp(name_str(n->x), "Nat") == 0 || strcmp(name_str(n->x), "Bool") == 0); }
 typedef struct {
   Level **levels; int nlevels, caplevels;
   Expr *ex; int nex, capex;
