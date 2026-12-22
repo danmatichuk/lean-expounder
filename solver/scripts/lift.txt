@@ -1,0 +1,15 @@
+CommRingCat.Colimits.* 2
+small_sigma 3 Small
+small_Pi 3 Small
+CategoryTheory.Limits.Types.hasColimit 3
+CategoryTheory.Limits.Types.hasLimit 3
+CategoryTheory.Limits.Types.hasColimitsOfShape 3
+CategoryTheory.Limits.Types.hasLimitsOfShape 3
+CategoryTheory.Functor.instSmallColimitType 3
+AddCommGrpCat.instSmallQuot 2
+AddCommGrpCat.hasColimit 3
+AddCommGrpCat.hasColimitsOfShape 3
+MonCat.FilteredColimits.forget_preservesFilteredColimits 0
+AddMonCat.FilteredColimits.forget_preservesFilteredColimits 0
+MonCat.FilteredColimits.* 2
+AddMonCat.FilteredColimits.* 2
