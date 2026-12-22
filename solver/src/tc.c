@@ -1672,10 +1672,16 @@ static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i
 /* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
    arguments are there: the same at every stage. Not functions, instances or statements */
 static bool stageVal(CDecl *d) {
+  /* MLCHECK_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
+     (Module.rank: a supremum of cardinals bounded by the module's) */
+  static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
+  if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
   static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
   while (t->kind == K_APP) t = t->u.c.a;
+  /* a relation between such elements, named .._op (ops.py): also the same at every stage */
+  if (t->kind == K_SORT && lv_isZeroL(t->u.l)) { const char *nm = name_str(d->selfName); size_t l = strlen(nm); return l > 3 && strcmp(nm + l - 3, "_op") == 0; }
   return t->kind == K_CONST && stageTy(t->x);
 }
 static void cumCompute(CDecl *d) {
