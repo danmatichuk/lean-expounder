@@ -936,14 +936,18 @@ static void seedNote(int u) {
 /* the unknowns of a type that can become seed parameters: those of its sorts (with the Lean level of the
    sort) and those given for the seed parameters of its constants (no Lean level); not the unknowns of other
    level arguments, which follow from these */
+bool tc_monoTy(CDecl *d);
+static bool seedConsts = false;   /* MLCHECK_RL_POLYFOR: the levels of the structures in the type that grow with the stage, not the sorts */
 static void seedTerm(Term *t, IMap *seen) {
   uint64_t v;
   if (!t || !t->pad || im_find(seen, t->id, &v)) return;
   im_insert(seen, t->id, 1);
+  if (t->kind == K_SORT && seedConsts) return;
   if (t->kind == K_SORT) { seedCur = lv_lean(t->u.l); lv_unknowns(t->u.l, seedNote); return; }
   if (t->kind == K_CONST) {
     CDecl *d = lookup(t->x);
     if (d && d->nseeds > 0 && t->u.ls->n == d->nlps) { seedCur = NULL; for (int k = d->nlps - d->nseeds; k < d->nlps; k++) lv_unknowns(t->u.ls->l[k], seedNote); }
+    else if (seedConsts && d && tc_monoTy(d)) for (int k = 0; k < t->u.ls->n; k++) if (d->mono[k] && !(d->cumState == 2 && k < d->cumN && d->cum[k])) { seedCur = NULL; lv_unknowns(t->u.ls->l[k], seedNote); }
     return;
   }
   if (t->kind == K_VAR) { seedTerm(varTy(t), seen); return; }
@@ -1000,14 +1004,18 @@ static void rl_close(void) {
   static int polyThm = 0;
   if (poly < 0) { poly = getenv("MLCHECK_RL_POLY") ? 1 : 0; polyThm = poly && strcmp(getenv("MLCHECK_RL_POLY"), "thm") == 0; const char *e = getenv("MLCHECK_RL_MAXSEEDS"); if (e) maxSeeds = atoi(e); if (maxSeeds > 48) maxSeeds = 48; }
   int seeds[48]; int ns = 0;
-  if (poly && nrlAdded > 0) {
+  /* MLCHECK_RL_POLYFOR=<prefix>,...: these declarations keep their free heights as level parameters of their own */
+  static const char *pf; static int pfi = 0; if (!pfi) { pfi = 1; pf = getenv("MLCHECK_RL_POLYFOR"); if (pf && maxSeeds > 48) maxSeeds = 48; }
+  bool named = false;
+  if (pf) for (const char *q = pf; *q && !named; ) { size_t l = strcspn(q, ","); const char *nm = rlFirst; if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || nm[l] == '.')) named = true; q += l; if (*q == ',') q++; }
+  if ((poly || named) && nrlAdded > 0) {
     bool ok = true;
     for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
     /* MLCHECK_RL_POLY=thm: theorems only. Their constants occur in proofs, not in types, so the seeds of one
        declaration never become unknowns in the type of another. */
-    if (polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
+    if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
     if (ok) {
-      nseedSeen = 0;
+      nseedSeen = 0; seedConsts = named;
       for (int i = 0; i < nrlAdded; i++) {
         /* not the sort a type former ends in: that one follows from the rest */
         IMap seen; im_init(&seen, 256);
@@ -1080,6 +1088,7 @@ static void rl_close(void) {
     }
     g_padConsts = nrlAdded > 1;
   }
+  if (named) printf("    %s: %d level parameters added\n", rlFirst, bad ? 0 : ns);
   if (!bad && ns == 0 && !getenv("MLCHECK_RL_NOWIDEN")) for (int i = 0; i < nrlAdded; i++) if (!rlGroup || rlAdded[i]->kind == C_CTOR) rl_widen(rlAdded[i], rlAdded[i]->ty);
   bool show = false; { const char *dn = getenv("MLCHECK_RL_SHOW"); show = dn && strcmp(dn, rlFirst) == 0; }
   for (int i = 0; i < nrlAdded; i++) {
@@ -1743,16 +1752,18 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   /* MLCHECK_RL_ALT=1: heights that do not fit: the declaration again, comparing by definitions first */
   static int alt = -1; if (alt < 0) alt = getenv("MLCHECK_RL_ALT") ? 1 : 0;
   if (alt && rl_on && !rlGroup && out == O_OK && nrlAdded == 1 && rlAdded[0]->kind != C_QUOT) {
-    Str q; str_init(&q); int bad = rl_solve(&q); str_free(&q);
-    if (bad) {
-      extern bool rl_alt; long stm = rlStmtMark;
+    extern bool rl_alt, rl_mono;
+    /* definitions first; structures as subsets of themselves at a higher stage; both */
+    static const struct { bool alt, mono; const char *nm; } ways[] = { {true, false, "definitions first"}, {true, true, "definitions first, structures grow"}, {false, true, "structures grow"} };
+    for (int w = 0; w < 3; w++) {
+      Str q; str_init(&q); int bad = rl_solve(&q); str_free(&q);
+      if (!bad) { if (w > 0) printf("    %s: fits, comparing %s (%.2f s)\n", c->name, ways[w - 1].nm, now_sec() - t0); break; }
       nrlAdded = 0; rlStmtMark = -1; rlFile = f;
       certFlush(false); expFlush(false);
       clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); rl_begin();
       g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0;
-      rl_alt = true; OutKind o2 = attempt(c, idxs, nidx); rl_alt = false;
-      printf("    %s: ALT attempt: %s (%.2f s)\n", c->name, o2 == O_OK ? "checked" : o2 == O_TIMEDOUT ? "timeout" : "failed", now_sec() - t0);
-      out = o2; (void)stm;
+      rl_alt = ways[w].alt; rl_mono = ways[w].mono; out = attempt(c, idxs, nidx); rl_alt = rl_mono = false;
+      if (out != O_OK || nrlAdded != 1) { printf("    %s: attempt with %s: not checked\n", c->name, ways[w].nm); break; }
     }
   }
   double dt = now_sec() - t0;

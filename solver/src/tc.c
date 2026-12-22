@@ -476,8 +476,8 @@ Level *sortOf(Term *t) {
 }
 /* an inferred type against an expected one. Relevelling: sorts are cumulative and the codomain of a
    function type is covariant, the constraint on the heights is logged; otherwise defeq. */
-bool rl_alt = false;
-static bool stageTy(int c);
+bool rl_alt = false, rl_mono = false;   /* rl_mono: structures as subsets of themselves at a higher stage (monoSub) */
+static int monoSub(Term *wi, Term *we);
 bool subtypeT(Term *inf, Term *exp) {
   if (!rl_on) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -489,15 +489,7 @@ bool subtypeT(Term *inf, Term *exp) {
     if (lv_hgt(a) != lv_hgt(b)) rl_log(1, lv_hgt(a), lv_hgt(b));
     return true;
   }
-  if (wi->kind == K_CONST && we->kind == K_CONST && wi->x == we->x && stageTy(wi->x)) {
-    for (int i = 0; i < wi->u.ls->n; i++) {
-      Level *a = wi->u.ls->l[i], *b = we->u.ls->l[i];
-      if (a == b) continue;
-      if (!lv_eq_quiet(a, b)) return false;
-      if (lv_hgt(a) != lv_hgt(b)) rl_log(1, lv_hgt(a), lv_hgt(b));
-    }
-    return true;
-  }
+  { int q = monoSub(wi, we); if (q >= 0) return q; }
   if (wi->kind == K_PI && we->kind == K_PI) {
     if (!defeq(varTy(we->u.c.a), varTy(wi->u.c.a))) return false;
     Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
@@ -616,6 +608,30 @@ static Term *instSort(Term *t, Term *declared) {
   if (!ok) return NULL;
   return mkSort(lv_dual(lv_lean(declared->u.l), hgt));
 }
+/* v occurs in t outside proofs (a proof is 0 in the model): what makes a function type dependent in the stage rule */
+static bool occIn(IMap *seen, int32_t x, Term *t) {
+  if (!fvs_member(x, t->fvs)) return false;
+  if (t->kind == K_VAR) return true;
+  if (im_find(seen, t->id, NULL)) return false;
+  im_insert(seen, t->id, 1);
+  if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_PROJ || t->kind == K_LET) && isProof(t)) return false;
+  switch (t->kind) {
+    case K_APP: return occIn(seen, x, t->u.c.a) || occIn(seen, x, t->u.c.b);
+    case K_PROJ: return occIn(seen, x, t->u.pj.e);
+    case K_LAM: case K_PI: case K_LET: {
+      Term *w = t->u.c.a;
+      return occIn(seen, x, varTy(w)) || (varValOpt(w) && occIn(seen, x, varValOpt(w))) || occIn(seen, x, t->u.c.b);
+    }
+    default: return true;
+  }
+}
+bool tc_occurs(Term *v, Term *t) {
+  if (!fvs_member(varId(v), t->fvs)) return false;
+  static int old = -1; if (old < 0) old = getenv("MLCHECK_RL_OCCPROOF") ? 1 : 0;
+  if (old) return true;
+  if (isProof(v)) return false;
+  IMap seen; im_init(&seen, 16); bool r = occIn(&seen, varId(v), t); im_free(&seen); return r;
+}
 static Term *infer0(Term *t) {
   switch (t->kind) {
     case K_SORT: return mkSort(lv_succ(t->u.l));
@@ -637,7 +653,7 @@ static Term *infer0(Term *t) {
     case K_PI: {
       Level *a = sortOf(tyOf(varTy(t->u.c.a)));
       Level *b = sortOf(tyOf(t->u.c.b));
-      return mkSort(lv_pi2(a, b, fvs_member(varId(t->u.c.a), t->u.c.b->fvs)));
+      return mkSort(lv_pi2(a, b, rl_on && !lv_isZeroL(b) ? tc_occurs(t->u.c.a, t->u.c.b) : fvs_member(varId(t->u.c.a), t->u.c.b->fvs)));
     }
     case K_LET: return inst1(tyOf(t->u.c.b), t->u.c.a, varVal(t->u.c.a));
     case K_LIT: return natTy();
@@ -1639,6 +1655,7 @@ static int cumPrefix(CDecl *d, int selfArity, Term *t, int kind, int max) {
   return last;
 }
 /* is nm, or a name in its namespace (exact: only nm), in the comma-separated list q */
+static int cumulMode(void);
 static bool nameIn(const char *q, const char *nm, bool exact) {
   if (!q) return false;
   while (*q) {
@@ -1711,6 +1728,75 @@ static void cumCompute(CDecl *d) {
   if (!fi) { fi = 1; force = getenv("MLCHECK_CUM_FORCE"); }
   if (force && d->selfName >= 0 && nameIn(force, name_str(d->selfName), false)) { memset(d->cum, 1, n ? n : 1); d->cumArity = 0; }
   if (stageVal(d)) { memset(d->cum, 1, n ? n : 1); d->cumArity = piLen(d->ty); }
+}
+/* A structure whose elements at a lower stage are elements at a higher one (CommRingCat: a carrier in Type u with
+   its operations): mono[j] if level parameter j occurs in the fields' types only as (or in) the sort that a
+   field's type is or ends in, under domains that do not depend on it, or in cumulative places, or as such a
+   place of another structure of the kind. Its instances at two levels are compared by <= where an inferred
+   type meets the expected one. MLCHECK_CUM_MONO=0: off */
+static bool monoOn(void) { static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_CUM_MONO"); on = !(e && strcmp(e, "0") == 0); } return on; }
+static void monoCompute(CDecl *d) {
+  if (d->monoState) return;
+  d->monoState = 1; int n = d->nlps;
+  uint8_t *bad = xcalloc(n ? n : 1, 1);
+  if (d->kind != C_IND || d->isRec || d->ni != 0 || !monoOn()) memset(bad, 1, n ? n : 1);
+  else {
+    cumCompute(d);
+    CumCtx c; c.self = d; c.bad = bad; c.selfArity = 0; im_init(&c.seen, 64); im_init(&c.used, 64);
+    int cn = c.self->cumN; c.self->cumN = n;
+    /* the parameters' own types: the arguments are elements of them at both levels anyway */
+    for (int q = 0; q < d->nctors; q++) {
+      CDecl *cd = lookup(d->ctors[q]);
+      if (!cd || !cd->ty || cd->nlps != n) { memset(bad, 1, n ? n : 1); break; }
+      Term *t = cd->ty;
+      for (int k = 0; k < d->np && t->kind == K_PI; k++) t = t->u.c.b;
+      for (; t->kind == K_PI; t = t->u.c.b) {
+        Term *f = varTy(t->u.c.a);
+        while (f->kind == K_PI) { cumTerm(&c, varTy(f->u.c.a)); f = f->u.c.b; }
+        if (f->kind == K_SORT) continue;
+        int na = 0; Term *h = f; while (h->kind == K_APP) { h = h->u.c.a; na++; }
+        CDecl *hd = h->kind == K_CONST ? lookup(h->x) : NULL;
+        if (hd && hd != d) monoCompute(hd);
+        if (hd && hd != d && hd->monoState == 2) {
+          cumCompute(hd);
+          for (int j = 0; j < h->u.ls->n; j++) if (!hd->mono[j] && !(hd->cumState == 2 && na >= hd->cumArity && j < hd->cumN && hd->cum[j])) cumMark(h->u.ls->l[j], d->lps, n, bad);
+          for (h = f; h->kind == K_APP; h = h->u.c.a) cumTerm(&c, h->u.c.b);
+        } else cumTerm(&c, f);
+      }
+    }
+    c.self->cumN = cn; im_free(&c.seen); im_free(&c.used);
+  }
+  if (d->selfName >= 0 && stageTy(d->selfName)) memset(bad, 0, n ? n : 1);
+  d->mono = xmalloc(n ? n : 1); for (int j = 0; j < n; j++) d->mono[j] = !bad[j];
+  free(bad); d->monoState = 2;
+}
+/* some level of the type is such a one, and not one it does not depend on at all */
+bool tc_monoTy(CDecl *d) {
+  if (d->kind != C_IND) return false;
+  monoCompute(d); cumCompute(d);
+  for (int j = 0; j < d->nlps; j++) if (d->mono[j] && !(d->cumState == 2 && j < d->cumN && d->cum[j])) return true;
+  return false;
+}
+/* two instances of such a type as inferred and expected type: 1 a subset (constraints logged), 0 not, -1 not of the kind */
+static int monoSub(Term *wi, Term *we) {
+  Term *a = wi, *b = we; int na = 0;
+  for (; a->kind == K_APP && b->kind == K_APP; a = a->u.c.a, b = b->u.c.a) na++;
+  if (a->kind != K_CONST || b->kind != K_CONST || a->x != b->x || a == b || a->u.ls->n != b->u.ls->n || cumulMode() != 1) return -1;
+  CDecl *d = lookup(a->x); if (!d || (!rl_mono && !stageTy(a->x))) return -1;
+  monoCompute(d); cumCompute(d);
+  bool some = false;
+  for (int i = 0; i < a->u.ls->n; i++) if (d->mono[i] && a->u.ls->l[i] != b->u.ls->l[i]) some = true;
+  if (!some) return -1;
+  long m = rl_mark();
+  for (int i = 0; i < a->u.ls->n; i++) {
+    Level *x = a->u.ls->l[i], *y = b->u.ls->l[i];
+    if (x == y) continue;
+    if (!lv_eq_quiet(x, y)) { rl_undo(m); return 0; }
+    if (d->mono[i]) { rl_site = a->x; if (lv_hgt(x) != lv_hgt(y)) rl_log(1, lv_hgt(x), lv_hgt(y)); }
+    else if (!(d->cumState == 2 && na >= d->cumArity && i < d->cumN && d->cum[i])) { rl_site = a->x; if (!lv_eq(x, y)) { rl_undo(m); return 0; } }
+  }
+  for (a = wi, b = we; a->kind == K_APP; a = a->u.c.a, b = b->u.c.a) if (!defeq(b->u.c.b, a->u.c.b)) { rl_undo(m); return -1; }
+  return 1;
 }
 static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment: every place); else 1 (the analysis) */
   static int m = -1;

@@ -296,7 +296,7 @@ typedef struct CDecl {
   /* relevelling */ int rlArity;   /* the leading binders of ty, plus one; 0: not counted */
   /* relevelling */ uint8_t *meets; int nmeets;   /* per leading binder: a type variable that meets a type constructor variable of the signature */
   /* relevelling */ uint8_t *plain;   /* per level parameter of a type former: only in the sorts of its plain type arguments and of its result; NULL: not computed */
-  /* relevelling */ uint8_t *cum, *irr; int nirr; int cumN, cumArity, cumState;   /* stage model: cumulative level parameters (see cumOf in tc.c) */
+  /* relevelling */ uint8_t *cum, *irr, *mono; int nirr, monoState; int cumN, cumArity, cumState;   /* stage model: cumulative level parameters (see cumOf in tc.c) */
   /* relevelling */ uint8_t *sortLike;   /* per level parameter: occurs outside a successor; NULL: not computed */
 } CDecl;
 CDecl *lookup(int c);
