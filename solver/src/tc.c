@@ -1545,6 +1545,7 @@ static bool cumRel(void) { static int on = -1; if (on < 0) { const char *e = get
 static bool cumIrr(CDecl *d, int i) {
   if (!cumRel() || !d) return false;
   if (d->kind == C_THM) return true;
+  if (d->kind == C_REC && d->k && (i < d->np + d->nmot || (i >= d->np + d->nmot + d->nmin && i <= d->np + d->nmot + d->nmin + d->ni))) return true;   /* Eq.rec: its minor premise */
   if (d->kind == C_REC) return i >= d->np && i < d->np + d->nmot;
   if (d->kind == C_QUOT) return d->quot == 2 && (i == 2 || i == 4);
   return d->cumState == 2 && d->irr && i < d->nirr && d->irr[i];

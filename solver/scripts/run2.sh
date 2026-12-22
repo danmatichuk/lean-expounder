@@ -2,7 +2,7 @@
 # run.sh <tag> <seconds>: one solver run at low priority; arena limit from MLCHECK_HEAP_MB, watchdog by PID at WD_KB (default 9 GB) or under 8 GB free RAM
 tag=$1; to=$2; cp -n mlcheck18.exe mlc_$tag.exe
 export MLCHECK_OUT=$PWD/$tag.tsv MLCHECK_HEAP_MB=${MLCHECK_HEAP_MB:-7000} MLCHECK_NEEDED=${NEEDED:-$PWD/needed.txt} MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1
-./mlc_$tag.exe ${LIST:-all.list} > $tag.out 2>&1 & p=$!; w=$(cat /proc/$p/winpid); echo $w > $tag.pid
+./mlc_$tag.exe ${LIST:-all.list} > $tag.out 2>&1 & p=$!; sleep 2; w=$(cat /proc/$p/winpid); echo $w > $tag.pid
 powershell -NoProfile -Command "(Get-Process -Id $w).PriorityClass='BelowNormal'"
 t0=$SECONDS
 while kill -0 $p 2>/dev/null; do
