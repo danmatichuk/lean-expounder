@@ -476,6 +476,8 @@ Level *sortOf(Term *t) {
 }
 /* an inferred type against an expected one. Relevelling: sorts are cumulative and the codomain of a
    function type is covariant, the constraint on the heights is logged; otherwise defeq. */
+bool rl_alt = false;
+static bool stageTy(int c);
 bool subtypeT(Term *inf, Term *exp) {
   if (!rl_on) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -485,6 +487,15 @@ bool subtypeT(Term *inf, Term *exp) {
     if (a == b) return true;
     if (!lv_eq_quiet(a, b)) return false;
     if (lv_hgt(a) != lv_hgt(b)) rl_log(1, lv_hgt(a), lv_hgt(b));
+    return true;
+  }
+  if (wi->kind == K_CONST && we->kind == K_CONST && wi->x == we->x && stageTy(wi->x)) {
+    for (int i = 0; i < wi->u.ls->n; i++) {
+      Level *a = wi->u.ls->l[i], *b = we->u.ls->l[i];
+      if (a == b) continue;
+      if (!lv_eq_quiet(a, b)) return false;
+      if (lv_hgt(a) != lv_hgt(b)) rl_log(1, lv_hgt(a), lv_hgt(b));
+    }
     return true;
   }
   if (wi->kind == K_PI && we->kind == K_PI) {
@@ -1627,6 +1638,29 @@ static int cumPrefix(CDecl *d, int selfArity, Term *t, int kind, int max) {
   free(tmp);
   return last;
 }
+/* is nm, or a name in its namespace (exact: only nm), in the comma-separated list q */
+static bool nameIn(const char *q, const char *nm, bool exact) {
+  if (!q) return false;
+  while (*q) {
+    size_t l = strcspn(q, ",");
+    if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || (!exact && nm[l] == '.'))) return true;
+    q += l; if (*q == ',') q++;
+  }
+  return false;
+}
+/* MLCHECK_CUM_STAGETY=<names>: types whose sets grow with the stage as the sorts do (Cardinal: with quotient
+   representatives of least rank, qmk_stage and quotS_stage in CIC_Quot.thy): a subset where an inferred type
+   meets the expected one, different types elsewhere */
+static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
+/* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
+   arguments are there: the same at every stage. Not functions, instances or statements */
+static bool stageVal(CDecl *d) {
+  static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
+  if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
+  Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
+  while (t->kind == K_APP) t = t->u.c.a;
+  return t->kind == K_CONST && stageTy(t->x);
+}
 static void cumCompute(CDecl *d) {
   if (d->cumState) return;
   d->cumState = 1;
@@ -1675,14 +1709,8 @@ static void cumCompute(CDecl *d) {
   /* experiment: MLCHECK_CUM_FORCE=<prefix>,... : every place of a definition or type with such a name is cumulative */
   static const char *force; static int fi = 0;
   if (!fi) { fi = 1; force = getenv("MLCHECK_CUM_FORCE"); }
-  if (force && d->selfName >= 0) {
-    const char *nm = name_str(d->selfName);
-    for (const char *q = force; *q; ) {
-      size_t l = strcspn(q, ",");
-      if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || nm[l] == '.')) { memset(d->cum, 1, n ? n : 1); d->cumArity = 0; }
-      q += l; if (*q == ',') q++;
-    }
-  }
+  if (force && d->selfName >= 0 && nameIn(force, name_str(d->selfName), false)) { memset(d->cum, 1, n ? n : 1); d->cumArity = 0; }
+  if (stageVal(d)) { memset(d->cum, 1, n ? n : 1); d->cumArity = piLen(d->ty); }
 }
 static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment: every place); else 1 (the analysis) */
   static int m = -1;
@@ -1692,7 +1720,7 @@ static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment
 /* relevelling, second attempt at a unit whose heights do not fit (rl_alt): two applications of a
    constant at different heights are compared by their definitions first, and only then by
    asking for equal heights; rl_altStrict: the comparison of heads that would ask for them fails */
-bool rl_alt = false; static bool rl_altStrict = false;
+static bool rl_altStrict = false;
 static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   int n = a->n < b->n ? a->n : b->n;
   int m = rl_on ? cumulMode() : 0;
@@ -1735,6 +1763,60 @@ static void certHeadArgs(Term *t, Term *s, Spine xs, Spine ys) {
   int nums[2] = { xs.n, k };
   cert_eq("cumApp", t, s, P.v, P.n, NULL, 0, nums, 2);
 }
+/* equal but for heights; *req: a place that is not cumulative has different ones */
+static bool eqUpTo(IMap *seen, Term *t, Term *s, bool *req) {
+  if (t == s) return true;
+  if (t->kind != s->kind) return false;
+  uint64_t key = pair_key(t->id, s->id), v;
+  if (im_find(seen, key, &v)) return v != 0;
+  bool r = false;
+  switch (t->kind) {
+    case K_SORT: r = lv_eq_quiet(t->u.l, s->u.l); if (r) *req = true; break;
+    case K_CONST: case K_APP: {
+      int n = 0; Term *a = t, *b = s;
+      for (; a->kind == K_APP && b->kind == K_APP; a = a->u.c.a, b = b->u.c.a) n++;
+      if (a->kind != b->kind) break;
+      if (a->kind == K_CONST) {
+        if (a->x != b->x || a->u.ls->n != b->u.ls->n) break;
+        CDecl *d = lookup(a->x); if (d) cumCompute(d);
+        bool ok = true;
+        for (int i = 0; ok && i < a->u.ls->n; i++) {
+          if (a->u.ls->l[i] == b->u.ls->l[i]) continue;
+          ok = lv_eq_quiet(a->u.ls->l[i], b->u.ls->l[i]);
+          if (!(d && d->cumState == 2 && n >= d->cumArity && (i < d->cumN ? d->cum[i] : d->kind == C_THM))) *req = true;
+        }
+        if (!ok) break;
+      } else if (!eqUpTo(seen, a, b, req)) break;
+      r = true;
+      for (a = t, b = s; r && a->kind == K_APP; a = a->u.c.a, b = b->u.c.a) r = eqUpTo(seen, a->u.c.b, b->u.c.b, req);
+      break;
+    }
+    case K_PROJ: r = t->x == s->x && eqUpTo(seen, t->u.pj.e, s->u.pj.e, req); break;
+    default: r = false; break;
+  }
+  im_insert(seen, key, r);
+  return r;
+}
+static bool upTo(Term *t, Term *s, bool *req) { *req = false; if (t == s) return true; IMap m; im_init(&m, 16); bool r = eqUpTo(&m, t, s, req); im_free(&m); return r; }
+static int nEqName = -1;
+/* second attempt: the value does not depend on argument j (the type of an equation, what cumIrr finds) and
+   the two arguments differ in heights only */
+static bool irrArg(CDecl *d, int j, Term *a, Term *b) {
+  if (!rl_alt || !d || a == b) return false;
+  if (nEqName < 0) nEqName = name_intern("Eq");
+  bool q;
+  if (!((d->selfName == nEqName && j == 0) || (d->kind == C_DEF && (cumCompute(d), cumIrr(d, j))))) return false;
+  return upTo(a, b, &q);
+}
+/* some argument that counts needs equal heights at a place that is not cumulative */
+static bool argsNeedHeights(Term *t, Term *s) {
+  size_t m = smark(); Spine xs = spine(t), ys = spine(s); bool r = false;
+  if (xs.h->kind == K_CONST && xs.n == ys.n) {
+    CDecl *d = lookup(xs.h->x);
+    for (int j = 0; !r && j < xs.n; j++) { bool q; if (!irrArg(d, j, xs.args[j], ys.args[j]) && upTo(xs.args[j], ys.args[j], &q) && q) r = true; }
+  }
+  srelease(m); return r;
+}
 static bool sameHeadArgs_0(Term *t, Term *s);
 /* relevelling: the height constraints of a failed attempt are dropped */
 static bool sameHeadArgs(Term *t, Term *s) { long rlm = rl_mark(); bool r = sameHeadArgs_0(t, s); if (!r) rl_undo(rlm); return r; }
@@ -1744,7 +1826,8 @@ static bool sameHeadArgs_0(Term *t, Term *s) {
   bool r = false;
   if (xs.h->kind == K_CONST && ys.h->kind == K_CONST) {
     r = xs.h->x == ys.h->x && xs.n == ys.n && levelsEqC(xs.h, xs.n, xs.h->u.ls, ys.h->u.ls);
-    for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+    CDecl *hd = lookup(xs.h->x);
+    for (int j = 0; r && j < xs.n; j++) r = irrArg(hd, j, xs.args[j], ys.args[j]) || defeq(xs.args[j], ys.args[j]);
     if (r && cert_on) {
       if (xs.h == ys.h || !rl_on || !cumulMode()) ok0("levels", xs.h, ys.h);
       certHeadArgs(t, s, xs, ys);
@@ -1777,7 +1860,7 @@ static bool lazyDelta(Term *t, Term *s) {
   if (hs < ht) return stepL(t, s);
   if (rl_alt && argsFirst(ht, t, s)) {
     bool was = rl_altStrict; rl_altStrict = true; bool r = sameHeadLevels(t, s); rl_altStrict = was;
-    if (r) return sameHeadArgs(t, s) || stepBoth(t, s);
+    if (r && !argsNeedHeights(t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
     long rlm = rl_mark(); if (stepBoth(t, s)) return true; rl_undo(rlm);
     return sameHeadArgs(t, s);
   }
@@ -1809,7 +1892,8 @@ static bool appEq_0(Term *t, Term *s) {
   bool cum = rl_on && (!cert_on || cumulMode()) && xs.n == ys.n && xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x
              && xs.h != ys.h && levelsEqC(xs.h, xs.n, xs.h->u.ls, ys.h->u.ls);
   bool r = xs.n == ys.n && (cum || defeq(xs.h, ys.h));
-  for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+  CDecl *hd = xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x ? lookup(xs.h->x) : NULL;
+  for (int j = 0; r && j < xs.n; j++) r = irrArg(hd, j, xs.args[j], ys.args[j]) || defeq(xs.args[j], ys.args[j]);
   if (r && cert_on) {
     if (cum) certHeadArgs(t, s, xs, ys);
     else {
