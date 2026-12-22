@@ -914,7 +914,7 @@ int rl_solve_parts(void (*bad)(int owner, const char *msg)) {
     bool failed = false;
     if (cyc) {
       long key = partKey[ord[lo]];
-      { const char *e = getenv("MLCHECK_RL_BLAME"); if (e && cons[ord[lo]].owner >= 0 && strcmp(e, name_str(cons[ord[lo]].owner)) == 0) rl_blame(); }
+      { const char *e = getenv("MLCHECK_RL_BLAME"); if (e && (strcmp(e, "all") == 0 || (cons[ord[lo]].owner >= 0 && strcmp(e, name_str(cons[ord[lo]].owner)) == 0))) rl_blame(); }
       for (int u = 0; u < nunk; u++) if (ufFind(u) == key) { sol[u].n = 0; solLevel[u] = lv_zero; }
       im_clear(&applyMemo);
       failed = true; str_add(&rep, " heights grow without bound; [");

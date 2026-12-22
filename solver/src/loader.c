@@ -992,7 +992,7 @@ static void rl_close(void) {
   Str rep; str_init(&rep);
   bool parts = mono_on && (rlGroup || nrlAdded != 1);
   nrlPartOwners = 0;
-  { const char *dn = getenv("MLCHECK_RL_DUMP"); rl_wantBlame = dn && strcmp(dn, rlFirst) == 0; }
+  { const char *dn = getenv("MLCHECK_RL_DUMP"); rl_wantBlame = (dn && strcmp(dn, rlFirst) == 0) || getenv("MLCHECK_RL_BLAME"); }
   /* MLCHECK_RL_POLY: height polymorphism. The unknowns of the unit's types that nothing bounds from above
      become new level parameters of its declarations (each use chooses them); if the constraints do not
      hold for all values of them, the plain least solution is taken as before. */
@@ -1739,6 +1739,21 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
       out = O_OK;
     } else { cfg.retryFail++; out = o2; }
     free(m);
+  }
+  /* MLCHECK_RL_ALT=1: heights that do not fit: the declaration again, comparing by definitions first */
+  static int alt = -1; if (alt < 0) alt = getenv("MLCHECK_RL_ALT") ? 1 : 0;
+  if (alt && rl_on && !rlGroup && out == O_OK && nrlAdded == 1 && rlAdded[0]->kind != C_QUOT) {
+    Str q; str_init(&q); int bad = rl_solve(&q); str_free(&q);
+    if (bad) {
+      extern bool rl_alt; long stm = rlStmtMark;
+      nrlAdded = 0; rlStmtMark = -1; rlFile = f;
+      certFlush(false); expFlush(false);
+      clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); rl_begin();
+      g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0;
+      rl_alt = true; OutKind o2 = attempt(c, idxs, nidx); rl_alt = false;
+      printf("    %s: ALT attempt: %s (%.2f s)\n", c->name, o2 == O_OK ? "checked" : o2 == O_TIMEDOUT ? "timeout" : "failed", now_sec() - t0);
+      out = o2; (void)stm;
+    }
   }
   double dt = now_sec() - t0;
   g_has_deadline = false;

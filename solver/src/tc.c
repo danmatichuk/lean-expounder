@@ -1633,6 +1633,10 @@ static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment
   if (m < 0) { const char *e = getenv("MLCHECK_RL_CUMUL"); m = !e ? 0 : strcmp(e, "all") == 0 ? 2 : 1; }
   return m;
 }
+/* relevelling, second attempt at a unit whose heights do not fit (rl_alt): two applications of a
+   constant at different heights are compared by their definitions first, and only then by
+   asking for equal heights; rl_altStrict: the comparison of heads that would ask for them fails */
+bool rl_alt = false; static bool rl_altStrict = false;
 static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   int n = a->n < b->n ? a->n : b->n;
   int m = rl_on ? cumulMode() : 0;
@@ -1645,6 +1649,7 @@ static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
       fprintf(stderr, "[noncum] %s slot %d args %d arity %d kind %d state %d\n", name_str(h->x), i, nargs, d0 ? d0->cumArity : -1, d0 ? d0->kind : -1, d0 ? d0->cumState : -1);
     }
     if (quiet && a->l[i] != b->l[i] && getenv("MLCHECK_CUMDEBUG")) fprintf(stderr, "[cum] %s slot %d args %d kind %d\n", name_str(h->x), i, nargs, lookup(h->x) ? lookup(h->x)->kind : -1);
+    if (!quiet) { if (rl_altStrict && lv_hgt(a->l[i]) != lv_hgt(b->l[i])) return false; rl_site = h->x; }
     if (!(quiet ? lv_eq_quiet(a->l[i], b->l[i]) : lv_eq(a->l[i], b->l[i]))) return false;
   }
   return a->n == b->n;
@@ -1692,6 +1697,11 @@ static bool sameHeadArgs_0(Term *t, Term *s) {
   srelease(m);
   return r;
 }
+static bool sameHeadLevels(Term *t, Term *s) {
+  size_t m = smark(); Spine xs = spine(t), ys = spine(s); long rlm = rl_mark();
+  bool r = !(xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x) || xs.n != ys.n || levelsEqC(xs.h, xs.n, xs.h->u.ls, ys.h->u.ls);
+  rl_undo(rlm); srelease(m); return r;
+}
 static bool stepBoth(Term *t, Term *s) { Term *t2 = unfold(t); Term *s2 = unfold(s); return step(t2, s2) && okVia(t, s, t2, s2); }
 static bool stepL(Term *t, Term *s) { Term *t2 = unfold(t); return step(t2, s) && okVia(t, s, t2, s); }
 static bool stepR(Term *t, Term *s) { Term *s2 = unfold(s); return step(t, s2) && okVia(t, s, t, s2); }
@@ -1709,6 +1719,12 @@ static bool lazyDelta(Term *t, Term *s) {
   if (!dt && ds) return stepR(t, s);
   if (ht < hs) return stepR(t, s);
   if (hs < ht) return stepL(t, s);
+  if (rl_alt && argsFirst(ht, t, s)) {
+    bool was = rl_altStrict; rl_altStrict = true; bool r = sameHeadLevels(t, s); rl_altStrict = was;
+    if (r) return sameHeadArgs(t, s) || stepBoth(t, s);
+    long rlm = rl_mark(); if (stepBoth(t, s)) return true; rl_undo(rlm);
+    return sameHeadArgs(t, s);
+  }
   if (argsFirst(ht, t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
   return stepBoth(t, s);
 }
