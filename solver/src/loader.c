@@ -1828,7 +1828,14 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
       clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); rl_begin();
       g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0;
       rl_alt = ways[w].alt; rl_mono = ways[w].mono; out = attempt(c, idxs, nidx); rl_alt = rl_mono = false;
-      if (out != O_OK || nrlAdded != 1) { printf("    %s: attempt with %s: not checked\n", c->name, ways[w].nm); break; }
+      if (out != O_OK || nrlAdded != 1) {
+        /* the first attempt once more: its declaration went with the terms */
+        printf("    %s: attempt with %s: not checked\n", c->name, ways[w].nm);
+        nrlAdded = 0; rlStmtMark = -1; rlFile = f; certFlush(false); expFlush(false);
+        clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); rl_begin();
+        g_deadline = now_sec() + 4 * cfg.declTime; cfg.declNodes = 0;
+        out = attempt(c, idxs, nidx); break;
+      }
     }
   }
   double dt = now_sec() - t0;

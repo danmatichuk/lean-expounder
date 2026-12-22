@@ -9,7 +9,37 @@ CategoryTheory.Functor.instSmallColimitType 3
 AddCommGrpCat.instSmallQuot 2
 AddCommGrpCat.hasColimit 3
 AddCommGrpCat.hasColimitsOfShape 3
-MonCat.FilteredColimits.forget_preservesFilteredColimits 0
+CategoryTheory.Limits.HasColimits 1 CategoryTheory.Category
+CategoryTheory.Limits.HasLimits 1 CategoryTheory.Category
+CategoryTheory.Limits.HasFilteredColimits 1 CategoryTheory.Category
+CategoryTheory.Limits.PreservesColimits 3 CategoryTheory.Category
+CategoryTheory.Limits.PreservesLimits 3 CategoryTheory.Category
+CategoryTheory.Limits.ReflectsColimits 3 CategoryTheory.Category
+CategoryTheory.Limits.ReflectsLimits 3 CategoryTheory.Category
+CategoryTheory.Limits.PreservesFilteredColimits 3 CategoryTheory.Category
+AddCommGrpCat.FilteredColimits.forget_preservesFilteredColimits 0
+AddCommGrpCat.FilteredColimits.forget₂AddGroup_preservesFilteredColimits 0
+AddGrpCat.FilteredColimits.forget_preservesFilteredColimits 0
+AddGrpCat.FilteredColimits.forget₂AddMon_preservesFilteredColimits 0
 AddMonCat.FilteredColimits.forget_preservesFilteredColimits 0
-MonCat.FilteredColimits.* 2
-AddMonCat.FilteredColimits.* 2
+CommRingCat.FilteredColimits.forget_preservesFilteredColimits 0
+CommRingCat.FilteredColimits.forget₂Ring_preservesFilteredColimits 0
+MonCat.FilteredColimits.forget_preservesFilteredColimits 0
+RingCat.FilteredColimits.forget_preservesFilteredColimits 0
+RingCat.FilteredColimits.forget₂SemiRing_preservesFilteredColimits 0
+RingCat.FilteredColimits.instPreservesFilteredColimitsAddCommGrpCatForget₂RingHomCarrierAddMonoidHomCarrier 0
+SemiRingCat.FilteredColimits.forget_preservesFilteredColimits 0
+SemiRingCat.FilteredColimits.forget₂Mon_preservesFilteredColimits 0
+MonCat.FilteredColimits.* 2 3
+AddMonCat.FilteredColimits.* 2 3
+CommMonCat.FilteredColimits.* 2 3
+AddCommMonCat.FilteredColimits.* 2 3
+GrpCat.FilteredColimits.* 2 3
+AddGrpCat.FilteredColimits.* 2 3
+CommGrpCat.FilteredColimits.* 2 3
+AddCommGrpCat.FilteredColimits.* 2 3
+SemiRingCat.FilteredColimits.* 2 3
+CommSemiRingCat.FilteredColimits.* 2 3
+RingCat.FilteredColimits.* 2 3
+CommRingCat.FilteredColimits.* 2 3
+ModuleCat.FilteredColimits.* 2 3
