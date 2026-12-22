@@ -315,6 +315,17 @@ LSubst *levelSubst(const int *lps, int nlps, LevelList *ls) {
   return s;
 }
 
+/* the constructors and recursors of implemented types (definitions here, known by the rules
+   ImplAux.Iota of the recursors): Lean's do not unfold, so a conversion that Lean accepts does not
+   need it, and unfolding them compares encodings. MLCHECK_CTOR_STUCK=0: unfolded as other definitions.
+   The implementations themselves (Impl.*, ImplAux.*) are checked with the unfolding. */
+static IMap implCtors; static bool implCtorsInit = false;
+TLS bool tc_implDecl = false;
+static bool implStuck(Term *h) {
+  static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_CTOR_STUCK"); on = e ? atoi(e) != 0 : 1; }
+  uint64_t v;
+  return on && implCtorsInit && !tc_implDecl && h->kind == K_CONST && im_find(&implCtors, (uint64_t)h->x, &v);
+}
 static Term *valueOf(Term *f) {
   if (f->kind != K_CONST) return NULL;
   CDecl *d = lookup(f->x);
@@ -334,7 +345,7 @@ static bool deltaHeight(Term *t, int *h) {
   Term *x = headOf(t);
   if (x->kind != K_CONST) return false;
   CDecl *d = lookup(x->x);
-  if (d && d->kind == C_DEF) { *h = d->height; return true; }
+  if (d && d->kind == C_DEF && !implStuck(x)) { *h = d->height; return true; }
   return false;
 }
 
@@ -416,7 +427,7 @@ static IVec betaMems(Term *f, Term **args, int n);
 static Term *unfold(Term *t) {
   size_t m = smark();
   Spine s = spine(t);
-  Term *v = valueOf(s.h);
+  Term *v = implStuck(s.h) ? NULL : valueOf(s.h);
   Term *r = NULL;
   if (v) {
     traceStep(&traceDelta, s.h->x); if (traceOn > 0) traceTerm(s.h->x, traceCount, t);
@@ -1165,7 +1176,7 @@ static bool eqRulesInit = false;
 TLS long eqRuleSteps = 0, eqRuleMisses = 0;
 
 void tc_addEqRule(int thm) {
-  if (!eqRulesInit) { im_init(&eqRules, 256); im_share(&eqRules); eqRulesInit = true; }
+  if (!eqRulesInit) { im_init(&eqRules, 256); im_share(&eqRules); im_init(&implCtors, 256); im_share(&implCtors); implCtorsInit = true; eqRulesInit = true; }
   CDecl *d = lookup(thm);
   if (!d) return;
   size_t m = smark();
@@ -1195,6 +1206,8 @@ void tc_addEqRule(int thm) {
   r->thm = thm; r->ctor = c.h->x; r->na = l.n - 1; r->nb = c.n; r->nx = nx; r->src = src;
   uint64_t v; r->next = im_find(&eqRules, (uint64_t)l.h->x, &v) ? (EqRule *)(uintptr_t)v : NULL;
   im_update(&eqRules, (uint64_t)l.h->x, (uint64_t)(uintptr_t)r);
+  { const char *a = name_str(thm) + 13, *b = name_str(c.h->x); size_t la = strlen(a), lb = strlen(b);
+    if (la >= lb && strcmp(a + la - lb, b) == 0) { im_update(&implCtors, (uint64_t)c.h->x, 1); im_update(&implCtors, (uint64_t)l.h->x, 1); } }
   if (cfg.verbose) printf("    rule of %s at %s: %s\n", name_str(l.h->x), name_str(c.h->x), name_str(thm));
   srelease(m);
 }

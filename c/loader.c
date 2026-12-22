@@ -754,6 +754,7 @@ static OutKind body(DeclCtx *c) {
   return O_OK;
 }
 
+extern TLS bool tc_implDecl;
 static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
   Handler h; volatile OutKind r;
   if (TRY(h)) {
@@ -777,7 +778,7 @@ static void report(const char *name, OutKind out, const char *msg, double dt);
 static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, int nidx) {
   double t0 = now_sec();
   g_deadline = t0 + cfg.declTime; g_has_deadline = true;
-  cfg.declNodes = 0; tc_declReset();
+  cfg.declNodes = 0; tc_declReset(); tc_implDecl = strncmp(c->name, "Impl.", 5) == 0 || strncmp(c->name, "ImplAux.", 8) == 0;
   OutKind out = attempt(c, idxs, nidx);
   if (out == O_QUEUED) { g_has_deadline = false; return; }
   if (out == O_FAILED) {
@@ -828,7 +829,7 @@ static void proofCheck(File *f, PJob *j) {
   long nodeLimit0 = cfg.nodeLimit;
   bool more = j->retry && cfg.againNodeLimit > 0;
   if (more) cfg.nodeLimit = cfg.againNodeLimit;
-  g_deadline = t0 + (more ? cfg.againTime : cfg.declTime); g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
+  g_deadline = t0 + (more ? cfg.againTime : cfg.declTime); g_has_deadline = true; cfg.declNodes = 0; tc_declReset(); tc_implDecl = strncmp(j->name, "Impl.", 5) == 0 || strncmp(j->name, "ImplAux.", 8) == 0;
   free(j->msg); j->msg = NULL; j->fatal = false;
   Handler h;
   if (TRY(h)) {
