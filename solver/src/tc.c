@@ -1534,8 +1534,31 @@ static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
   srelease(m);
 }
 static void cumCompute(CDecl *d);
-typedef struct { CDecl *self; int selfArity; uint8_t *bad; IMap seen; } CumCtx;
+typedef struct { CDecl *self; int selfArity; uint8_t *bad; IMap seen; IMap used; } CumCtx;
 static void cumTerm(CumCtx *c, Term *t);
+/* MLCHECK_CUM_REL=0: the analysis as it was. On: arguments that the value of an application does not
+   depend on are left out (a recursor's motives, those of definitions that only pass them on to such
+   places, the arguments of a theorem); and the minor premises of a recursor are functions that are only
+   applied, to values that are in the domain at either level, so that a sort as (or at the end of)
+   the type of one of their variables does not count */
+static bool cumRel(void) { static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_CUM_REL"); on = !(e && strcmp(e, "0") == 0); } return on; }
+static bool cumIrr(CDecl *d, int i) {
+  if (!cumRel() || !d) return false;
+  if (d->kind == C_THM) return true;
+  if (d->kind == C_REC) return i >= d->np && i < d->np + d->nmot;
+  if (d->kind == C_QUOT) return d->quot == 2 && (i == 2 || i == 4);
+  return d->cumState == 2 && d->irr && i < d->nirr && d->irr[i];
+}
+/* the type of a variable that only takes values of both levels' types: a sort at its end is let through */
+static void cumDom(CumCtx *c, Term *t) {
+  while (t->kind == K_PI) { cumTerm(c, varTy(t->u.c.a)); t = t->u.c.b; }
+  if (t->kind != K_SORT) cumTerm(c, t);
+}
+static int piLen(Term *t) { int n = 0; while (t->kind == K_PI) { n++; t = t->u.c.b; } return n; }
+static void cumMinor(CumCtx *c, Term *t, int n) {
+  while (n-- > 0 && t->kind == K_LAM) { cumDom(c, varTy(t->u.c.a)); t = t->u.c.b; }
+  cumTerm(c, t);
+}
 static void cumConst(CumCtx *c, Term *h, int nargs) {
   CDecl *d = lookup(h->x); LevelList *ls = h->u.ls;
   for (int j = 0; j < ls->n; j++) {
@@ -1552,14 +1575,29 @@ static void cumTerm(CumCtx *c, Term *t) {
   im_insert(&c->seen, t->id, 1);
   switch (t->kind) {
     case K_SORT: cumMark(t->u.l, c->self->lps, c->self->cumN, c->bad); return;
-    case K_LIT: case K_VAR: return;
+    case K_LIT: return;
+    case K_VAR: im_insert(&c->used, varId(t), 1); return;
     case K_PROJ: cumTerm(c, t->u.pj.e); return;
     case K_CONST: cumConst(c, t, 0); return;
     case K_APP: {
       int n = 0; Term *x = t;
       while (x->kind == K_APP) { n++; x = x->u.c.a; }
-      if (x->kind == K_CONST) cumConst(c, x, n); else cumTerm(c, x);
-      for (x = t; x->kind == K_APP; x = x->u.c.a) cumTerm(c, x->u.c.b);
+      if (x->kind == K_CONST) cumConst(c, x, n);
+      else if (cumRel() && x->kind == K_LAM) cumMinor(c, x, n);
+      else cumTerm(c, x);
+      CDecl *hd = x->kind == K_CONST ? lookup(x->x) : NULL;
+      if (hd && hd == c->self) hd = NULL;
+      Term *mt = NULL; int mlo = 0, mhi = 0;   /* a recursor's minor premises and their types */
+      if (cumRel() && hd && hd->kind == C_REC) { mlo = hd->np + hd->nmot; mhi = mlo + hd->nmin; mt = hd->ty; }
+      int i = n - 1;
+      for (x = t; x->kind == K_APP; x = x->u.c.a, i--) {
+        if (cumIrr(hd, i)) continue;
+        if (mt && i >= mlo && i < mhi) {
+          Term *q = mt; for (int j = 0; j < i && q->kind == K_PI; j++) q = q->u.c.b;
+          if (q->kind == K_PI) { cumMinor(c, x->u.c.b, piLen(varTy(q->u.c.a))); continue; }
+        }
+        cumTerm(c, x->u.c.b);
+      }
       return;
     }
     default: {   /* a binder: the type (and the value) of its variable, then the body */
@@ -1577,9 +1615,9 @@ static int cumPrefix(CDecl *d, int selfArity, Term *t, int kind, int max) {
   int n = d->cumN, last = 0;
   uint8_t *tmp = xcalloc(n ? n : 1, 1);
   for (int i = 0; t && t->kind == kind && i < max; i++, t = t->u.c.b) {
-    CumCtx c; c.self = d; c.selfArity = selfArity; c.bad = tmp; im_init(&c.seen, 64);
+    CumCtx c; c.self = d; c.selfArity = selfArity; c.bad = tmp; im_init(&c.seen, 64); im_init(&c.used, 64);
     cumTerm(&c, varTy(t->u.c.a));
-    im_free(&c.seen);
+    im_free(&c.seen); im_free(&c.used);
     bool any = false;
     for (int j = 0; j < n; j++) if (tmp[j]) { any = true; tmp[j] = 0; }
     if (any) last = i + 1;
@@ -1593,13 +1631,18 @@ static void cumCompute(CDecl *d) {
 
   int n = d->nlps; d->cumN = n;
   uint8_t *bad = xcalloc(n ? n : 1, 1);
-  CumCtx c; c.self = d; c.bad = bad; c.selfArity = 0; im_init(&c.seen, 256);
+  CumCtx c; c.self = d; c.bad = bad; c.selfArity = 0; im_init(&c.seen, 256); im_init(&c.used, 256);
   switch (d->kind) {
     case C_DEF: case C_OPQ: {
       Term *t = d->value;
       d->cumArity = cumPrefix(d, 0, t, K_LAM, 1 << 20);
-      while (t && t->kind == K_LAM) t = t->u.c.b;
+      int nl = 0;
+      while (t && t->kind == K_LAM) { t = t->u.c.b; nl++; }
       if (t) cumTerm(&c, t); else memset(bad, 1, n ? n : 1);
+      if (t && cumRel()) {
+        d->irr = xmalloc(nl ? nl : 1); d->nirr = nl; int q = 0;
+        for (Term *u = d->value; u->kind == K_LAM; u = u->u.c.b, q++) { uint64_t v0; d->irr[q] = !im_find(&c.used, varId(u->u.c.a), &v0); }
+      }
       break;
     }
     case C_IND: {
@@ -1622,7 +1665,7 @@ static void cumCompute(CDecl *d) {
     }
     default: d->cumArity = d->ty ? cumPrefix(d, 0, d->ty, K_PI, 1 << 20) : 1 << 20; break;
   }
-  im_free(&c.seen);
+  im_free(&c.seen); im_free(&c.used);
   d->cum = xmalloc(n ? n : 1);
   for (int j = 0; j < n; j++) d->cum[j] = !bad[j];
   free(bad);

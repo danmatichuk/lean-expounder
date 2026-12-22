@@ -672,6 +672,7 @@ static void maxUnk(Level *h, int *best, long *bk) {
 }
 /* MLCHECK_RL_DUMP of a unit whose heights grow without bound: the constraints that raised the
    highest unknown, and before it the highest unknown they read, for a few steps */
+static void rl_blameFrom(int u);
 static void rl_blame(void) {
   int u = -1; long bk = rl_bound;
   for (int i = 0; i < nunk; i++) if (maxK(i) > bk) { bk = maxK(i); u = i; }
@@ -682,6 +683,9 @@ static void rl_blame(void) {
   }
   if (u < 0) return;
   printf("      the cycle, from the highest unknown back:\n");
+  rl_blameFrom(u);
+}
+static void rl_blameFrom(int u) {
   for (int step = 0; step < 12 && u >= 0 && u < capLastCon && lastCon[u] >= 0; step++) {
     Con *c = &cons[lastCon[u]];
     Str b; str_init(&b);
@@ -993,6 +997,10 @@ static int rl_check(Str *report, bool cyc) {
     bool ok = cons[i].kind == 0 ? (l == r || (lv_leq(l, r) && lv_leq(r, l))) : lv_leq(l, r);
     if (!ok) {
       bad++;
+      if (rl_wantBlame && bad <= 2) {
+        printf("      fails @ %s in %s\n", cons[i].site >= 0 ? name_str(cons[i].site) : "-", cons[i].owner >= 0 ? name_str(cons[i].owner) : "-");
+        int bu = -1; long bkk = -1; maxUnk(cons[i].l, &bu, &bkk); maxUnk(cons[i].r, &bu, &bkk); if (bu >= 0) rl_blameFrom(bu);
+      }
       if (report && bad <= 3) {
         str_add(report, " ["); lv_toString(report, cons[i].l); str_add(report, cons[i].kind == 0 ? " = " : " <= ");
         lv_toString(report, cons[i].r);
