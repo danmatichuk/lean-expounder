@@ -18,31 +18,12 @@
    A theorem whose proof's root is in its block has its declaration in the kept part without
    value and roots, and the (dv ...) at its block's end gives them: a proof's value is needed
    by nothing after it (proof irrelevance), only its statement. */
-#include "mlc.h"
-#include "cfmt.h"
+#include "cpart.h"
 #include <windows.h>
 
 #define UNSET (-2)
 #define KEPT (-1)
 
-typedef struct { void *p; size_t n, cap, sz; } Vec;
-static void vinit(Vec *v, size_t sz) { v->p = NULL; v->n = v->cap = 0; v->sz = sz; }
-static void *vpush(Vec *v) {
-  if (v->n == v->cap) { v->cap = v->cap ? 2 * v->cap : 1024; v->p = xrealloc(v->p, v->cap * v->sz); }
-  return (char *)v->p + v->sz * v->n++;
-}
-static void vfree(Vec *v) { free(v->p); v->p = NULL; v->n = v->cap = 0; }
-#define VAT(v, T, i) (((T *)(v).p)[i])
-
-/* a declaration's text: (d "name" kind (lps) ty [v] (roots) rest) */
-typedef struct {
-  const char *name; size_t nameLen;          /* with its quotes */
-  const char *kind; size_t kindLen;
-  const char *lps; size_t lpsLen;            /* with its parentheses */
-  long ty; bool hasV; long v;
-  int nroots; long roots[16]; bool rootRefl[16];
-  const char *rest; size_t restLen;          /* up to (not with) the last parenthesis */
-} Decl;
 static const char *skipSp(const char *p, const char *e) { while (p < e && *p == ' ') p++; return p; }
 static const char *quoted(const char *p, const char *e) {
   if (p >= e || *p != '"') return NULL;
@@ -59,7 +40,7 @@ static const char *listEnd(const char *p, const char *e) {
   }
   return NULL;
 }
-static bool parseDecl(const char *s, size_t n, Decl *d) {
+bool cpart_parseDecl(const char *s, size_t n, Decl *d) {
   const char *e = s + n, *p = s;
   if (n < 4 || memcmp(s, "(d ", 3) != 0 || e[-1] != ')') return false;
   e--;
@@ -131,7 +112,12 @@ static int readTable(FILE *f, long long size, Ext **out, long long *firstOut) {
   return n;
 }
 
-static void putRefl(Str *b, bool refl, long x) { if (refl) str_addf(b, " =%ld", x); else str_addf(b, " %ld", x); }
+void cpart_putRefl(Str *b, bool refl, long x) { if (refl) str_addf(b, " =%ld", x); else str_addf(b, " %ld", x); }
+
+void cpart_declHead(Str *b, const Decl *d, long ty) {
+  str_add(b, "(d "); str_addn(b, d->name, d->nameLen); str_add(b, " "); str_addn(b, d->kind, d->kindLen);
+  str_add(b, " "); str_addn(b, d->lps, d->lpsLen); str_addf(b, " %ld", ty);
+}
 
 /* in: the certificate as written; out: where the partitioned one goes (in is removed). A
    certificate without blocks is moved there as it is. Run on a thread of its own (cert.c): it
@@ -167,7 +153,7 @@ int cert_partition(const char *in, const char *path) {
         if (r.slen > 3 && memcmp(r.s, "(l ", 3) == 0) { *(char **)vpush(&levels) = xstrdup(r.s); break; }
         if (r.slen > 3 && memcmp(r.s, "(d ", 3) == 0) {
           if (cur >= 0) fatal("cpart: a declaration within a block");
-          Decl d; if (!parseDecl(r.s, r.slen, &d)) fatal("cpart: a declaration: %.80s", r.s);
+          Decl d; if (!cpart_parseDecl(r.s, r.slen, &d)) fatal("cpart: a declaration: %.80s", r.s);
           bool thm = d.kindLen == 3 && memcmp(d.kind, "thm", 3) == 0;
           ENT(2, dblock.n);
           *(int32_t *)vpush(&dblock) = thm ? unclaimed : -1;
@@ -286,7 +272,7 @@ int cert_partition(const char *in, const char *path) {
       case 'x': {
         if (r.slen > 3 && (memcmp(r.s, "(l ", 3) == 0 || memcmp(r.s, "(s ", 3) == 0 || memcmp(r.s, "(sx ", 4) == 0)) break;
         if (r.slen > 3 && memcmp(r.s, "(d ", 3) == 0) {
-          Decl d; parseDecl(r.s, r.slen, &d);
+          Decl d; cpart_parseDecl(r.s, r.slen, &d);
           int D = dno < (int)dblock.n ? VAT(dblock, int32_t, dno) : -1; dno++;
           bool split = false;
           if (D >= 0) {
@@ -294,12 +280,11 @@ int cert_partition(const char *in, const char *path) {
             for (int k = 0; k < d.nroots; k++) if ((d.rootRefl[k] ? locT[d.roots[k]] : locF[d.roots[k]]) == D) split = true;
           }
           Str b; str_init(&b);
-          str_add(&b, "(d "); str_addn(&b, d.name, d.nameLen); str_add(&b, " "); str_addn(&b, d.kind, d.kindLen);
-          str_add(&b, " "); str_addn(&b, d.lps, d.lpsLen); str_addf(&b, " %ld", (long)newT[d.ty]);
+          cpart_declHead(&b, &d, (long)newT[d.ty]);
           Str v; str_init(&v);
           if (d.hasV) str_addf(&v, " %ld", (long)newT[d.v]);
           str_add(&v, " (");
-          for (int k = 0; k < d.nroots; k++) putRefl(&v, d.rootRefl[k], d.rootRefl[k] ? (long)newT[d.roots[k]] : (long)newF[d.roots[k]]);
+          for (int k = 0; k < d.nroots; k++) cpart_putRefl(&v, d.rootRefl[k], d.rootRefl[k] ? (long)newT[d.roots[k]] : (long)newF[d.roots[k]]);
           str_add(&v, ")");
           if (split) str_add(&b, " ()"); else str_addn(&b, v.s, v.n);
           if (d.restLen) { str_add(&b, " "); str_addn(&b, d.rest, d.restLen); }

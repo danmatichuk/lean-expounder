@@ -62,6 +62,8 @@ int main(int argc, char **argv) {
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
   /* mlcheck --text x.cert [out]: a binary certificate as text */
   if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int cert_to_text(const char *, const char *); return cert_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
+  /* mlcheck --post outdir list ...: finished certificates reorganized, without checking (cpost.c) */
+  if (argc > 1 && strcmp(argv[1], "--post") == 0) { extern int cert_postMain(int, char **); return cert_postMain(argc - 2, argv + 2); }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");
