@@ -596,7 +596,7 @@ static IVec betaMems(Term *f, Term **args, int n) {
     Term *v = f->u.c.a, *a = args[j];
     Term *dom = substMany(sig + (n - j), j, varTy(v));
     Term *ta = tyOf(a);
-    int e = eqFact(dom, ta);
+    int e = subFact(ta, dom);
     int y = tyFact(a);
     iv_push(&acc, y); iv_push(&acc, e);
     sig[n - 1 - j].i = varId(v); sig[n - 1 - j].t = a;
@@ -609,6 +609,83 @@ static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b
 
 static Term *projTypeF(int s, int i, Term *e, IVec *steps);
 Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
+
+/* ---------------- the stage model (MLCHECK_STAGES=1) ----------------
+   Sort l is a set of the stage l, and a larger one contains the smaller. A function type is in imax m n if its
+   codomain does not depend on the variable (occurrences inside proofs, which are 0, do not count), else in
+   imax (m+1) n. Where Lean asks for equal types (an argument, a value, a let) a subset is enough: subtypeT;
+   each such use is a fact of the certificate (subFact: subSort, subPi, sub) in the place of the equation. The
+   levels are those of the module read: a level solver has raised them where these rules need it. */
+bool stagesOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("MLCHECK_STAGES"); e = s && strcmp(s, "0") != 0; } return e; }
+static bool occIn(IMap *seen, int32_t x, Term *t) {
+  if (!fvs_member(x, t->fvs)) return false;
+  if (t->kind == K_VAR) return true;
+  if (im_find(seen, t->id, NULL)) return false;
+  im_insert(seen, t->id, 1);
+  if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET) && isProof(t)) return false;
+  switch (t->kind) {
+    case K_APP: return occIn(seen, x, t->u.c.a) || occIn(seen, x, t->u.c.b);
+    case K_PROJ: return occIn(seen, x, t->u.pj.e);
+    case K_LAM: case K_PI: case K_LET: {
+      Term *w = t->u.c.a;
+      return occIn(seen, x, w->u.c.a) || (w->u.c.b && occIn(seen, x, w->u.c.b)) || occIn(seen, x, t->u.c.b);
+    }
+    default: return true;
+  }
+}
+bool tc_occurs(Term *v, Term *t) {
+  if (!fvs_member(varId(v), t->fvs)) return false;
+  IMap seen; im_init(&seen, 16); bool r = occIn(&seen, varId(v), t); im_free(&seen); return r;
+}
+/* inf, the type a term has, is a subset of the type exp it is used at */
+bool subtypeT(Term *inf, Term *exp) {
+  if (!stagesOn()) return defeq(exp, inf);
+  if (inf == exp) return true;
+  Term *wi = whnfCore(inf), *we = whnfCore(exp);
+  if (wi->kind == K_SORT && we->kind == K_SORT) return lv_leq(wi->u.l, we->u.l);
+  if (wi->kind == K_PI && we->kind == K_PI) {
+    if (!defeq(varTy(we->u.c.a), varTy(wi->u.c.a))) return false;
+    Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
+    return subtypeT(wi->u.c.b, be);
+  }
+  if (defeq(exp, inf)) return true;
+  /* a definition of a sort or function type on either side */
+  Term *ui = whnf(inf), *ue = whnf(exp);
+  if ((ui != wi || ue != we) && ((ui->kind == K_SORT && ue->kind == K_SORT) || (ui->kind == K_PI && ue->kind == K_PI))) return subtypeT(ui, ue);
+  return false;
+}
+/* the fact for it: the equation exp == inf if there is one, else inf <= exp through both sides' normal forms */
+int subFact(Term *inf, Term *exp) {
+  if (!stagesOn()) return eqFact(exp, inf);
+  int i;
+  if (cert_find(exp, inf, &i) || cert_findSub(inf, exp, &i)) return i;
+  Term *wi = whnfCore(inf), *we = whnfCore(exp);
+  if (!((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
+    Term *ui = whnf(inf), *ue = whnf(exp);
+    if ((ui->kind == K_SORT && ue->kind == K_SORT && ui != ue) || (ui->kind == K_PI && ue->kind == K_PI && ui != ue)) {
+      if (defeq(exp, inf)) return eqFact(exp, inf);
+      wi = ui; we = ue;
+    } else return eqFact(exp, inf);
+  }
+  if (wi == we) return eqFact(exp, inf);
+  int core;
+  if (wi->kind == K_SORT) {
+    if (lv_eq(wi->u.l, we->u.l)) return eqFact(exp, inf);
+    core = cert_sub("subSort", wi, we, NULL, 0, NULL, 0);
+  } else {
+    int p[2];
+    p[0] = eqFact(varTy(we->u.c.a), varTy(wi->u.c.a));
+    /* the variable both bodies are opened with: inf's, unless its number is free in either side */
+    Term *x = wi->u.c.a, *bi = wi->u.c.b, *be = we->u.c.b;
+    if (fvs_member(varId(x), wi->fvs) || (we->u.c.a != x && fvs_member(varId(x), we->fvs))) { x = mkVar(freshId(), varTy(wi->u.c.a), NULL); bi = inst1(bi, wi->u.c.a, x); }
+    if (we->u.c.a != x) be = inst1(be, we->u.c.a, x);
+    if (defeq(be, bi)) return eqFact(exp, inf);
+    p[1] = subFact(bi, be);
+    core = cert_sub("subPi", wi, we, p, 2, &x, 1);
+  }
+  int q[3]; q[0] = cert_get(inf, wi); q[1] = core; q[2] = cert_get(exp, we);
+  return cert_sub("sub", inf, exp, q, 3, NULL, 0);
+}
 
 static Term *infer0(Term *t) {
   switch (t->kind) {
@@ -627,7 +704,7 @@ static Term *infer0(Term *t) {
     case K_PI: {
       Level *a = sortOf(tyOf(varTy(t->u.c.a)));
       Level *b = sortOf(tyOf(t->u.c.b));
-      return mkSort(lv_imax(a, b));
+      return mkSort(lv_imax(stagesOn() && !lv_isZeroL(b) && tc_occurs(t->u.c.a, t->u.c.b) ? lv_succ(a) : a, b));
     }
     case K_LET: return inst1(tyOf(t->u.c.b), t->u.c.a, varVal(t->u.c.a));
     case K_LIT: return natTy();
@@ -792,7 +869,7 @@ static void tyCert(Term *t, Term *u) {
     case K_LIT: rule = "lit"; break;
     case K_VAR:
       rule = "var";
-      if (t->u.c.b) { Term *x = t->u.c.b; iv_push(&P, tyFact(x)); iv_push(&P, eqFact(tyOf(x), varTy(t))); }
+      if (t->u.c.b) { Term *x = t->u.c.b; iv_push(&P, tyFact(x)); iv_push(&P, stagesOn() ? subFact(tyOf(x), varTy(t)) : eqFact(tyOf(x), varTy(t))); }
       break;
     case K_APP: {
       Term *f = t->u.c.a, *a = t->u.c.b;
@@ -804,7 +881,8 @@ static void tyCert(Term *t, Term *u) {
            to the domain the one under way around this typing (the unfolding being made asks for
            it): no fact to be had here. The argument's own inferred type then, with its typing */
         int ia = tyFact(a), ie = -1; Term *dom = varTy(w->u.c.a), *ta = tyOf(a);
-        if (dom != ta && !cert_find(dom, ta, &ie) && tc_cycDepth() > 0 && ownBusy < 8 && !(defeq(dom, ta) && cert_find(dom, ta, &ie))) {
+        if (stagesOn()) ie = subFact(ta, dom);
+        else if (dom != ta && !cert_find(dom, ta, &ie) && tc_cycDepth() > 0 && ownBusy < 8 && !(defeq(dom, ta) && cert_find(dom, ta, &ie))) {
           ownBusy++;
           Term *own = infer0(a); int io = -1, e2 = -1;
           if (own != ta && (own == dom || cert_find(dom, own, &e2) || (defeq(dom, own) && cert_find(dom, own, &e2)))) {

@@ -194,7 +194,7 @@ static Term *cApp(Term *f, Term *a) {
   if (w->kind == K_PI) {
     Term *v = w->u.c.a;
     Term *ta = tyOf(a);
-    if (!defeq(varTy(v), ta)) {
+    if (!subtypeT(ta, varTy(v))) {
       Str b; str_init(&b); char *s;
       str_add(&b, "argument type mismatch: ");
       s = term_str(cfg.errDepth - 1, a); str_add(&b, s); free(s);
@@ -217,7 +217,7 @@ static Term *cVar(int32_t i, Term *a, Term *vo) {
   Term *t = lookupVar(i, a, vo);
   if (t) return t;
   sortOf(tyOf(a));
-  if (vo && !defeq(tyOf(vo), a)) err("let value type mismatch");
+  if (vo && !subtypeT(tyOf(vo), a)) err("let value type mismatch");
   return mkVar(i, a, vo);
 }
 static Term *cPi(Term *v, Term *b) {
@@ -476,6 +476,28 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
       } else {
         Level *u = sortOf(tyOf(varTy(v)));
         if (!isPropI && !lv_leq(u, level)) err("field in a too large universe");
+        if (stagesOn() && !isPropI) {
+          /* the stage model: the inductive type is made of dependent pairs and trees. A field that the types of
+             later fields depend on is strictly below the type, unless those are all strictly below the field (the
+             family is then bounded in its stage); so are the domains of a recursive argument (the branching) */
+          Term *taint[64]; int nt = 0; taint[nt++] = v;
+          bool below = true, any = false;
+          for (Term *tt = b; tt->kind == K_PI; tt = tt->u.c.b) {
+            Term *dv = tt->u.c.a; bool hit = false;
+            for (int q = 0; q < nt && !hit; q++) hit = fvs_member(varId(taint[q]), varTy(dv)->fvs);
+            if (!hit) continue;
+            if (nt < 64) taint[nt++] = dv; else below = false;
+            Level *w = sortOf(tyOf(varTy(dv)));
+            if (lv_isZeroL(w) || mentions(varTy(dv))) continue;
+            any = true;
+            if (!lv_leq(lv_succ(w), u)) below = false;
+          }
+          if (any && !below && !lv_leq(lv_succ(u), level)) err("a field that later fields depend on is not below the type (stages)");
+          Term *ft = whnf(varTy(v));
+          if (ft->kind == K_PI && mentions(ft))
+            for (; ft->kind == K_PI; ft = whnf(ft->u.c.b))
+              if (!lv_leq(lv_succ(sortOf(tyOf(varTy(ft->u.c.a)))), level)) err("the branching of an inductive type is not below it (stages)");
+        }
         positive(varTy(v));
         t = b; k++;
       }
@@ -536,7 +558,7 @@ static void certStatement(const char *name, const char *kind, int *lps, int nlps
 }
 static void certValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
   if (cert_on && !cert_isDone(name)) {
-    int r[3]; r[0] = tyFact(value); r[1] = cert_get(tyOf(value), t); r[2] = tyFact(t);
+    int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFact(tyOf(value), t) : cert_get(tyOf(value), t); r[2] = tyFact(t);
     cert_decl(name, kind, lps, nlps, t, value, r, 3);
   }
 }
@@ -624,7 +646,7 @@ static OutKind body(DeclCtx *c) {
   if (strcmp(c->kind, "def") == 0) {
     Term *t = convType(f, (int)l[3]->i);
     Term *value = conv(f, (int)l[4]->i, NULL);
-    if (defeq(tyOf(value), t)) {
+    if (subtypeT(tyOf(value), t)) {
       certValue(c->name, "def", c->lps, c->nlps, t, value);
       CDecl *d = newDecl(C_DEF); d->value = value; d->height = hintHeight(l[5]);
       add(c->name, c->lps, c->nlps, t, d);
@@ -657,7 +679,7 @@ static OutKind body(DeclCtx *c) {
           Handler h2; bool okp = false;
           if (TRY(h2)) {
             Term *value = conv(f, vi, NULL);
-            okp = defeq(tyOf(value), t);
+            okp = subtypeT(tyOf(value), t);
             if (okp) certValue(c->name, "thm", c->lps, c->nlps, t, value);
             try_pop(&h2);
           } else { cfg.inProof = false; rethrow(); }
@@ -681,7 +703,7 @@ static OutKind body(DeclCtx *c) {
     Term *t = convType(f, (int)l[3]->i);
     Term *value = conv(f, (int)l[4]->i, NULL);
     add(c->name, c->lps, c->nlps, t, newDecl(C_OPQ));
-    if (defeq(tyOf(value), t)) { certValue(c->name, "opaque", c->lps, c->nlps, t, value); return O_OK; }
+    if (subtypeT(tyOf(value), t)) { certValue(c->name, "opaque", c->lps, c->nlps, t, value); return O_OK; }
     free(g_exmsg); g_exmsg = xstrdup("value does not have the declared type");
     return O_FAILED;
   }
@@ -834,7 +856,7 @@ static void proofCheck(File *f, PJob *j) {
   if (TRY(h)) {
     cfg.inProof = true;
     Term *value = conv(f, j->vi, NULL);
-    bool okp = defeq(tyOf(value), j->t);
+    bool okp = subtypeT(tyOf(value), j->t);
     if (okp) certValue(j->name, "thm", j->lps, j->nlps, j->t, value);
     cfg.inProof = false;
     try_pop(&h);

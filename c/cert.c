@@ -112,7 +112,7 @@ static bool sfFind(uint64_t k1, uint64_t k2, uint64_t *v) { return (W->scope && 
 static void sfIns(uint64_t k1, uint64_t k2, uint64_t v) { km_insert(W->scope ? &W->scSF : &W->structF, k1, k2, v); }
 static void textRec(Str *b) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = b->s; r.slen = b->n; cw_rec(&W->cw, &r); }
 
-enum { F_EQ, F_TY };
+enum { F_EQ, F_TY, F_SUB };   /* F_SUB (MLCHECK_STAGES): lhs is a subset of rhs; written as an equation is, told by its rule */
 typedef struct {
   uint8_t kind;
   const char *rule;
@@ -220,7 +220,7 @@ static Fvs *hypsOf(const Fact *f) {
   if (f->kind == F_TY && (f->rule == R_INFER || f->rule == R_INFERU)) return fvs_union(cert_vars(f->lhs), cert_vars(f->rhs));
   Fvs *h = NULL;
   for (int k = 0; k < f->nprem; k++) h = fvs_union(hyps[f->prem[k]], h);
-  if (f->kind == F_EQ && (strcmp(f->rule, "binder") == 0 || strcmp(f->rule, "eta") == 0)) {
+  if ((f->kind == F_SUB && strcmp(f->rule, "subPi") == 0) || (f->kind == F_EQ && (strcmp(f->rule, "binder") == 0 || strcmp(f->rule, "eta") == 0))) {
     for (int k = 0; k < f->naux; k++) h = removeVarId(varId(f->aux[k]), h);
   } else if (f->kind == F_TY && (strcmp(f->rule, "lam") == 0 || strcmp(f->rule, "pi") == 0 || strcmp(f->rule, "let") == 0)) {
     Term *l = f->lhs;
@@ -251,6 +251,7 @@ static void statCount(const char *rule) {
   for (int k = 0; k < nStat; k++) if (statRule[k] == rule) { statN[k]++; return; }
   if (nStat < 256) { statRule[nStat] = rule; statN[nStat++] = 1; }
 }
+static TLS IMap subF; static TLS bool subInit = false;   /* the subset facts of the rule "sub", by their ends */
 static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums) {
   nFacts++;
   if (statsOn < 0) statsOn = getenv("MLCHECK_CERT_STATS") ? 1 : 0;
@@ -278,7 +279,7 @@ static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *pre
     Fvs *h = hypsOf(f);
     /* a chain through terms with variables its ends do not have (union-find links): kept for
        the links, never looked up for its ends, whose context may not have those variables */
-    dirty = kind == F_EQ && !fvs_subset(h, fvs_union(cert_vars(lhs), cert_vars(rhs)));
+    dirty = kind != F_TY && !fvs_subset(h, fvs_union(cert_vars(lhs), cert_vars(rhs)));
     g_fvs_scratch = was;
     bool shared = h == NULL || h == cert_vars(lhs) || h == cert_vars(rhs);
     for (int k = 0; k < np && !shared; k++) shared = h == hyps[prem[k]];
@@ -287,6 +288,7 @@ static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *pre
   }
   if (rule == R_MISSING) ;   /* not for a lookup: the conversion may still be made (missF, repair) */
   else if (kind == F_EQ) { if (!dirty) im_update(&eqF, key(lhs, rhs), nFacts); else dirtyEq++; }
+  else if (kind == F_SUB) { if (strcmp(rule, "sub") == 0 && !dirty) { if (!subInit) { im_init(&subF, 256); subInit = true; } im_update(&subF, key(lhs, rhs), nFacts); } }
   else if (rule != R_INFERU && rule != R_TYOF) im_update(&tyF, lhs->id, nFacts);
   return nFacts;
 }
@@ -396,6 +398,14 @@ int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **
   if (a == b) return cert_refl(a);
   return fnew(F_EQ, rule, a, b, prem, np, aux, naux, nums, nnums);
 }
+int cert_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux) {
+  return fnew(F_SUB, rule, a, b, prem, np, aux, naux, NULL, 0);
+}
+bool cert_findSub(Term *a, Term *b, int *res) {
+  uint64_t v;
+  if (subInit && im_find(&subF, key(a, b), &v)) { *res = (int)v; return true; }
+  return false;
+}
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np) {
   fnew(F_TY, rule, t, ty, prem, np, NULL, 0, NULL, 0);
 }
@@ -495,8 +505,8 @@ static bool zeroProof(Term *t) {
 bool cert_isZeroProof(Term *t) { return zeroProof(t); }
 /* the type a typing fact gives (NULL if the fact is not at hand) */
 /* a typing passed on by a reduction (inheritTy) */
-bool cert_isConv(int i) { return i > 0 && i <= nFacts && facts[i].kind != F_EQ && strcmp(facts[i].rule, "conv") == 0; }
-Term *cert_tyOfFact(int i) { return i > 0 && i <= nFacts && facts[i].kind != F_EQ ? facts[i].rhs : NULL; }
+bool cert_isConv(int i) { return i > 0 && i <= nFacts && facts[i].kind == F_TY && strcmp(facts[i].rule, "conv") == 0; }
+Term *cert_tyOfFact(int i) { return i > 0 && i <= nFacts && facts[i].kind == F_TY ? facts[i].rhs : NULL; }
 /* t's typing fact for lookups: i again (tc.c, tyCert: after a typing at another type was made) */
 void cert_tySet(Term *t, int i) { im_update(&tyF, t->id, (uint64_t)i); }
 bool cert_tyKnown(Term *t, int *res) {
@@ -831,7 +841,7 @@ static void writeFact(int i0) {
       if (!writing()) { writtenF[i] = W->rawIds ? fnum(i) : ++W->fCount; continue; }
       {
         Rec r; memset(&r, 0, sizeof r);
-        r.k = f->kind == F_EQ ? 'e' : 'y'; r.rule = f->rule; r.lhs = tidS(f->lhs); r.rhs = tidS(f->rhs);
+        r.k = f->kind != F_TY ? 'e' : 'y'; r.rule = f->rule; r.lhs = tidS(f->lhs); r.rhs = tidS(f->rhs);
         long *p = lb(0, f->nprem), *a = lb(1, f->naux), *nu = lb(2, f->nnums);
         for (int k = 0; k < f->nprem; k++) p[k] = writtenF[f->prem[k]];
         for (int k = 0; k < f->naux; k++) a[k] = tidS(f->aux[k]);
@@ -986,7 +996,7 @@ static void forgetFacts(void) {
   tc_forget();
   if (varsInit) { im_clear(&varsM); im_clear(&nodeVarM); }
   clearTemp();
-  im_clear(&eqF); im_clear(&tyF); im_clear(&linkF); im_clear(&reflF); im_clear(&symF); im_clear(&infF); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
+  im_clear(&eqF); im_clear(&tyF); if (subInit) im_clear(&subF); im_clear(&linkF); im_clear(&reflF); im_clear(&symF); im_clear(&infF); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
   extern void tc_inferForget(void); tc_inferForget();
   im_clear(&pathM); npathE = 0;
 }

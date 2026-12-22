@@ -295,6 +295,13 @@ extern long cert_skipped;
 int cert_refl(Term *t);
 int cert_sym(int i);
 int cert_miss(const char *rule, Term *a, Term *b);
+int cert_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);
+bool cert_findSub(Term *a, Term *b, int *res);
+/* the stage model (MLCHECK_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
+bool stagesOn(void);
+bool subtypeT(Term *inf, Term *exp);
+int subFact(Term *inf, Term *exp);
+bool tc_occurs(Term *v, Term *t);
 bool cert_find(Term *a, Term *b, int *out);
 int cert_get(Term *a, Term *b);
 int cert_trans(const int *l, int n);
