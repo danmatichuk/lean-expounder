@@ -83,6 +83,7 @@ void addDecl(int c, CDecl *d) {
   if (d->seq == 0) d->seq = old && old->seq ? old->seq : ++g_declSeq;
   im_update(&env, (uint64_t)c, (uint64_t)(uintptr_t)d);
   if (d->kind == C_DEF) classifyDef(c, d->value);
+  stage_added(c, d);
 }
 
 static int nNat, nZero, nSucc, nTrue, nFalse, nQuotMk, nLog2;
@@ -1886,14 +1887,236 @@ static bool levelsEq(LevelList *a, LevelList *b) {
   for (int i = 0; i < n; i++) if (!lv_eq(a->l[i], b->l[i])) return false;
   return a->n == b->n;
 }
+/* ---- the same constant at levels that differ in places its value does not depend on (stages.c) ---- */
+/* the constant whose theorem is being checked, a structure's type, constructor or recursor (the model's own types
+   have axioms): t and s, equal arguments, equal by their values: rule stageEq. Premises: the memberships of t's
+   arguments, those of s's, and for the type the equations of its fields' types, one variable each (aux) */
+static bool stageBase(Term *t, Term *s, Spine xs, Spine ys) {
+  CDecl *d = lookup(xs.h->x);
+  CDecl *id = d->kind == C_IND ? d : d->kind == C_CTOR ? lookup(d->ind) : d->kind == C_REC && d->recInd >= 0 ? lookup(d->recInd) : NULL;
+  if (!id || id->nctors != 1 || id->ni != 0 || id->isRec) return false;
+  int full = d->kind == C_IND ? d->np : d->kind == C_CTOR ? d->np + d->nf : d->np + d->nmot + d->nmin + 1;
+  if (xs.n != full) return false;
+  TVec aux = {0}; IVec F = {0};
+  if (d->kind == C_IND) {
+    Term *a = tyOf(mkConst(d->ctors[0], xs.h->u.ls)), *b = tyOf(mkConst(d->ctors[0], ys.h->u.ls));
+    for (int j = 0; j < d->np; j++) { a = inst1(a->u.c.b, a->u.c.a, xs.args[j]); b = inst1(b->u.c.b, b->u.c.a, ys.args[j]); }
+    while (a->kind == K_PI && b->kind == K_PI) {
+      Term *A = varTy(a->u.c.a), *B = varTy(b->u.c.a);
+      if (!defeq(A, B)) return false;
+      if (cert_on) iv_push(&F, cert_get(A, B));
+      Term *x = mkVar(freshId(), A, NULL); if (cert_on) tv_push(&aux, x);
+      a = inst1(a->u.c.b, a->u.c.a, x); b = inst1(b->u.c.b, b->u.c.a, x);
+    }
+    if (a->kind == K_PI || b->kind == K_PI) return false;
+  }
+  if (cert_on) {
+    IVec P = {0};
+    iv_cat(&P, constMems(xs.h, xs.args, xs.n)); iv_cat(&P, constMems(ys.h, ys.args, ys.n)); iv_cat(&P, F);
+    int nums[1] = { xs.n };
+    cert_eq("stageEq", t, s, P.v, P.n, aux.v, aux.n, nums, 1);
+  }
+  return true;
+}
+/* t = c.{us} xs taken to c.{max us vs} xs by c's theorem; t itself if vs <= us at the cumulative places */
+static Term *stageLift(Term *t, Spine xs, LevelList *vs) {
+  int c = xs.h->x, n = xs.h->u.ls->n; bool up = false;
+  Level **l = salloc((2 * n + 1) * sizeof(Level *)); int k = n;
+  for (int i = 0; i < n; i++) {
+    l[i] = xs.h->u.ls->l[i];
+    if (stage_place(c, i)) { l[k++] = vs->l[i]; if (!lv_leq(vs->l[i], l[i])) up = true; }
+  }
+  if (!up) return t;
+  Term *thm = mkConst(stage_thm(c), ll_intern(l, k));
+  int a = stage_arity(c);
+  Term *T = tyOf(thm); for (int j = 0; j < a; j++) T = inst1(T->u.c.b, T->u.c.a, xs.args[j]);
+  Spine e = spine(T);   /* Eq T l r */
+  IVec P = {0}; iv_push(&P, tyFact(thm)); iv_cat(&P, constMems(thm, xs.args, a));
+  int nums[1] = { a };
+  Term *r = e.args[2];
+  cert_eq("thmEq", e.args[1], r, P.v, P.n, &thm, 1, nums, 1);
+  if (a == xs.n) { if (e.args[1] != t) cert_via(t, r, e.args[1], r); return r; }
+  IVec Q = {0}; iv_push(&Q, cert_get(e.args[1], r));
+  for (int j = a; j < xs.n; j++) { r = mkApp(r, xs.args[j]); iv_push(&Q, cert_refl(xs.args[j])); }
+  okP("congApp", t, r, &Q);
+  return r;
+}
+/* the arguments are equal; lev as stage_levels gives it */
+static bool stageEqual(int lev, Term *t, Term *s, Spine xs, Spine ys) {
+  if (lev == 2) return stageBase(t, s, xs, ys);
+  if (!cert_on || stage_need()) return true;
+  Term *t1 = stageLift(t, xs, ys.h->u.ls), *s1 = stageLift(s, ys, xs.h->u.ls);
+  Term *h = headOf(t1), *g = headOf(s1);
+  if (t1 != s1) {
+    if (h != g) ok0("levels", h, g);
+    IVec P = {0}; iv_push(&P, cert_get(h, g));
+    for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+    okP("congApp", t1, s1, &P);
+  }
+  if (t1 != t || s1 != s) cert_via(t, s, t1, s1);
+  return true;
+}
+static bool stageHeads(Spine xs, Spine ys, int *lev) {
+  *lev = 0;
+  if (!stagesOn() || xs.h == ys.h || xs.h->kind != K_CONST || ys.h->kind != K_CONST || xs.h->x != ys.h->x || xs.n != ys.n || levelsEq(xs.h->u.ls, ys.h->u.ls)) return false;
+  *lev = stage_levels(xs.h->x, xs.n, xs.h->u.ls, ys.h->u.ls);
+  return *lev != 0;
+}
+/* ---- a recursor at two motives (stage model) ----
+   t = rec.{w1 us1} ps1 C1 ms1 is x, s = rec.{w2 us2} ps2 C2 ms2 is x with C1 .. a subset of C2 .. (Option, List.below: a type
+   made by recursion into a sort, at two stages of it). The two are equal by induction on x: a proof term of
+     @Eq (C2 is x) t s
+   by the recursor itself, its motive that equation, each minor premise by Eq.refl after a step at both sides
+   and by the equations of the recursive arguments (Eq.rec; funext below binders). An ordinary term, whose typing gives
+   the equation (rule thmEq with no arguments). NULL: not of the kind, or a step fails */
+static Term *mkEq(Level *w, Term *T, Term *a, Term *b) { LevelList *l = ll_intern(&w, 1); return mkApp(mkApp(mkApp(mkConst(name_intern("Eq"), l), T), a), b); }
+static Term *mkEqRefl(Level *w, Term *T, Term *a) { LevelList *l = ll_intern(&w, 1); return mkApp(mkApp(mkConst(name_intern("Eq.refl"), l), T), a); }
+static Term *headPis(Term *t) { while (t->kind == K_PI) t = t->u.c.b; return headOf(t); }
+static int recDepth = 0;
+static Term *stageRec(Spine xs, Spine ys, int k) {
+  CDecl *d = lookup(xs.h->x);
+  int np = d->np, nm = d->nmin, ni = d->ni;
+  if (d->nmot != 1 || xs.h->u.ls->n != ys.h->u.ls->n || xs.h->u.ls->n == 0 || recDepth > 3) return NULL;
+  int nEq = name_intern("Eq"), nRefl = name_intern("Eq.refl"), nEqRec = name_intern("Eq.rec"), nFunext = name_intern("funext");
+  if (!lookup(nEq) || !lookup(nRefl) || !lookup(nEqRec)) return NULL;
+  CDecl *id = d->recInd >= 0 ? lookup(d->recInd) : NULL;
+  if (xs.h->u.ls->n != (id ? id->nlps : d->nlps - 1) + 1) return NULL;   /* no motive level: proofs */
+  int nl = xs.h->u.ls->n; Level **l0 = salloc(nl * sizeof(Level *)); for (int i = 0; i < nl; i++) l0[i] = xs.h->u.ls->l[i];
+  l0[0] = lv_zero; Level *w2 = ys.h->u.ls->l[0];
+  Term *rec0 = mkConst(xs.h->x, ll_intern(l0, nl)), *R1 = mkApps(xs.h, xs.args, np + 1 + nm), *R2 = mkApps(ys.h, ys.args, np + 1 + nm);
+  Term *C1 = xs.args[np], *C2 = ys.args[np];
+  bool K = xs.h->x == nEqRec;
+  /* the motive: fun is x => @Eq (C2 is x) (R1 is x) (R2 is x) */
+  Term *T = tyOf(rec0); for (int j = 0; j < np; j++) { T = whnf(T); if (T->kind != K_PI) return NULL; T = inst1(T->u.c.b, T->u.c.a, xs.args[j]); }
+  T = whnf(T); if (T->kind != K_PI) return NULL;
+  Term *mv = mkVar(freshId(), varTy(T->u.c.a), NULL), *D = varTy(T->u.c.a), *minorsT = inst1(T->u.c.b, T->u.c.a, mv);
+  Term **bs = salloc((ni + 1) * sizeof(Term *)); Term *c1 = C1, *c2 = C2, *a1 = R1, *a2 = R2;
+  for (int j = 0; j <= ni; j++) {
+    D = whnf(D); if (D->kind != K_PI) return NULL;
+    Term *v = mkVar(freshId(), varTy(D->u.c.a), NULL); bs[j] = v; D = inst1(D->u.c.b, D->u.c.a, v);
+    Term *v2 = v;
+    if (K && j == ni) {
+      /* the second equation is at another type: its proof from the first, by Eq.rec */
+      Term *A1 = xs.args[0], *A2 = ys.args[0], *a = xs.args[1]; Level *u1 = xs.h->u.ls->l[1], *u2 = ys.h->u.ls->l[1];
+      if (A1 != A2 || !lv_eq(u1, u2)) {
+        Level *lz[2] = { lv_zero, u1 };
+        Term *y = mkVar(freshId(), A1, NULL), *h = mkVar(freshId(), mkEq(u1, A1, a, y), NULL);
+        Term *q = mkConst(nEqRec, ll_intern(lz, 2));
+        q = mkApp(mkApp(mkApp(q, A1), a), mkLam(y, mkLam(h, mkEq(u2, A2, a, y))));
+        v2 = mkApp(mkApp(mkApp(q, mkEqRefl(u2, A2, a)), bs[0]), v);
+      }
+    }
+    c1 = mkApp(c1, v); c2 = mkApp(c2, v2); a1 = mkApp(a1, v); a2 = mkApp(a2, v2);
+  }
+  if (!subtypeT(whnfCore(c1), whnfCore(c2))) return NULL;
+  Term *E0 = mkEq(w2, c2, a1, a2), *M = E0;
+  for (int j = ni; j >= 0; j--) M = mkLam(bs[j], M);
+  Term *p = rec0; for (int j = 0; j < np; j++) p = mkApp(p, xs.args[j]);
+  p = mkApp(p, M);
+  for (int q = 0; q < nm; q++) {
+    minorsT = whnfCore(minorsT); if (minorsT->kind != K_PI) return NULL;
+    Term *B = varTy(minorsT->u.c.a);
+    TVec bv = {0}, fx = {0}, r1 = {0}, r2 = {0}, hy = {0};   /* binders; the minor's arguments: R1's values, R2's; the equations */
+    while (B->kind == K_PI) {
+      Term *ty = varTy(B->u.c.a);
+      if (headPis(ty) == mv) {
+        TVec in = {0}; Term *y = ty;
+        while (y->kind == K_PI) { Term *z = mkVar(freshId(), varTy(y->u.c.a), NULL); tv_push(&in, z); y = inst1(y->u.c.b, y->u.c.a, z); }
+        Spine ms = spine(y);
+        Term *x1 = mkApps(R1, ms.args, ms.n), *x2 = mkApps(R2, ms.args, ms.n), *cc = mkApps(C2, ms.args, ms.n);
+        Term *h = mkVar(freshId(), inst1(ty, mv, M), NULL), *hp = h;
+        for (int j = 0; j < in.n; j++) hp = mkApp(hp, in.v[j]);
+        Level *w = w2;
+        for (int j = in.n - 1; j >= 0; j--) {
+          if (!lookup(nFunext)) return NULL;
+          Term *z = in.v[j]; Level *lu[2] = { sortOf(tyOf(varTy(z))), w };
+          Term *bz = mkLam(z, cc), *g1 = mkLam(z, x1), *g2 = mkLam(z, x2);
+          hp = mkApp(mkApp(mkApp(mkApp(mkApp(mkConst(nFunext, ll_intern(lu, 2)), varTy(z)), bz), g1), g2), mkLam(z, hp));
+          cc = mkPi(z, cc); x1 = g1; x2 = g2; w = sortOf(tyOf(cc));
+        }
+        tv_push(&bv, h); tv_push(&fx, NULL); tv_push(&r1, x1); tv_push(&r2, x2); tv_push(&hy, hp);
+        B = inst1(B->u.c.b, B->u.c.a, h);
+      } else {
+        Term *v = mkVar(freshId(), ty, NULL);
+        tv_push(&bv, v); tv_push(&fx, v); tv_push(&r1, v); tv_push(&r2, v); tv_push(&hy, NULL);
+        B = inst1(B->u.c.b, B->u.c.a, v);
+      }
+    }
+    Spine ms = spine(B); if (ms.h != mv) return NULL;
+    Term *cc = mkApps(C2, ms.args, ms.n), *l = mkApps(xs.args[np + 1 + q], r1.v, r1.n), *r = mkApps(ys.args[np + 1 + q], r1.v, r1.n);
+    if (!defeq(l, r)) return NULL;
+    /* from r at R1's values to r at R2's, one recursive argument after the other */
+    Term *pf = mkEqRefl(w2, cc, r);
+    TVec cur = {0}; for (int j = 0; j < r1.n; j++) tv_push(&cur, r1.v[j]);
+    for (int j = 0; j < r1.n; j++) {
+      if (!hy.v[j]) continue;
+      Spine e = spine(whnf(tyOf(hy.v[j]))); if (e.n != 3) return NULL;
+      Term *A = e.args[0]; Level *w = e.h->u.ls->l[0];
+      Term *y = mkVar(freshId(), A, NULL), *h = mkVar(freshId(), mkEq(w, A, r1.v[j], y), NULL);
+      cur.v[j] = y; Term *mo = mkLam(y, mkLam(h, mkEq(w2, cc, l, mkApps(ys.args[np + 1 + q], cur.v, cur.n)))); cur.v[j] = r2.v[j];
+      Level *lz[2] = { lv_zero, w };
+      pf = mkApps(mkConst(nEqRec, ll_intern(lz, 2)), (Term *[]){ A, r1.v[j], mo, pf, r2.v[j], hy.v[j] }, 6);
+    }
+    for (int j = bv.n - 1; j >= 0; j--) pf = mkLam(bv.v[j], pf);
+    p = mkApp(p, pf);
+    minorsT = inst1(minorsT->u.c.b, minorsT->u.c.a, pf);
+  }
+  Term *E = E0; for (int j = 0; j <= ni; j++) { E = inst1(E, bs[j], xs.args[np + 1 + nm + j]); p = mkApp(p, xs.args[np + 1 + nm + j]); }
+  (void)k;
+  Term *h = mkVar(freshId(), E, NULL);
+  return mkApp(mkLam(h, h), p);   /* its type is the equation as it stands */
+}
+static bool stageRecEq(Term *t, Term *s) {
+  if (!stagesOn()) return false;
+  size_t m = smark(); bool r = false;
+  Spine xs = spine(t), ys = spine(s);
+  CDecl *d = xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x && xs.n == ys.n ? lookup(xs.h->x) : NULL;
+  if (d && d->kind == C_REC && d->nmot == 1) {
+    int k = d->np + 1 + d->nmin + d->ni + 1;
+    bool K = strcmp(name_str(xs.h->x), "Eq.rec") == 0;
+    if (xs.n >= k) {
+      r = xs.args[d->np] != ys.args[d->np];
+      for (int j = K ? 1 : 0; r && j < d->np; j++) r = defeq(xs.args[j], ys.args[j]);
+      for (int j = d->np + 1 + d->nmin; r && j < xs.n; j++) r = (K && j == k - 1) || defeq(xs.args[j], ys.args[j]);
+      if (r) {
+        recDepth++;
+        Term *p = stageRec(xs, ys, k); bool back = false;
+        if (!p) { p = stageRec(ys, xs, k); back = true; }
+        recDepth--;
+        r = p != NULL;
+        if (r && cert_on) {
+          Spine e = spine(tyOf(p)); int q = tyFact(p), nums[1] = { 0 };
+          Term *l = e.args[1], *g = e.args[2];   /* rec1 .. is x, rec2 .. is x */
+          cert_eq("thmEq", l, g, &q, 1, &p, 1, nums, 1);
+          /* the sides as they are: the other one has its own indices and major premise */
+          Spine zs = back ? xs : ys; Term *o = back ? t : s, *mine = back ? s : t; (void)mine;
+          for (int j = k; j < xs.n; j++) { l = mkApp(l, (back ? ys : xs).args[j]); }
+          IVec P = {0}; Spine gs = spine(g); iv_push(&P, cert_refl(gs.h));
+          for (int j = 0; j < k; j++) { if (gs.args[j] != zs.args[j] && !defeq(gs.args[j], zs.args[j])) { srelease(m); return false; } iv_push(&P, cert_get(gs.args[j], zs.args[j])); }
+          Term *ok = zs.h; for (int j = 0; j < k; j++) ok = mkApp(ok, zs.args[j]);
+          if (g != ok) okP("congApp", g, ok, &P);
+          Term *lk = e.args[1]; if (g != ok) cert_via(lk, ok, lk, g);
+          if (xs.n > k) {
+            IVec Q = {0}; iv_push(&Q, cert_get(lk, ok));
+            for (int j = k; j < xs.n; j++) iv_push(&Q, cert_get((back ? ys : xs).args[j], zs.args[j]));
+            okP("congApp", l, o, &Q);
+          }
+        }
+      }
+    }
+  }
+  srelease(m); return r;
+}
 static bool sameHeadArgs(Term *t, Term *s) {
   size_t m = smark();
   Spine xs = spine(t), ys = spine(s);
   bool r = false;
   if (xs.h->kind == K_CONST && ys.h->kind == K_CONST) {
-    r = xs.h->x == ys.h->x && xs.n == ys.n && levelsEq(xs.h->u.ls, ys.h->u.ls);
+    int lev; bool st = stageHeads(xs, ys, &lev);
+    r = st || (xs.h->x == ys.h->x && xs.n == ys.n && levelsEq(xs.h->u.ls, ys.h->u.ls));
     for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
-    if (r && cert_on) {
+    if (r && st) r = stageEqual(lev, t, s, xs, ys);
+    else if (r && cert_on) {
       ok0("levels", xs.h, ys.h);
       IVec P = {0};
       iv_push(&P, cert_get(xs.h, ys.h));
@@ -1990,6 +2213,8 @@ static bool stuckWhnf(Term *t, Term *s);
 static bool stuck(Term *t, Term *s) {
   if (t->kind == K_CONST && s->kind == K_CONST) {
     if (t->x == s->x && levelsEq(t->u.ls, s->u.ls) && ok0("levels", t, s)) return true;
+    int lev; Spine xs = {0}, ys = {0}; xs.h = t; ys.h = s;
+    if (stageHeads(xs, ys, &lev) && stageEqual(lev, t, s, xs, ys)) return true;
   } else if (t->kind == K_PROJ && s->kind == K_PROJ && t->x == s->x && t->u.pj.s == s->u.pj.s && projLazyOn()) {
     if (projLazy(t, s)) return true;
   } else if (t->kind == K_PROJ && s->kind == K_PROJ) {
@@ -2006,9 +2231,11 @@ static bool appEq(Term *t, Term *s) {
   if (t->kind != K_APP || s->kind != K_APP) return false;
   size_t m = smark();
   Spine xs = spine(t), ys = spine(s);
-  bool r = xs.n == ys.n && defeq(xs.h, ys.h);
+  int lev; bool st = stageHeads(xs, ys, &lev);
+  bool r = xs.n == ys.n && (st || defeq(xs.h, ys.h));
   for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
-  if (r && cert_on) {
+  if (r && st) r = stageEqual(lev, t, s, xs, ys);
+  else if (r && cert_on) {
     IVec P = {0};
     iv_push(&P, cert_get(xs.h, ys.h));
     for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
@@ -2112,6 +2339,6 @@ static bool unitLike(Term *t, Term *s) {
   return true;
 }
 static bool stuckWhnf(Term *t, Term *s) {
-  return appEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
+  return appEq(t, s) || stageRecEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
          natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
 }

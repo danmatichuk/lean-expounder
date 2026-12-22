@@ -239,6 +239,7 @@ int main(int argc, char **argv) {
     if (g_overlap) overlap_wait(0);
     const char *prog = getenv("MLCHECK_PROGRESS");
     if (prog) { FILE *p = fopen(prog, "wb"); if (p) { fprintf(p, "%d\n", doneCount); fclose(p); } }
+    stage_finish();
     double dt = now_sec() - t0;
     if (g_overlap) printf("overlap: modules finished early for the heap gate %ld times\n", g_ovHeapWaits);
     printf("TOTAL: %d modules; %ld ok, %ld fail, %ld timeout, %ld trusted, %ld by statement only; %.1f s; proof tier dropped %ld times, environment caches %ld times; timeouts at the stack limit: %ld, at the node limit: %ld, for a too large Nat: %ld, at the heap limit: %ld (full GCs for the heap check: 0); failures checked again with empty caches: %ld then ok, %ld again failed; nodes made %llu, constructions that found the node %llu\n",

@@ -249,7 +249,24 @@ typedef struct CDecl {
   /* the order in which the statements came into the environment (the replay takes declarations
      in it: a theorem's proof is checked later, by a worker, but its statement came first) */
   long seq;
+  /* stages.c: the analysis of level parameters that the value does not depend on; the theorem + 1 */
+  int selfName, cumState, cumN, cumArity, nirr, stageThm; uint8_t *cum, *irr;
 } CDecl;
+bool stage_need(void);
+void stage_added(int c, CDecl *d);
+void stage_flush(void);
+void stage_finish(void);
+int stage_wanted(int **v);
+int stage_self(void);
+void stage_setSelf(int c);
+int stage_thmName(int c);
+int stage_thm(int c);
+int stage_arity(int c);
+bool stage_place(int c, int i);
+int stage_levels(int c, int n, LevelList *a, LevelList *b);
+void stage_setThm(int c, int thm);
+Term *stage_theorem(int c, int **lps, int *nlps, Term **value);
+int constArgFacts(Term *c, Term **args, int n, int **facts);
 CDecl *lookup(int c);
 long declSeqNext(void);
 CDecl *declOf(int c);

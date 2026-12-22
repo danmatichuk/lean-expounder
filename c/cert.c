@@ -220,7 +220,7 @@ static Fvs *hypsOf(const Fact *f) {
   if (f->kind == F_TY && (f->rule == R_INFER || f->rule == R_INFERU)) return fvs_union(cert_vars(f->lhs), cert_vars(f->rhs));
   Fvs *h = NULL;
   for (int k = 0; k < f->nprem; k++) h = fvs_union(hyps[f->prem[k]], h);
-  if ((f->kind == F_SUB && strcmp(f->rule, "subPi") == 0) || (f->kind == F_EQ && (strcmp(f->rule, "binder") == 0 || strcmp(f->rule, "eta") == 0))) {
+  if ((f->kind == F_SUB && strcmp(f->rule, "subPi") == 0) || (f->kind == F_EQ && strcmp(f->rule, "stageEq") == 0) || (f->kind == F_EQ && (strcmp(f->rule, "binder") == 0 || strcmp(f->rule, "eta") == 0))) {
     for (int k = 0; k < f->naux; k++) h = removeVarId(varId(f->aux[k]), h);
   } else if (f->kind == F_TY && (strcmp(f->rule, "lam") == 0 || strcmp(f->rule, "pi") == 0 || strcmp(f->rule, "let") == 0)) {
     Term *l = f->lhs;
