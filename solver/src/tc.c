@@ -74,6 +74,7 @@ static void classifyDef(int c, Term *value) {
   srelease(m);
 }
 void addDecl(int c, CDecl *d) {
+  d->selfName = c;
   im_update(&env, (uint64_t)c, (uint64_t)(uintptr_t)d);
   if (d->kind == C_DEF) classifyDef(c, d->value);
 }
@@ -1671,6 +1672,17 @@ static void cumCompute(CDecl *d) {
   for (int j = 0; j < n; j++) d->cum[j] = !bad[j];
   free(bad);
   d->cumState = 2;
+  /* experiment: MLCHECK_CUM_FORCE=<prefix>,... : every place of a definition or type with such a name is cumulative */
+  static const char *force; static int fi = 0;
+  if (!fi) { fi = 1; force = getenv("MLCHECK_CUM_FORCE"); }
+  if (force && d->selfName >= 0) {
+    const char *nm = name_str(d->selfName);
+    for (const char *q = force; *q; ) {
+      size_t l = strcspn(q, ",");
+      if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || nm[l] == '.')) { memset(d->cum, 1, n ? n : 1); d->cumArity = 0; }
+      q += l; if (*q == ',') q++;
+    }
+  }
 }
 static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment: every place); else 1 (the analysis) */
   static int m = -1;

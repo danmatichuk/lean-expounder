@@ -282,6 +282,7 @@ size_t term_bytes(void);
 enum { C_AX, C_DEF, C_THM, C_OPQ, C_IND, C_CTOR, C_REC, C_QUOT };
 typedef struct { int ctor, nf; Term *rhs; } Rule;
 typedef struct CDecl {
+  int selfName;
   int *lps; int nlps;
   Term *ty;
   int kind;
