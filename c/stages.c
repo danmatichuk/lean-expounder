@@ -134,12 +134,20 @@ static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i
 /* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
    arguments are there: the same at every stage. Not functions, instances or statements */
 static bool stageVal(CDecl *d) {
+  /* MLCHECK_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
+     (Module.rank: a supremum of cardinals bounded by the module's) */
+  static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
+  if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
   static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
   while (t->kind == K_APP) t = t->u.c.a;
+  /* a relation between such elements, named .._op (ops.py): also the same at every stage */
+  if (t->kind == K_SORT && lv_isZeroL(t->u.l)) { const char *nm = name_str(d->selfName); size_t l = strlen(nm); return l > 3 && strcmp(nm + l - 3, "_op") == 0; }
   return t->kind == K_CONST && stageTy(t->x);
 }
+/* the recursors of the empty types: their theorem is by the recursor itself */
+static bool emptyRec(int c) { const char *nm = name_str(c); return strcmp(nm, "False.rec") == 0 || strcmp(nm, "Empty.rec") == 0; }
 /* a type looked at before its constructors are there: nothing computed from it is kept */
 static TLS bool cumEarly = false;
 bool stage_isTy(int c) { return stageTy(c); }
@@ -193,6 +201,7 @@ static void cumCompute(CDecl *d) {
   if (stageVal(d)) { memset(d->cum, 1, n ? n : 1); d->cumArity = piLen(d->ty); }
   /* a structure's constants are equal by their values, which take all their arguments */
   CDecl *id = d->kind == C_IND ? d : d->kind == C_CTOR ? lookup(d->ind) : d->kind == C_REC && d->recInd >= 0 ? lookup(d->recInd) : NULL;
+  if (d->selfName >= 0 && emptyRec(d->selfName)) d->cumArity = 2;
   if (id && id->nctors == 1 && id->ni == 0 && !id->isRec) d->cumArity = d->kind == C_IND ? d->np : d->kind == C_CTOR ? d->np + d->nf : d->np + d->nmot + d->nmin + 1;
 }
 
@@ -309,6 +318,10 @@ Term *stage_theorem(int c, int **lps, int *nlps, Term **value) {
   LevelList *wl = ll_intern(&w, 1);
   Term *s = mkApp(mkApp(mkApp(mkConst(name_intern("Eq"), wl), T), l), r);
   Term *p = mkApp(mkApp(mkConst(name_intern("Eq.refl"), wl), T), r);
+  if (emptyRec(c) && a == 2 && n == 1) {
+    Level *z = lv_zero;
+    p = mkApp(mkApp(mkConst(c, ll_intern(&z, 1)), mkLam(xs[1], s)), xs[1]);
+  }
   for (int i = a - 1; i >= 0; i--) { s = mkPi(xs[i], s); p = mkLam(xs[i], p); }
   *lps = ps; *nlps = n + m; *value = p;
   return s;
