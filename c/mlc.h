@@ -257,6 +257,7 @@ void stage_added(int c, CDecl *d);
 void stage_flush(void);
 bool stage_isTy(int c); bool stage_isVal(int c);
 void stage_finish(void);
+bool stage_check(int c, bool native); bool stage_native(int c);
 int stage_wanted(int **v);
 int stage_self(void);
 void stage_setSelf(int c);

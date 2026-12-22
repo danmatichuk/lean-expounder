@@ -14,8 +14,8 @@
 
    Two runs. MLCHECK_STAGE_NEED=<file>: without certificates; the places are taken as equal where the analysis
    allows it, the constants are collected, their theorems checked at the end (and what these need), and written
-   to the file in the order in which they are to be proved. MLCHECK_STAGE_THMS=<file>: those theorems are made
-   as their constants come, and only constants that have one are compared with different levels. */
+   to the file. mlcheck/stage_merge.py puts them into the export, each after its constant. Then the run proper:
+   only constants whose theorem has come are compared at different levels. */
 #include "mlc.h"
 
 static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
@@ -140,6 +140,8 @@ static bool stageVal(CDecl *d) {
   while (t->kind == K_APP) t = t->u.c.a;
   return t->kind == K_CONST && stageTy(t->x);
 }
+/* a type looked at before its constructors are there: nothing computed from it is kept */
+static TLS bool cumEarly = false;
 bool stage_isTy(int c) { return stageTy(c); }
 bool stage_isVal(int c) { CDecl *d = lookup(c); return d && stageVal(d); }
 static void cumCompute(CDecl *d) {
@@ -169,13 +171,13 @@ static void cumCompute(CDecl *d) {
       c.selfArity = d->cumArity;
       for (int q = 0; q < d->nctors; q++) {
         CDecl *cd = lookup(d->ctors[q]);
-        if (!cd) { memset(bad, 1, n ? n : 1); break; }
+        if (!cd) { cumEarly = true; memset(bad, 1, n ? n : 1); break; }
         /* the constructor has the type's parameters under the same names */
         Term *t = cd->ty;
-        if (!t) { memset(bad, 1, n ? n : 1); break; }
+        if (!t) { cumEarly = true; memset(bad, 1, n ? n : 1); break; }
         for (int k = 0; k < d->np && t->kind == K_PI; k++) t = t->u.c.b;
         for (; t->kind == K_PI; t = t->u.c.b) cumTerm(&c, varTy(t->u.c.a));
-        if (cd->nlps != d->nlps) { memset(bad, 1, n ? n : 1); break; }
+        if (cd->nlps != d->nlps) { cumEarly = true; memset(bad, 1, n ? n : 1); break; }
         for (int j = 0; j < n; j++) if (cd->lps[j] != d->lps[j]) bad[j] = 1;
       }
       break;
@@ -183,6 +185,7 @@ static void cumCompute(CDecl *d) {
     default: d->cumArity = d->ty ? cumPrefix(d, 0, d->ty, K_PI, 1 << 20) : 1 << 20; break;
   }
   im_free(&c.seen); im_free(&c.used);
+  if (cumEarly) { d->cumState = 0; free(bad); return; }
   d->cum = xmalloc(n ? n : 1);
   for (int j = 0; j < n; j++) d->cum[j] = !bad[j];
   free(bad);
@@ -194,8 +197,7 @@ static void cumCompute(CDecl *d) {
 }
 
 /* ---------------- requests and theorems ---------------- */
-static int modeS(void) { static int m = -1; if (m < 0) m = !stagesOn() ? 0 : getenv("MLCHECK_STAGE_NEED") ? 1 : getenv("MLCHECK_STAGE_THMS") ? 2 : 0; return m; }
-bool stage_need(void) { return modeS() == 1; }
+bool stage_need(void) { static int m = -1; if (m < 0) m = stagesOn() && getenv("MLCHECK_STAGE_NEED") != NULL; return m; }
 /* constants whose analysis is to be made before workers read the environment */
 static int *todo = NULL; static int ntodo = 0, captodo = 0;
 void stage_added(int c, CDecl *d) {
@@ -204,11 +206,12 @@ void stage_added(int c, CDecl *d) {
   if (ntodo == captodo) { captodo = captodo ? 2 * captodo : 1024; todo = xrealloc(todo, captodo * sizeof(int)); }
   todo[ntodo++] = c;
 }
+static void cumTop(CDecl *d) { cumEarly = false; cumCompute(d); cumEarly = false; }
 void stage_flush(void) {
-  for (int k = 0; k < ntodo; k++) { CDecl *d = lookup(todo[k]); if (d && d->nlps > 0) { size_t m = smark(); cumCompute(d); srelease(m); } }
+  for (int k = 0; k < ntodo; k++) { CDecl *d = lookup(todo[k]); if (d && d->nlps > 0) { size_t m = smark(); cumTop(d); srelease(m); } }
   ntodo = 0;
 }
-static CDecl *info(int c) { CDecl *d = lookup(c); if (!d || d->nlps == 0) return NULL; if (d->cumState != 2) { if (g_worker) return NULL; cumCompute(d); } return d->cumState == 2 ? d : NULL; }
+static CDecl *info(int c) { CDecl *d = lookup(c); if (!d || d->nlps == 0) return NULL; if (d->cumState != 2) { if (g_worker) return NULL; cumTop(d); } return d->cumState == 2 ? d : NULL; }
 /* what is wanted: the constants, in the order of the first request */
 static IMap wanted; static bool wantedInit = false; static int *wantV = NULL; static int nwant = 0, capwant = 0;
 static void want(int c) {
@@ -231,6 +234,39 @@ int stage_thmName(int c) { char b[4200]; snprintf(b, sizeof b, "%s._stage", name
 int stage_thm(int c) { CDecl *d = lookup(c); return d ? d->stageThm - 1 : -1; }
 int stage_arity(int c) { CDecl *d = info(c); return d ? d->cumArity : 0; }
 bool stage_place(int c, int i) { CDecl *d = info(c); return d && i < d->cumN && d->cum[i]; }
+/* every application of t is to an argument of the type it asks for */
+static bool appsTyped(IMap *seen, Term *t) {
+  if (im_find(seen, t->id, NULL)) return true;
+  im_insert(seen, t->id, 1);
+  switch (t->kind) {
+    case K_APP: {
+      if (!appsTyped(seen, t->u.c.a) || !appsTyped(seen, t->u.c.b)) return false;
+      Term *w = whnf(tyOf(t->u.c.a));
+      return w->kind == K_PI && subtypeT(tyOf(t->u.c.b), varTy(w->u.c.a));
+    }
+    case K_LAM: case K_PI: return appsTyped(seen, varTy(t->u.c.a)) && appsTyped(seen, t->u.c.b);
+    default: return true;
+  }
+}
+/* the run that collects: c's theorem is made and checked at the first request. cast.{u} has none: its proof
+   argument is of different types on the two sides; such a constant is compared by its value */
+bool stage_check(int c, bool native) {
+  int *lps, nlps; Term *v, *t = stage_theorem(c, &lps, &nlps, &v); if (!t) return false;
+  int old = curSelf; IMap seen; im_init(&seen, 64);
+  curSelf = c;
+  bool ok = appsTyped(&seen, t) && (native || (appsTyped(&seen, v) && defeq(t, tyOf(v))));
+  curSelf = old; im_free(&seen); return ok;
+}
+static bool wantOk(int c, CDecl *d) {
+  if (d->stageThm == 0) {
+    d->stageThm = -1;   /* under way: a request from below is refused; a stop leaves it so */
+    int old = curSelf; Handler h;
+    if (TRY(h)) { if (stage_check(c, stage_native(c))) { d->stageThm = 1; want(c); } try_pop(&h); }
+    else { d->stageThm = 0; curSelf = old; rethrow(); }
+    if (d->stageThm == -1) printf("    %s: no theorem for its levels\n", name_str(c));
+  }
+  return d->stageThm > 0;
+}
 /* c at the levels a and b, applied to n arguments: equal by its theorem if the arguments are? */
 int stage_levels(int c, int n, LevelList *a, LevelList *b) {
   if (!stagesOn() || a->n != b->n) return 0;
@@ -238,7 +274,7 @@ int stage_levels(int c, int n, LevelList *a, LevelList *b) {
   if (!d || n < d->cumArity || d->kind == C_THM || (d->kind == C_AX && strcmp(name_str(c), "Classical.choice") != 0)) return 0;
   for (int i = 0; i < a->n; i++) if (!(i < d->cumN && d->cum[i]) && !lv_eq(a->l[i], b->l[i])) return 0;
   if (c == curSelf) return d->kind == C_DEF || d->kind == C_OPQ ? 0 : 2;
-  if (modeS() == 1) { want(c); return 1; }
+  if (stage_need()) return wantOk(c, d) ? 1 : 0;
   return d->stageThm ? 1 : 0;
 }
 void stage_setThm(int c, int thm) { CDecl *d = lookup(c); if (d) d->stageThm = thm + 1; }

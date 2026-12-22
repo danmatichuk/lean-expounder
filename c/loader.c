@@ -397,6 +397,11 @@ typedef struct { int c; char *name; Sx *sx; } Pending;
 static Pending *pending = NULL; static int npending = 0, cappending = 0;
 static Sx **ready = NULL; static int nready = 0, capready = 0, readyHead = 0;
 
+/* the constant that a theorem's name is made from */
+static int stageOf(const char *name) {
+  size_t n = strlen(name); if (n <= 7 || strcmp(name + n - 7, "._stage") != 0 || !stagesOn()) return -1;
+  char *b = xstrdup(name); b[n - 7] = 0; int c = name_intern(b); free(b); return c;
+}
 static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
   promote(ty);
   if (d->kind == C_DEF) promote(d->value);
@@ -404,6 +409,7 @@ static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
   d->lps = lps; d->nlps = nlps; d->ty = ty;
   int c = name_intern(name);
   addDecl(c, d);
+  int sc = stageOf(name); if (sc >= 0) stage_setThm(sc, c);
   /* the waiting declarations of c, newest first, to the ready queue */
   int k2 = 0;
   Pending *keep = xmalloc((npending ? npending : 1) * sizeof(Pending));
@@ -567,10 +573,10 @@ static void certValue(const char *name, const char *kind, int *lps, int nlps, Te
 }
 
 /* ---------------- the stage model: theorems for constants at different levels (stages.c) ---------------- */
-/* MLCHECK_STAGE_OUT=<dir>: the theorems as lines of the export, <dir>/<module>.stage, each group after a line
-   (after "constant"): its terms, numbered on from the module's, and the declaration. A script puts them in */
+/* MLCHECK_STAGE_NEED=<file>: the theorems wanted, as lines of the export, each group after a line (after "constant"):
+   the terms, numbered from 0 through the file, and the declaration. mlcheck/stage_merge.py puts them into the modules */
 static FILE *expOut = NULL; static IMap expLvM, expClosed, expOpenM, expVar; static bool expInit = false;
-static long expNL = 0, expNE = 0; static char expFor[4200]; static bool expNew = true;
+static long expNL = 0, expNE = 0;
 #define EXP_ABSENT UINT64_MAX
 static long expLevel(Level *l) {
   uint64_t v;
@@ -641,14 +647,8 @@ static long expTerm(Term *t, long depth) {
   if (closed) im_insert(&expClosed, (uint64_t)t->id, (uint64_t)i); else im_insert(&expOpenM, key, (uint64_t)i);
   return i;
 }
-static void stageWrite(File *f, const char *modName, int c, const char *kind, const char *name, int *lps, int nlps, Term *t, Term *value) {
-  const char *dir = getenv("MLCHECK_STAGE_OUT"); if (!dir) return;
+static void stageWrite(int c, const char *kind, const char *name, int *lps, int nlps, Term *t, Term *value) {
   if (!expInit) { im_init(&expLvM, 1024); im_init(&expClosed, 1024); im_init(&expOpenM, 1024); im_init(&expVar, 64); expInit = true; }
-  if (expNew || strcmp(expFor, modName) != 0) {
-    if (expOut) fclose(expOut);
-    im_clear(&expLvM); expNL = f->nlevels; expNE = f->nex; expNew = false; snprintf(expFor, sizeof expFor, "%s", modName);
-    char out[8500]; snprintf(out, sizeof out, "%s/%s.stage", dir, modName); expOut = fopen(out, "wb"); if (!expOut) { printf("cannot write %s\n", out); exit(1); }
-  }
   /* by node: the nodes of the proof tier do not outlive the declaration */
   im_clear(&expClosed); im_clear(&expOpenM); im_clear(&expVar);
   fprintf(expOut, "(after \"%s\")\n", name_str(c));
@@ -657,105 +657,50 @@ static void stageWrite(File *f, const char *modName, int c, const char *kind, co
   for (int k = 0; k < nlps; k++) fprintf(expOut, k ? " \"%s\"" : "\"%s\"", name_str(lps[k]));
   if (value) fprintf(expOut, ") %ld %ld)\n", ty, v); else fprintf(expOut, ") %ld)\n", ty);
 }
-static IMap stageSet; static int stageMode = -1;   /* 0 off, 1 MLCHECK_STAGE_NEED, 2 MLCHECK_STAGE_THMS */
 static int stageOk = 0, stageBad = 0;
-static void stageInit(void) {
-  if (stageMode >= 0) return;
-  stageMode = !stagesOn() ? 0 : getenv("MLCHECK_STAGE_NEED") ? 1 : getenv("MLCHECK_STAGE_THMS") ? 2 : 0;
-  if (stageMode != 2) return;
-  im_init(&stageSet, 4096);
-  FILE *in = fopen(getenv("MLCHECK_STAGE_THMS"), "rb"); if (!in) { printf("cannot read MLCHECK_STAGE_THMS\n"); exit(1); }
-  char *line = xmalloc(1 << 16);
-  while (fgets(line, 1 << 16, in)) { line[strcspn(line, "\r\n")] = 0; if (line[0]) im_insert(&stageSet, (uint64_t)name_intern(line), 1); }
-  free(line); fclose(in);
-}
 /* the types that the Isabelle side has by definitions of the model */
-static bool stageNative(const char *n) {
+static bool stageNative1(const char *n) {
   static const char *pre[] = {"Nat", "Eq", "Bool", "List", "Acc", "WType", "Quot", "PEmpty", NULL};
   static const char *suf[] = {"", ".rec", ".zero", ".succ", ".refl", ".nil", ".cons", ".true", ".false", ".intro", ".mk", ".lift", ".ind", NULL};
   if (strcmp(n, "Classical.choice") == 0) return true;
   for (int i = 0; pre[i]; i++) { size_t l = strlen(pre[i]); if (strncmp(n, pre[i], l) == 0) for (int k = 0; suf[k]; k++) if (strcmp(n + l, suf[k]) == 0) return true; }
   return false;
 }
-/* c's theorem made, checked and added */
-static bool stageThm(File *f, const char *modName, int c) {
-  if (stage_thm(c) >= 0) return true;
-  const char *why = NULL; volatile bool ok = false; volatile bool proof = false; double t0 = now_sec();
-  g_deadline = t0 + cfg.declTime; g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
-  int nm = stage_thmName(c); const char *name = name_str(nm); bool native = stageNative(name_str(c)) || stage_isVal(c);
+bool stage_native(int c) { return stageNative1(name_str(c)) || stage_isVal(c); }
+/* c's theorem made, checked and written */
+static bool stageThm(int c) {
+  const char *why = NULL; volatile bool ok = false;
+  g_deadline = now_sec() + cfg.declTime; g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
+  const char *name = name_str(stage_thmName(c)); bool native = stage_native(c);
   Handler h;
   if (TRY(h)) {
     int *lps, nlps; Term *value;
     Term *t = stage_theorem(c, &lps, &nlps, &value);
     if (!t) why = "no theorem";
     else {
-      tyOf(t); Term *ps[1] = { t }; (void)ps;
-      if (stageMode == 2) promote(t);
-      if (native) { ok = true; if (stageMode == 2 && !g_trustModule) certStatement(name, "axiom", lps, nlps, t); }
-      else {
-        stage_setSelf(c); cfg.inProof = true; proof = true;
-        ok = defeq(t, tyOf(value));
-        if (ok && stageMode == 2 && !g_trustModule) certValue(name, "thm", lps, nlps, t, value);
-        cfg.inProof = false; proof = false; stage_setSelf(-1);
-        if (!ok) why = "the two sides are not equal";
-      }
-      if (ok && stageMode == 2) {
-        stageWrite(f, modName, c, native ? "axiom" : "thm", name, lps, nlps, t, native ? NULL : value);
-        add(name, lps, nlps, t, newDecl(native ? C_AX : C_THM)); stage_setThm(c, nm);
-      }
+      ok = stage_check(c, native); if (!ok) why = "the two sides are not equal";
+      if (ok) stageWrite(c, native ? "axiom" : "thm", name, lps, nlps, t, native ? NULL : value);
     }
     try_pop(&h);
   } else {
-    if (proof) cfg.inProof = false;
-    stage_setSelf(-1); ok = false;
-    why = g_ex == EX_TIMEOUT ? "timeout" : g_ex == EX_UNKNOWN ? name_str(g_exconst) : g_exmsg ? g_exmsg : "?";
+    cfg.inProof = false; stage_setSelf(-1); ok = false;
     if (g_ex != EX_TYPE && g_ex != EX_TIMEOUT && g_ex != EX_UNKNOWN) rethrow();
+    why = g_ex == EX_TIMEOUT ? "timeout" : g_ex == EX_UNKNOWN ? name_str(g_exconst) : g_exmsg ? g_exmsg : "?";
   }
   g_has_deadline = false;
   if (ok) stageOk++; else { stageBad++; printf("    %s: FAIL %.400s\n", name, why); fflush(stdout); }
-  if (stageMode == 2 && !g_trustModule) addResult(xstrdup(name), ok ? O_OK : O_FAILED, ok ? NULL : why, now_sec() - t0);
   return ok;
 }
-/* constants that came before Eq */
-static int *stageWait = NULL; static int nstageWait = 0, capStageWait = 0;
-static void stageAfter(File *f, const char *modName, const char *name) {
-  stageInit();
-  if (stageMode != 2) return;
-  int c = name_intern(name); CDecl *d = lookup(c); if (!d) return;
-  int one[1] = { c }, n = 1, *v = one; IVec cs = {0};
-  if (d->kind == C_IND && d->nctors > 0) return;
-  if (d->kind == C_CTOR) {
-    CDecl *i = lookup(d->ind); if (!i || i->ctors[i->nctors - 1] != c) return;
-    iv_push(&cs, d->ind); for (int k = 0; k < i->nctors; k++) iv_push(&cs, i->ctors[k]);
-    v = cs.v; n = cs.n;
-  }
-  bool eq = lookup(name_intern("Eq.refl")) != NULL;
-  for (int k = 0; k < n; k++) {
-    if (!im_find(&stageSet, (uint64_t)v[k], NULL)) continue;
-    if (eq && strcmp(name, "Eq.refl") != 0) { stageThm(f, modName, v[k]); continue; }
-    if (nstageWait == capStageWait) { capStageWait = capStageWait ? 2 * capStageWait : 64; stageWait = xrealloc(stageWait, capStageWait * sizeof(int)); }
-    stageWait[nstageWait++] = v[k];
-  }
-  if (strcmp(name, "Eq.refl") == 0) {
-    int q = nstageWait; nstageWait = 0;
-    for (int k = 0; k < q; k++) if (strcmp(name_str(stageWait[k]), "Eq") == 0) stageThm(f, modName, stageWait[k]);
-    for (int k = 0; k < q; k++) stageThm(f, modName, stageWait[k]);
-  }
-}
-/* MLCHECK_STAGE_NEED: at the end, the theorems of the constants that were compared at different levels, and of
-   those that these need; the names of the ones that hold go to the file */
+/* at the end: the theorems of the constants that were compared at different levels, and of those that these need */
 void stage_finish(void) {
-  stageInit();
-  if (stageMode != 1) return;
-  File F; memset(&F, 0, sizeof F); int *v; bool *good = NULL; int n = 0;
-  for (int k = 0; k < stage_wanted(&v); k++) {
-    good = xrealloc(good, (size_t)(k + 1) * sizeof(bool));
-    good[k] = stageThm(&F, "", v[k]); n = k + 1;
+  const char *out = getenv("MLCHECK_STAGE_NEED"); if (!stagesOn() || !out) return;
+  expOut = fopen(out, "wb"); if (!expOut) { printf("cannot write MLCHECK_STAGE_NEED\n"); return; }
+  int *v, n = 0;
+  for (; n < stage_wanted(&v); n++) {
+    stageThm(v[n]);
     if ((long)tempCount() > cfg.tempLimit || (long)cacheEntries() > cfg.tempLimit) { clearTemp(); clearCaches(); }
   }
-  FILE *o = fopen(getenv("MLCHECK_STAGE_NEED"), "wb"); if (!o) { printf("cannot write MLCHECK_STAGE_NEED\n"); return; }
-  stage_wanted(&v); for (int k = 0; k < n; k++) if (good[k]) fprintf(o, "%s\n", name_str(v[k]));
-  fclose(o); free(good);
+  fclose(expOut); expOut = NULL;
   printf("stage theorems: %d constants, %d hold, %d do not\n", n, stageOk, stageBad);
 }
 
@@ -996,8 +941,9 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   double t0 = now_sec();
   g_deadline = t0 + cfg.declTime; g_has_deadline = true;
   cfg.declNodes = 0; tc_declReset();
+  stage_setSelf(stageOf(c->name));
   OutKind out = attempt(c, idxs, nidx);
-  if (out == O_QUEUED) { g_has_deadline = false; return; }
+  if (out == O_QUEUED) { stage_setSelf(-1); g_has_deadline = false; return; }
   if (out == O_FAILED) {
     char *m = xstrdup(g_exmsg ? g_exmsg : "");
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
@@ -1010,6 +956,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
     } else { cfg.retryFail++; out = o2; }
     free(m);
   }
+  stage_setSelf(-1);
   double dt = now_sec() - t0;
   g_has_deadline = false;
   if (out == O_DEFERRED) {
@@ -1048,6 +995,7 @@ static void proofCheck(File *f, PJob *j) {
   if (more) cfg.nodeLimit = cfg.againNodeLimit;
   g_deadline = t0 + (more ? cfg.againTime : cfg.declTime); g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
   free(j->msg); j->msg = NULL; j->fatal = false;
+  stage_setSelf(stageOf(j->name));
   Handler h;
   if (TRY(h)) {
     cfg.inProof = true;
@@ -1069,6 +1017,7 @@ static void proofCheck(File *f, PJob *j) {
       default: j->out = O_FAILED; j->fatal = true; j->msg = xstrdup(g_exmsg ? g_exmsg : ""); break;
     }
   }
+  stage_setSelf(-1);
   g_has_deadline = false;
   cfg.nodeLimit = nodeLimit0;
   j->dt = now_sec() - t0;
@@ -1524,7 +1473,6 @@ static void decl(File *f, const char *modName, Sx *sx) {
   if (!onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
   run(f, modName, &c, idxs, nidx);
-  if (stagesOn()) stageAfter(f, modName, c.name);
 }
 
 /* after a declaration: the proof tier dropped past its limit, the environment caches past theirs */
@@ -1553,7 +1501,6 @@ void load_module(const char *path, const char *modName) {
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
   fseek(in, 0, SEEK_END); long sz = ftell(in); fseek(in, 0, SEEK_SET);
   char *buf = xmalloc(sz + 1); size_t rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
-  expNew = true;
   src = buf; srclen = rd; pos = 0;
   File F; memset(&F, 0, sizeof F); File *f = &F;
   im_init(&f->openC, 4096);
