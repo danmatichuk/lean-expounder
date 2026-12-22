@@ -163,7 +163,7 @@ int main(int argc, char **argv) {
     try_pop(&h);
   } else {
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
-           g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
+           g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? name_str(g_exconst) : (g_exmsg ? g_exmsg : "Fail"));
   }
   fflush(stdout);
   return 0;

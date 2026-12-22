@@ -905,12 +905,25 @@ int rl_solve_parts(void (*bad)(int owner, const char *msg)) {
       }
       if (bad0) {
         rlGuideTried++;
-        if (g_compute(lo, hi, ord)) {
+        /* small caps first: the guide is the greatest solution under the cap, and what the iteration takes from it
+           can be as high */
+        static const long caps[] = {2, 3, 4, 6, 9, 14, 24};
+        for (int q0 = 0; q0 < 7; q0++) {
+          g_cap = caps[q0];
+          if (!g_compute(lo, hi, ord)) continue;
           long key = partKey[ord[lo]];
           for (int u = 0; u < nunk; u++) if (ufFind(u) == key) { sol[u].n = 0; solLevel[u] = lv_zero; }
           im_clear(&applyMemo);
           gOn = true; cyc = rl_fix(); gOn = false;
-          rlGuideRun++;
+          bool ok = !cyc;
+          bool saved = rl_on; rl_on = false;
+          for (long q = lo; q < hi && ok; q++) {
+            long i = ord[q];
+            Level *l = apply_h(cons[i].l), *r = apply_h(cons[i].r);
+            ok = cons[i].kind == 0 ? (l == r || (lv_leq(l, r) && lv_leq(r, l))) : lv_leq(l, r);
+          }
+          rl_on = saved;
+          if (ok) { rlGuideRun++; break; }
         }
       }
     }
@@ -962,12 +975,16 @@ int rl_solve(Str *report) {
   if (!cyc && rl_check(NULL, false) == 0) return rl_check(report, false);
   rlGuideTried++;
   long *ord = xmalloc((ncons + 1) * sizeof(long)); for (long i = 0; i < ncons; i++) ord[i] = i;
-  bool g = g_compute(0, ncons, ord); free(ord);
-  if (g) {
+  static const long caps[] = {2, 3, 4, 6, 9, 14, 24};
+  for (int q = 0; q < 7; q++) {
+    g_cap = caps[q];
+    if (!g_compute(0, ncons, ord)) continue;
     for (int u = 0; u < nunk; u++) sol[u].n = 0;
     im_clear(&applyMemo);
     gOn = true; cyc = rl_fix(); gOn = false; rlGuideRun++;
+    if (!cyc && rl_check(NULL, false) == 0) break;
   }
+  free(ord);
   return rl_check(report, cyc);
 }
 /* the solution of the first m constraints alone (a theorem's statement, when its proof fails) */

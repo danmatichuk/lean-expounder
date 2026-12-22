@@ -43,3 +43,14 @@ CommSemiRingCat.FilteredColimits.* 2 3
 RingCat.FilteredColimits.* 2 3
 CommRingCat.FilteredColimits.* 2 3
 ModuleCat.FilteredColimits.* 2 3
+ImplAux.Arity.CommRingCat.Colimits.* 2
+ImplAux.ISel.CommRingCat.Colimits.* 2
+ImplAux.Inp.CommRingCat.Colimits.* 2
+ImplAux.Iota.CommRingCat.Colimits.* 2
+ImplAux.Label.CommRingCat.Colimits.* 2
+ImplAux.Node.CommRingCat.Colimits.* 2
+ImplAux.Out.CommRingCat.Colimits.* 2
+ImplAux.RecM.CommRingCat.Colimits.* 2
+ImplAux.RecNd.CommRingCat.Colimits.* 2
+ImplAux.Sel.CommRingCat.Colimits.* 2
+ImplAux.Sig.CommRingCat.Colimits.* 2

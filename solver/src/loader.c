@@ -80,6 +80,9 @@ typedef struct {
   uint8_t part;                /* relevelling: 0 not known, 1 no, 2 a partial application of a constant with levels */
   bool set;
 } Expr;
+/* a field over Nat or Bool: countably many values, and a stage is closed under countable unions (slam k is regular and
+   uncountable), so the family over it needs no larger stage */
+static bool overNat(Term *v) { Term *n = whnf(varTy(v)); return n->kind == K_CONST && (strcmp(name_str(n->x), "Nat") == 0 || strcmp(name_str(n->x), "Bool") == 0); }
 static int rl_gen = 0;
 typedef struct {
   Level **levels; int nlevels, caplevels;
@@ -607,7 +610,7 @@ static long expLevel(Level *l) {
   im_insert(&expLvM, (uint64_t)l->id, (uint64_t)i);
   return i;
 }
-static long expLv(Level *l) { return expLevel(lv_simp(l->kind == L_DUAL ? l->b : l)); }
+static long expLv(Level *l) { if (!rl_on) return expLevel(l); return expLevel(lv_simp(l->kind == L_DUAL ? l->b : l)); }
 static uint64_t expMix(uint64_t h, uint64_t x) { h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2); h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; return h; }
 static long expVarLevel(int32_t x) {
   uint64_t v;
@@ -1346,7 +1349,7 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
               if (ndep < 64) dep[ndep++] = w; else below = false;
               if (below && !lv_leq(lv_mk(L_SUCC, lv_lean(w), NULL, 0), lv_lean(u))) below = false;
             }
-            if (any) {
+            if (any && !overNat(v)) {
               if (below) for (int q = 0; q < ndep; q++) rl_log(1, lv_mk(L_SUCC, lv_hgt(dep[q]), NULL, 0), lv_hgt(u));
               else { rl_log(1, lv_mk(L_SUCC, lv_hgt(u), NULL, 0), lv_hgt(level)); d->bump = true; }
             }
@@ -2024,6 +2027,93 @@ static void drain(File *f, const char *modName) {
   nready = readyHead = 0;
 }
 
+/* MLCHECK_NPAIR=<dir>: the modules that use ImplAux.DPair over Nat (a tag and its fields), written again with
+   ImplAux.NPair for it (its index type is Nat, so it stays in the sort of its fields) */
+static IMap npM; static int nmDP[4], nmNP[4], nmPP[4], nmBP[4], nmNat, nmBool;
+#define npTag(A) ((A)->kind == K_CONST && ((A)->x == nmNat || (A)->x == nmBool))
+#define npName(A) ((A)->x == nmNat ? nmNP : nmBP)
+/* a family that does not depend on its variable: the pair is a PProd, which stays in the sort of its parts too */
+static Term *npConst(Term *b) {
+  Term *w = b->kind == K_LAM ? b : whnf(b);
+  return w->kind == K_LAM && !fvs_member(varId(w->u.c.a), w->u.c.b->fvs) ? w->u.c.b : NULL;
+}
+static Term *npair(Term *t) {
+  uint64_t v; if (im_find(&npM, t->id, &v)) return (Term *)(uintptr_t)v;
+  Term *r = t;
+  switch (t->kind) {
+    case K_CONST: for (int k = 0; k < 4; k++) if (t->x == nmDP[k]) r = NULL; if (!r) { r = t; printf("    [npair] %s without its index type\n", name_str(t->x)); } break;
+    case K_APP: {
+      Term *f = t->u.c.a, *a = t->u.c.b; int k = 4;
+      if (f->kind == K_APP && f->u.c.a->kind == K_CONST) {
+        Term *h = f->u.c.a, *A = f->u.c.b; for (k = 0; k < 4 && h->x != nmDP[k]; k++) {}
+        if (k < 4 && !npTag(A)) { Term *B = npConst(a); if (B) { r = mkApp(mkApp(mkConst(nmPP[k], h->u.ls), npair(A)), npair(B)); break; } }
+        k = 4;
+      }
+      if (f->kind == K_CONST) for (k = 0; k < 4 && f->x != nmDP[k]; k++) {}
+      if (k < 4) {
+        if (npTag(a)) { r = mkConstL(npName(a)[k], f->u.ls->l + 1, 1); break; }
+        r = mkApp(f, npair(a)); break;
+      }
+      Term *f1 = npair(f), *a1 = npair(a); if (f1 != f || a1 != a) r = mkApp(f1, a1);
+      break;
+    }
+    case K_VAR: if (t->u.c.b || varTy(t)) { Term *y = npair(varTy(t)), *w = t->u.c.b ? npair(t->u.c.b) : NULL; if (y != varTy(t) || w != t->u.c.b) r = mkVar(t->x, y, w); } break;
+    case K_LAM: case K_PI: case K_LET: {
+      Term *x = npair(t->u.c.a), *b = npair(t->u.c.b);
+      if (x != t->u.c.a || b != t->u.c.b) r = t->kind == K_LAM ? mkLam(x, b) : t->kind == K_PI ? mkPi(x, b) : mkLet(x, b);
+      break;
+    }
+    case K_PROJ: {
+      Term *e = npair(t->u.pj.e); int st = t->u.pj.s;
+      if (st == nmDP[0]) {
+        Term *w = whnf(tyOf(t->u.pj.e)), *fam = w->kind == K_APP ? w->u.c.b : w; while (w->kind == K_APP && w->u.c.a->kind == K_APP) w = w->u.c.a;
+        if (w->kind != K_APP || w->u.c.a->kind != K_CONST || w->u.c.a->x != nmDP[0]) raise_fail("npair: projection");
+        Term *A = whnf(w->u.c.b); if (npTag(A)) st = npName(A)[0]; else if (npConst(fam)) st = nmPP[0];
+      }
+      if (e != t->u.pj.e || st != t->u.pj.s) r = mkProj(st, t->x, e);
+      break;
+    }
+    default: break;
+  }
+  im_insert(&npM, t->id, (uint64_t)(uintptr_t)r);
+  return r;
+}
+static void npSx(Sx *x) {
+  switch (x->k) {
+    case SX_I: fprintf(expOut, "%lld", (long long)x->i); break;
+    case SX_S: fprintf(expOut, "\"%.*s\"", x->n, x->s); break;
+    case SX_A: fprintf(expOut, "%.*s", x->n, x->s); break;
+    default: fputc('(', expOut); for (int k = 0; k < x->n; k++) { if (k) fputc(' ', expOut); npSx(x->l[k]); } fputc(')', expOut);
+  }
+}
+static void npModule(File *f, const char *path, Sx **ds, int n) {
+  const char *dir = getenv("MLCHECK_NPAIR"); if (!dir) return;
+  static const char *o[4] = {"ImplAux.DPair", "ImplAux.DPair.mk", "ImplAux.DPair.fst", "ImplAux.DPair.snd"}, *w[4] = {"ImplAux.NPair", "ImplAux.NPair.mk", "ImplAux.NPair.fst", "ImplAux.NPair.snd"};
+  static const char *pp[4] = {"PProd", "PProd.mk", "PProd.fst", "PProd.snd"};
+  static const char *bp[4] = {"ImplAux.BPair", "ImplAux.BPair.mk", "ImplAux.BPair.fst", "ImplAux.BPair.snd"}; nmBool = name_intern("Bool");
+  for (int k = 0; k < 4; k++) { nmBP[k] = name_intern(bp[k]); nmPP[k] = name_intern(pp[k]); nmDP[k] = name_intern(o[k]); nmNP[k] = name_intern(w[k]); } nmNat = name_intern("Nat");
+  bool any = false;
+  for (int i = 0; i < f->nex && !any; i++) if (f->ex[i].set && (f->ex[i].r == RC || f->ex[i].r == RJ)) any = f->ex[i].a == nmDP[0] || f->ex[i].a == nmDP[1];
+  if (!any) return;
+  expDir = dir; bool on = rl_on; rl_on = true; expFileOpen(path); rl_on = on; expDir = NULL;
+  im_init(&npM, 65536);
+  for (int q = 0; q < n; q++) {
+    Sx *x = ds[q]; Sx **l = x->l;
+    if (x->n < 4 || l[3]->k != SX_I) { printf("    [npair] a declaration without a type\n"); continue; }
+    char *nm = sx_str(l[1]); bool own = nm && (strcmp(nm, "ImplAux.DPair") == 0 || strncmp(nm, "ImplAux.DPair.", 14) == 0);
+    if (nm) { char kd[16]; int kn = l[0]->n < 15 ? l[0]->n : 15; memcpy(kd, l[0]->s, kn); kd[kn] = 0; if (!onlyWanted(kd, nm)) continue; }
+    im_clear(&expOpenM);
+    #define NP(i) do { Term *t0_ = conv(f, (int)(i), NULL); (i) = expTerm(own ? t0_ : npair(t0_), 0); } while (0)
+    Handler hq; if (TRY(hq)) {
+    NP(l[3]->i);
+    if ((isA(l[0], "def") || isA(l[0], "thm") || isA(l[0], "opaque")) && l[4]->k == SX_I) NP(l[4]->i);
+    if (isA(l[0], "rec")) for (int k = 0; k < l[9]->n; k++) NP(l[9]->l[k]->l[2]->i);
+    if (getenv("NPDBG")) printf("np %s\n", nm ? nm : "?");
+    npSx(x); fputc('\n', expOut);
+    try_pop(&hq); } else { if (g_ex != EX_UNKNOWN) rethrow(); printf("    [npair] %s left out: %s unknown\n", nm ? nm : "?", name_str(g_exconst)); }
+  }
+  im_free(&npM); expFileClose();
+}
 static int groupCounter = 0;
 static bool initDone = false;
 void load_module(const char *path, const char *modName) {
@@ -2115,6 +2205,7 @@ void load_module(const char *path, const char *modName) {
     }
     PULL_EAGER();
     #undef PULL_EAGER
+    npModule(f, path, decls, ndecls);
     free(done); free(eager); im_free(&posOf); free(decls);
     try_pop(&h);
   } else {
