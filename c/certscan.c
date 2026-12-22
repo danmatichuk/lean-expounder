@@ -2,6 +2,9 @@
    certificates (MLCB3, mlcheck/c/cfmt.c), read without Isabelle.
 
      certscan OUTPREFIX LIST        LIST: one certificate path a line
+     certscan OUTPREFIX LIST NAMES  only where the constants of NAMES (one a line) are used, OUTPREFIX.use.tsv:
+       'term' lines: by which declaration, in its type or value (proofs entered too), in how many nodes;
+       'cert' lines: a certificate's nodes naming the constant, and its facts typing it (rule const)
 
    OUTPREFIX.mod.tsv   per module: terms, facts, counts of what the replay has no own rule for
    OUTPREFIX.decl.tsv  per declaration: the size of its type and value as HOL terms (trees, as
@@ -161,7 +164,35 @@ static const char *const tyrules[] = {"var", "sort", "const", "lit", "app", "lam
 
 typedef struct { char *s; size_t n; } Line;
 
+static char **tgt; static int ntgt; static int *tcnt;
+static int cmps(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int target(const char *s) { char **r = bsearch(&s, tgt, ntgt, sizeof *tgt, cmps); return r ? (int)(r - tgt) : -1; }
+static int *tof; /* by constant's number */
+static int *hit, nhit;   /* the targets counted */
+static void count(int k) { if (!tcnt[k]++) hit[nhit++] = k; }
+static int cmpi(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+static void reach(u32 r) {   /* the targets in r's graph, proofs entered, counted in tcnt */
+  if (capm < capt) { mark = xr(mark, 4 * capt); memset(mark, 0, 4 * capt); capm = capt; markn = 0; }
+  markn++; size_t sp = 0; push(&sp, r);
+  while (sp) {
+    u32 t = stk[--sp]; if (mark[t] == markn) continue; mark[t] = markn;
+    switch (tk[t]) {
+      case CONST: if (tof[ta[t]] >= 0) count(tof[ta[t]]); break;
+      case VAR: push(&sp, ta[t]); break;
+      case PROJ: push(&sp, ta[t]); break;
+      case VARV: case APP: case LAM: case PI: case LET: push(&sp, ta[t]); push(&sp, tb[t]); break;
+    }
+  }
+}
+
 int main(int argc, char **argv) {
+  FILE *uo = NULL;
+  if (argc == 4) {
+    FILE *f = fopen(argv[3], "rb"); if (!f) { perror(argv[3]); return 1; } char l[8192];
+    while (fgets(l, sizeof l, f)) { l[strcspn(l, "\r\n")] = 0; if (l[0]) { tgt = xr(tgt, (ntgt + 1) * sizeof *tgt); tgt[ntgt++] = strdup(l); } }
+    fclose(f); qsort(tgt, ntgt, sizeof *tgt, cmps); tcnt = calloc(2 * ntgt, sizeof *tcnt); hit = calloc(ntgt, sizeof *hit);
+    snprintf(l, sizeof l, "%s.use.tsv", argv[1]); uo = fopen(l, "wb"); if (!uo) { perror(l); return 1; } argc = 3;
+  }
   if (argc != 3) { fprintf(stderr, "certscan OUTPREFIX LIST\n"); return 2; }
   char path[4096], fn[4200]; FILE *o[4]; const char *sfx[4] = {"mod", "decl", "rule", "gap"};
   for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
@@ -210,6 +241,30 @@ int main(int argc, char **argv) {
       else { fprintf(stderr, "%s: unknown record %d at %zu\n", mod, t, p - 1); bad = 1; break; }
     }
     if (bad) { fprintf(o[0], "%s\tbad\n", mod); continue; }
+    if (uo) {
+      int any = 0, rc = -1; tof = xr(tof, (ncname + 1) * sizeof *tof);
+      for (size_t k = 0; k < ncname; k++) any |= (tof[k] = target(cname[k])) >= 0;
+      for (int c = 0; c < nrules; c++) if (rules[c] && !strcmp(rules[c], "const")) rc = c;
+      if (any) {
+        for (size_t t = 1; t <= nt; t++) if (tk[t] == CONST && tof[ta[t]] >= 0) count(tof[ta[t]]);
+        for (size_t i = 1; i <= nf; i++) if (!fk[i] && fr[i] == rc && tk[fl[i]] == CONST && tof[ta[fl[i]]] >= 0) tcnt[ntgt + tof[ta[fl[i]]]]++;
+        qsort(hit, nhit, sizeof *hit, cmpi);
+        for (int h = 0; h < nhit; h++) { int k = hit[h]; fprintf(uo, "cert\t%s\t%s\t%d\t%d\n", tgt[k], mod, tcnt[k], tcnt[ntgt + k]); tcnt[k] = tcnt[ntgt + k] = 0; } nhit = 0;
+      }
+      if (getenv("CERTONLY")) any = 0;   /* the certificates' lines only */
+      for (size_t k = 0; k < nd; k++) {
+        char *s = strchr(dl[k].s, '"'), *e = s ? s + 1 : NULL; if (!s || !any) { free(dl[k].s); continue; }
+        while (*e && *e != '"') { if (*e == '\\') e++; e++; }
+        char *name = s + 1; *e = 0; char *q = e + 1; while (*q == ' ') q++; char *kind = q; while (*q && *q != ' ') q++; *q++ = 0;
+        q = strchr(q, '('); while (*q && *q != ')') { if (*q == '"') { q++; while (*q && *q != '"') { if (*q == '\\') q++; q++; } } q++; } q++;
+        u32 w[2]; w[0] = strtoul(q, &q, 10); w[1] = 0; while (*q == ' ') q++; if (*q >= '0' && *q <= '9') w[1] = strtoul(q, &q, 10);
+        for (int j = 0; j < 2; j++) if (w[j] && !(j && tproof[w[1]] && getenv("NOPROOFVALUE"))) { reach(w[j]);
+          qsort(hit, nhit, sizeof *hit, cmpi);
+          for (int h = 0; h < nhit; h++) { int m = hit[h]; if (strcmp(tgt[m], name)) fprintf(uo, "term\t%s\t%s\t%s\t%s\t%d\t%s\t%d\n", tgt[m], mod, name, kind, w[1] && tproof[w[1]], j ? "value" : "type", tcnt[m]); tcnt[m] = 0; } nhit = 0; }
+        free(dl[k].s);
+      }
+      free(dl); for (int c = 0; c < nrules; c++) free(rules[c]); fflush(uo); continue;
+    }
     for (int c = 0; c < nrules; c++) if (rules[c]) { if (!strcmp(rules[c], "infer")) rinfer = c; if (!strcmp(rules[c], "inferu")) rinferu = c;
       if (!strcmp(rules[c], "conv")) rconv = c; if (!strcmp(rules[c], "tyconv")) rtyconv = c; }
     for (int c = 0; c < nrules; c++) if (!rules[c]) rules[c] = strdup("");
