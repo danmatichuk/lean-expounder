@@ -639,6 +639,10 @@ bool tc_occurs(Term *v, Term *t) {
   IMap seen; im_init(&seen, 16); bool r = occIn(&seen, varId(v), t); im_free(&seen); return r;
 }
 /* inf, the type a term has, is a subset of the type exp it is used at */
+/* Cardinal, Ordinal at a lower stage: a subset, by a theorem of the Isabelle side (rule subStage) */
+static bool stageTySub(Term *a, Term *b) {
+  return a->kind == K_CONST && b->kind == K_CONST && a->x == b->x && a != b && stage_isTy(a->x) && a->u.ls->n == 1 && b->u.ls->n == 1 && lv_leq(a->u.ls->l[0], b->u.ls->l[0]);
+}
 bool subtypeT(Term *inf, Term *exp) {
   if (!stagesOn()) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -649,6 +653,7 @@ bool subtypeT(Term *inf, Term *exp) {
     Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
     return subtypeT(wi->u.c.b, be);
   }
+  if (stageTySub(wi, we)) return true;
   if (defeq(exp, inf)) return true;
   /* a definition of a sort or function type on either side */
   Term *ui = whnf(inf), *ue = whnf(exp);
@@ -661,7 +666,8 @@ int subFact(Term *inf, Term *exp) {
   int i;
   if (cert_find(exp, inf, &i) || cert_findSub(inf, exp, &i)) return i;
   Term *wi = whnfCore(inf), *we = whnfCore(exp);
-  if (!((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
+  bool st = stageTySub(wi, we);
+  if (!st && !((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
     Term *ui = whnf(inf), *ue = whnf(exp);
     if ((ui->kind == K_SORT && ue->kind == K_SORT && ui != ue) || (ui->kind == K_PI && ue->kind == K_PI && ui != ue)) {
       if (defeq(exp, inf)) return eqFact(exp, inf);
@@ -670,7 +676,8 @@ int subFact(Term *inf, Term *exp) {
   }
   if (wi == we) return eqFact(exp, inf);
   int core;
-  if (wi->kind == K_SORT) {
+  if (st) core = cert_sub("subStage", wi, we, NULL, 0, NULL, 0);
+  else if (wi->kind == K_SORT) {
     if (lv_eq(wi->u.l, we->u.l)) return eqFact(exp, inf);
     core = cert_sub("subSort", wi, we, NULL, 0, NULL, 0);
   } else {

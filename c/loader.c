@@ -79,6 +79,9 @@ typedef struct {
   Term *closed;
   bool set;
 } Expr;
+/* a field over Nat: countably many values, and a stage is closed under countable unions (slam k is regular and
+   uncountable), so the family over it needs no larger stage */
+static bool overNat(Term *v) { Term *n = whnf(varTy(v)); return n->kind == K_CONST && strcmp(name_str(n->x), "Nat") == 0; }
 typedef struct {
   Level **levels; int nlevels, caplevels;
   Expr *ex; int nex, capex;
@@ -492,7 +495,7 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
             any = true;
             if (!lv_leq(lv_succ(w), u)) below = false;
           }
-          if (any && !below && !lv_leq(lv_succ(u), level)) err("a field that later fields depend on is not below the type (stages)");
+          if (any && !below && !overNat(v) && !lv_leq(lv_succ(u), level)) err("a field that later fields depend on is not below the type (stages)");
           Term *ft = whnf(varTy(v));
           if (ft->kind == K_PI && mentions(ft))
             for (; ft->kind == K_PI; ft = whnf(ft->u.c.b))
@@ -679,7 +682,7 @@ static bool stageThm(File *f, const char *modName, int c) {
   if (stage_thm(c) >= 0) return true;
   const char *why = NULL; volatile bool ok = false; volatile bool proof = false; double t0 = now_sec();
   g_deadline = t0 + cfg.declTime; g_has_deadline = true; cfg.declNodes = 0; tc_declReset();
-  int nm = stage_thmName(c); const char *name = name_str(nm); bool native = stageNative(name_str(c));
+  int nm = stage_thmName(c); const char *name = name_str(nm); bool native = stageNative(name_str(c)) || stage_isVal(c);
   Handler h;
   if (TRY(h)) {
     int *lps, nlps; Term *value;

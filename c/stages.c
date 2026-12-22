@@ -140,6 +140,8 @@ static bool stageVal(CDecl *d) {
   while (t->kind == K_APP) t = t->u.c.a;
   return t->kind == K_CONST && stageTy(t->x);
 }
+bool stage_isTy(int c) { return stageTy(c); }
+bool stage_isVal(int c) { CDecl *d = lookup(c); return d && stageVal(d); }
 static void cumCompute(CDecl *d) {
   if (d->cumState) return;
   d->cumState = 1;

@@ -255,6 +255,7 @@ typedef struct CDecl {
 bool stage_need(void);
 void stage_added(int c, CDecl *d);
 void stage_flush(void);
+bool stage_isTy(int c); bool stage_isVal(int c);
 void stage_finish(void);
 int stage_wanted(int **v);
 int stage_self(void);
