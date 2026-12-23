@@ -1063,6 +1063,27 @@ static int wideUp(void) {
   }
   return 2;
 }
+/* MLCHECK_RL_WIDEIDX=<name>:<k>,...: a type that t gives to <name> as its k-th argument (from 0) goes up one stage
+   at most: products over it are a stage above it */
+static bool isIndexTy(Term *t, Term *v, IMap *seen) {
+  uint64_t o; if (!t || !fvs_member(varId(v), t->fvs) || im_find(seen, t->id, &o)) return false;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_APP) {
+    size_t m = smark(); Spine sp = spine(t); bool hit = false;
+    if (sp.h->kind == K_CONST) {
+      const char *nm = name_str(sp.h->x);
+      for (const char *q = getenv("MLCHECK_RL_WIDEIDX"); q && *q && !hit; ) {
+        size_t l = strcspn(q, ":"); if (q[l] != ':') break;
+        int k = atoi(q + l + 1); hit = strlen(nm) == l && strncmp(q, nm, l) == 0 && k < sp.n && sp.args[k] == v;
+        q += l; q += strcspn(q, ","); if (*q == ',') q++;
+      }
+    }
+    srelease(m); if (hit) return true;
+    return isIndexTy(t->u.c.a, v, seen) || isIndexTy(t->u.c.b, v, seen);
+  }
+  if (t->kind == K_PI || t->kind == K_LAM) return isIndexTy(varTy(t->u.c.a), v, seen) || isIndexTy(t->u.c.b, v, seen);
+  return false;
+}
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
   uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
   im_insert(seen, t->id, 1);
@@ -1073,7 +1094,7 @@ static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
     default: {
       Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
       /* not under an exists: what it gives would then be higher for whoever takes it out */
-      if (x >= 0) { int up = t->kind == K_PI || strstr(rlFirst, "._unary") ? wideUp() : 0; if (up > 0 && !mark[x] && !rl_seeded(x)) for (; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
+      if (x >= 0) { int up = t->kind == K_PI || strstr(rlFirst, "._unary") ? wideUp() : 0; if (up > 1 && getenv("MLCHECK_RL_WIDEIDX")) { IMap s2; im_init(&s2, 64); if (isIndexTy(t->u.c.b, t->u.c.a, &s2)) up = 1; im_free(&s2); } if (up > 0 && !mark[x] && !rl_seeded(x)) for (; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
       else wideDeep(varTy(t->u.c.a), mark, seen);
       wideDeep(t->u.c.b, mark, seen); return; }
   }

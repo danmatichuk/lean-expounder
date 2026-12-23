@@ -91,3 +91,6 @@ OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Bits.mk 7:1 11:1
 OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PowerBound value deep:2
 OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceDefect.mk 10 deep:3
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.Finish.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.HasDigit value deep:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Supplied value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanSeedAt value deep:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanLowDigit value deep:1
