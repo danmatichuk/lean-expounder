@@ -49,6 +49,8 @@ class Out:
         if isinstance(t, V): return s.put('E', 'bvar %d' % (len(env) - 1 - max(i for i, v in enumerate(env) if v is t)))
         if t[0] == 'sort': return s.put('E', 'sort %d' % s.lv(t[1]))
         if t[0] == 'const': return s.put('E', 'const "%s" (%s)' % (t[1], ' '.join(str(s.lv(l)) for l in t[2])))
+        if t[0] == 'lit': return s.put('E', 'lit ' + t[1])
+        if t[0] == 'proj': return s.put('E', 'proj %s %d' % (t[1], s.tm(t[2], env)))
         if t[0] == 'app': return s.put('E', 'app %d %d' % (s.tm(t[1], env), s.tm(t[2], env)))
         return s.put('E', '%s %d %d' % (t[0], s.tm(t[1].ty, env), s.tm(t[2], env + (t[1],))))
 
@@ -155,6 +157,8 @@ def statement(name):
             if k == 'bvar': return env[-1 - int(a)]
             if k == 'sort': return Sort(lv(a))
             if k == 'const': q = a.rindex(' ('); return C(a[:q].strip('"'), *[lv(x) for x in a[q + 2:-1].split()])
+            if k == 'lit': return ('lit', a)
+            if k == 'proj': q = a.rindex(' '); return ('proj', a[:q], tm(a[q + 1:], env))
             x, y = a.split()
             if k == 'app': return ('app', tm(x, env), tm(y, env))
             v = V(tm(x, env)); return (k, v, tm(y, env + (v,)))
