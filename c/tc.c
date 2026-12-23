@@ -377,6 +377,7 @@ static Fvs *freeLocals(Term *t) {
   return r;
 }
 
+bool stagesOn(void);
 static Term *knownTy(Term *t) {
   uint64_t v;
   /* a worker's types of shared nodes are its own (tyTmp), the slot only read */
@@ -404,6 +405,12 @@ static void inheritTy(Term *t, Term *r) {
   if (knownTy(r)) return;
   Term *u = knownTy(t);
   if (!u) return;
+  /* the stage model: a type's own type can be a larger sort than its structure gives (the instance of
+     a variable's type at a smaller one): r's sort is inferred, the least */
+  if (stagesOn()) {
+    Term *q = u; while (q->kind == K_PI) q = q->u.c.b;
+    if (q->kind == K_SORT && !lv_isZeroL(q->u.l)) return;
+  }
   /* with a certificate, not when the reduction dropped a free variable of t: t's typing would
      rest on that variable's assumption, out of its scope where r is used; r's type is
      inferred instead */
