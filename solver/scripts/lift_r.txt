@@ -89,8 +89,16 @@ OAI.NumberTheory.Transcendence.PeriodRelations.Score.rate_le_of_tickets deep:2
 OAI.NumberTheory.ExtendedRiemannHypothesis.Birth.State.mk 0:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Bits.mk 7:1 11:1
 OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PowerBound value deep:2
-OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceDefect.mk 10 deep:3
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceDefect.mk 10 big deep:3
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.Finish.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.HasDigit value deep:1
 OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Supplied value deep:2
 OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanSeedAt value deep:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanLowDigit value deep:1
+_private.OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.Amplification.0.OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.grid_finance 2:2
+OAI.NumberTheory.Transcendence.Tensor.Diagonal.Bus.Correct.mk deep:1
+OAI.NumberTheory.Transcendence.Tensor.Diagonal.Loom.Regular value deep:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Envelope.exists_minorant end pi deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.TensorClass.exists_add end pi deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.Placements.mk 4 ex deep:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Reflection.Mirror.Fit.Page.mk 7:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.ColdPrice.ProductFormulaAt.exists_reduction end pi deep:2

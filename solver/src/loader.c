@@ -720,12 +720,13 @@ static char rlFirst[256];
 /* MLCHECK_RL_LIFT=<file>: lines "<name or prefix.*> [binder ...] [constant ...]" (binders from 0,
    the conclusion has the number after the last; none: all binders; the first level of the constants named is raised too; the word only: nothing but those; <binder>:<n>: the sort that
    binder, or what it maps to, is in: n above Lean's, also Type without a level;
-   value: in the value of a definition too; deep:<n>: the binders inside are over types n above Lean's Type): in the types of
+   value: in the value of a definition too; deep:<n>: the binders inside are over types n above Lean's Type; big: only those over Type 1 and higher,
+   ex: only those of an exists, pi: only those of a for all; end: in the conclusion, after the binders of the type): in the types of
    these binders of the declaration's own type the sorts Type u and the structures that grow with the stage are at
    least one stage above u. For a definition that builds something of size u from u many pieces (a colimit): the
    pieces, and the result, are then one stage above the index. Same meaning as in Lean, another choice of heights. */
 bool tc_monoTy(CDecl *d);
-typedef struct { char *nm; int n, k[16], up[16], nc, c[4], deep; bool pre, only, val; } LiftE;
+typedef struct { char *nm; int n, k[16], up[16], nc, c[4], deep; bool pre, only, val, big, ex, pi, end; } LiftE;
 static LiftE *liftCur = NULL;
 static LiftE *lifts = NULL; static int nlifts = -1; static long liftedN = 0;
 static void liftInit(void) {
@@ -735,9 +736,9 @@ static void liftInit(void) {
   while (fgets(ln, sizeof ln, fp)) {
     char *t = strtok(ln, " \t\r\n"); if (!t || t[0] == '#') continue;
     lifts = xrealloc(lifts, (nlifts + 1) * sizeof(LiftE)); LiftE *e = &lifts[nlifts++];
-    e->n = e->nc = e->deep = 0; e->only = e->val = false; size_t l = strlen(t); e->pre = l > 2 && strcmp(t + l - 2, ".*") == 0; if (e->pre) t[l - 1] = 0;
+    e->n = e->nc = e->deep = 0; e->only = e->val = e->big = e->ex = e->pi = e->end = false; size_t l = strlen(t); e->pre = l > 2 && strcmp(t + l - 2, ".*") == 0; if (e->pre) t[l - 1] = 0;
     e->nm = xstrdup(t);
-    while ((t = strtok(NULL, " \t\r\n")) && e->n < 16) if (isdigit((unsigned char)*t)) { char *q = strchr(t, ':'); e->up[e->n] = q ? atoi(q + 1) : 0; e->k[e->n++] = atoi(t); } else if (strcmp(t, "only") == 0) e->only = true; else if (strcmp(t, "value") == 0) e->val = true; else if (strncmp(t, "deep:", 5) == 0) e->deep = atoi(t + 5); else if (e->nc < 4) e->c[e->nc++] = name_intern(t);
+    while ((t = strtok(NULL, " \t\r\n")) && e->n < 16) if (isdigit((unsigned char)*t)) { char *q = strchr(t, ':'); e->up[e->n] = q ? atoi(q + 1) : 0; e->k[e->n++] = atoi(t); } else if (strcmp(t, "only") == 0) e->only = true; else if (strcmp(t, "value") == 0) e->val = true; else if (strcmp(t, "big") == 0) e->big = true; else if (strcmp(t, "ex") == 0) e->ex = true; else if (strcmp(t, "pi") == 0) e->pi = true; else if (strcmp(t, "end") == 0) e->end = true; else if (strncmp(t, "deep:", 5) == 0) e->deep = atoi(t + 5); else if (e->nc < 4) e->c[e->nc++] = name_intern(t);
   }
   fclose(fp);
 }
@@ -777,7 +778,7 @@ static void liftDeep(Term *t, IMap *seen) {
     case K_SORT: case K_CONST: case K_VAR: case K_LIT: return;
     case K_PROJ: liftDeep(t->u.pj.e, seen); return;
     case K_APP: liftDeep(t->u.c.a, seen); liftDeep(t->u.c.b, seen); return;
-    default: { Level *l = typeBinder(t->u.c.a); if (l && !lv_lean(l)->hp) rl_log(1, lv_up(lv_lean(l), liftCur->deep), lv_hgt(l)); else liftDeep(varTy(t->u.c.a), seen); liftDeep(t->u.c.b, seen); return; }
+    default: { Level *l = typeBinder(t->u.c.a); if (l && !lv_lean(l)->hp) { if ((!liftCur->big || lv_lean(l)->a->kind == L_SUCC) && !(liftCur->ex && t->kind == K_PI) && !(liftCur->pi && t->kind == K_LAM)) rl_log(1, lv_up(lv_lean(l), liftCur->deep), lv_hgt(l)); } else liftDeep(varTy(t->u.c.a), seen); liftDeep(t->u.c.b, seen); return; }
   }
 }
 static void liftDecl(const char *nm, Term *ty) {
@@ -787,10 +788,10 @@ static void liftDecl(const char *nm, Term *ty) {
     liftedN++; int b = 0; IMap seen; im_init(&seen, 64);
     liftCur = e;
     for (Term *t = ty; ; t = t->u.c.b, b++) {
-      bool in = e->n == 0 && t->kind == K_PI; for (int q = 0; q < e->n; q++) if (e->k[q] == b) in = true;
+      bool in = e->n == 0 && t->kind == K_PI && !e->end; for (int q = 0; q < e->n; q++) if (e->k[q] == b) in = true;
       int up = 0; for (int q = 0; q < e->n; q++) if (e->k[q] == b) up = e->up[q];
       if (up) { Level *l = typeBinder(t->kind == K_PI ? t->u.c.a : t); if (l) rl_log(1, lv_up(lv_lean(l), up), lv_hgt(l)); if (t->kind != K_PI) break; continue; }
-      if (t->kind != K_PI) { if (in) liftTerm(t, &seen); break; }
+      if (t->kind != K_PI) { if (e->end && e->deep) { IMap s2; im_init(&s2, 64); liftDeep(t, &s2); im_free(&s2); } else if (in) liftTerm(t, &seen); break; }
       if (in) { Term *a = t->u.c.a; a = a->kind == K_VAR ? varTy(a) : a; if (e->deep) { IMap s2; im_init(&s2, 64); liftDeep(a, &s2); im_free(&s2); } else liftTerm(a, &seen); }
     }
     im_free(&seen); if (!(i + 1 < nlifts && strcmp(lifts[i + 1].nm, e->nm) == 0)) return;
