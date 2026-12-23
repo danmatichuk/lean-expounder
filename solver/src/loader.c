@@ -1030,7 +1030,10 @@ static void rl_wideType(CDecl *d) {
   size_t m = smark();
   uint8_t *mark = salloc(nu); memset(mark, 0, nu); IMap seen; im_init_s(&seen, 64);
   wideKeep(d->ty, getenv("MLCHECK_RL_WIDEKEEP"), mark, &seen);
-  for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b) {
+  /* not a structure's fields that are types: whoever takes the field out gets its level */
+  int bi = 0;
+  for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) {
+    if (d->kind == C_CTOR && bi >= d->np) break;
     Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
     if (x < 0 || mark[x]) continue;
     for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "type"); if (ok) break; }
@@ -1390,9 +1393,9 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
           /* the family over v is made of the later fields that depend on it, directly or through one
              another; if all of them are strictly below v's own type in Lean (alpha : Type u, then fields
              over alpha), the family is bounded in v's stage and the sum stays: their heights are kept
-             strictly below instead (MLCHECK_RL_INDSTRICT: always the first form) */
+             strictly below instead (MLCHECK_RL_INDSTRICT=1, or the names of types: the first form for these) */
           {
-            static int strict = -1; if (strict < 0) strict = getenv("MLCHECK_RL_INDSTRICT") ? 1 : 0;
+            const char *sl = getenv("MLCHECK_RL_INDSTRICT"); bool strict = sl && (!strcmp(sl, "1") || inList(sl, name_str(I), true));
             Term *taint[64]; int nt = 0; taint[nt++] = v;
             Level *dep[64]; int ndep = 0; bool below = !strict, any = false;
             for (Term *tt = b; tt->kind == K_PI; tt = tt->u.c.b) {

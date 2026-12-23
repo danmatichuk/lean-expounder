@@ -6,4 +6,5 @@ export MLCHECK_CUM_NOT=Cardinal.univ,Ordinal.univ
 export MLCHECK_RL_WIDETYPE=OAI.NumberTheory.Transcendence.Tensor.,OAI.NumberTheory.ExtendedRiemannHypothesis. MLCHECK_RL_WIDEKEEP=Field,CommSemiring,AddCommMonoid,CommMonoid,CommRing,Semiring
 export MLCHECK_RL_NOIRR=1
 export MLCHECK_CUM_NOTHM=@nothm.txt
-export MLCHECK_NODE_LIMIT=40000000 MLCHECK_DECL_SECONDS=60
+export MLCHECK_NODE_LIMIT=40000000 MLCHECK_DECL_SECONDS=150
+export MLCHECK_RL_INDSTRICT=OAI.NumberTheory.ExtendedRiemannHypothesis.Bose,OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw
