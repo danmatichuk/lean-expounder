@@ -1789,6 +1789,14 @@ static bool step(Term *t, Term *s) {
   else { int q = quick(t1, s1); if (q < 0) q = stepCached(t1, s1); b = q >= 0 ? q : lazyDelta(t1, s1); }
   return b && okVia(t, s, t1, s1);
 }
+/* the inspected arguments of two applications of one abbreviation look alike: the same head and the same free
+   variables, as when only the path to an instance differs. Then all arguments are compared before both sides are
+   unfolded; Lean's kernel unfolds abbreviations at once. MLCHECK_ARGS_RULE=near (the default); table: only if
+   the two are the same or known equal; all: always; lean: never */
+static bool argsNear(Term *a, Term *b) {
+  Term *f = headOf(a), *g = headOf(b);
+  return f->kind == g->kind && f->x == g->x && fvs_equal(a->fvs, b->fvs);
+}
 static bool argsFirst(int h, Term *t, Term *s) {
   if (h < abbrevHeight || cfg.abbrevArgs) return true;
   if (cfg.argsRule == 1) return false;
@@ -1810,7 +1818,7 @@ static bool argsFirst(int h, Term *t, Term *s) {
     else {
       Spine xs = spine(t), ys = spine(s);
       if (xs.n <= k || ys.n <= k) r = true;
-      else { Term *a = xs.args[k], *b = ys.args[k]; r = a == b || repAll(a->id) == repAll(b->id); }
+      else { Term *a = xs.args[k], *b = ys.args[k]; r = a == b || repAll(a->id) == repAll(b->id) || (cfg.argsRule == 3 && argsNear(a, b)); }
     }
   }
   srelease(m);

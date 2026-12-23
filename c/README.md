@@ -40,6 +40,13 @@ New in the C version:
 - `MLCHECK_MEMDEBUG=1`: prints the memory used by nodes, variable sets, arenas and tables at the end.
 - `MLCHECK_CTRACE=1`: prints every certificate fact made and linked, and every defeq call. The same
   lines from an SML copy with trace prints were used to diff the two versions.
+- `MLCHECK_ARGS_RULE` (default `near`): when two applications of the same abbreviation are compared, whether their
+  arguments are compared before both are unfolded. `near`: if the inspected arguments have the same head and the same free
+  variables. `table` was the only default before 22 December 2026: if they are the same or known equal. OpenAI's GRH proof
+  (4,808 modules, with the evaluation equations): 97.0 million facts with `table`, 75.2 million with `near`, nothing that
+  passed fails. `all` saves 1.6% more on 17 costly proofs. For the certificates of the older runs, set `table`.
+- `MLCHECK_THREADS`: with more than one, a worker cannot use the results that the main thread keeps for closed terms, so
+  certificates get larger (10%, 24% and 74% more facts with four threads on three modules). One thread writes the fewest facts.
 - `MLCHECK_ONLY=<name>`: checks only that declaration; the others are taken as trusted.
 - `MLCHECK_CERT_DIR=<dir>`: one certificate per module that is not trusted, `<dir>/<module>.cert`.
 - `MLCHECK_KEEP_TERMS` (default 1): the temporary tier's hash table is never cleared, so a term

@@ -93,8 +93,8 @@ int main(int argc, char **argv) {
   cfg.errDepth = (int)envl("MLCHECK_ERR_DEPTH", 6);
   cfg.abbrevArgs = strcmp(envs("MLCHECK_ABBREV_ARGS", ""), "1") == 0;
   cfg.inheritTypes = strcmp(envs("MLCHECK_INHERIT_TYPES", "1"), "0") != 0;
-  const char *ar = envs("MLCHECK_ARGS_RULE", "table");
-  cfg.argsRule = strcmp(ar, "lean") == 0 ? 1 : strcmp(ar, "all") == 0 ? 2 : 0;
+  const char *ar = envs("MLCHECK_ARGS_RULE", "near");
+  cfg.argsRule = strcmp(ar, "lean") == 0 ? 1 : strcmp(ar, "all") == 0 ? 2 : strcmp(ar, "table") == 0 ? 0 : 3;
   cfg.stackLimit = (size_t)envl("MLCHECK_STACK_MB", 1536) * 1048576;
   cfg.heapLimit = (size_t)envl("MLCHECK_HEAP_MB", 12288) * 1048576;
   /* above this share of the heap limit, a worker frees its own after each proof, and no worker
