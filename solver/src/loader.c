@@ -1041,6 +1041,34 @@ static void rl_wideType(CDecl *d) {
   }
   srelease(m);
 }
+/* MLCHECK_RL_WIDEFIELD=<prefix>,...: the statements a structure or a proposition quantifies over all types of
+   (a law: forall X : Type, ...) are taken for types up to two stages higher, where that has a solution */
+static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
+  uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  switch (t->kind) {
+    case K_SORT: case K_CONST: case K_VAR: case K_LIT: return;
+    case K_PROJ: wideDeep(t->u.pj.e, mark, seen); return;
+    case K_APP: wideDeep(t->u.c.a, mark, seen); wideDeep(t->u.c.b, mark, seen); return;
+    default: {
+      Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
+      if (x >= 0) { if (!mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
+      else wideDeep(varTy(t->u.c.a), mark, seen);
+      wideDeep(t->u.c.b, mark, seen); return; }
+  }
+}
+static void rl_wideFields(CDecl *d) {
+  const char *e = getenv("MLCHECK_RL_WIDEFIELD"); if (!e || !d->ty || !inList(e, rlFirst, false)) return;
+  if (d->kind != C_CTOR && d->kind != C_DEF) return;
+  int nu = rl_nunknowns(); if (nu == 0) return;
+  Term *r = d->ty; while (r->kind == K_PI) r = r->u.c.b;
+  if (d->kind == C_DEF && !(r->kind == K_SORT && lv_lean(r->u.l)->kind == L_ZERO)) return;
+  size_t m = smark();
+  uint8_t *mark = salloc(nu); memset(mark, 0, nu); IMap seen; im_init_s(&seen, 64);
+  if (d->kind == C_DEF) { Term *t = d->value; while (t->kind == K_LAM) t = t->u.c.b; wideDeep(t, mark, &seen); }
+  else { int bi = 0; for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) if (bi >= d->np && !typeBinder(t->u.c.a)) { Term *a = t->u.c.a; wideDeep(a->kind == K_VAR ? varTy(a) : a, mark, &seen); } }
+  srelease(m);
+}
 static File *rlFile = NULL;
 static void forgetTemp(File *f);
 static void rl_drop(void) {
@@ -1227,6 +1255,7 @@ static void rl_close(void) {
   if (named) printf("    %s: %d level parameters added\n", rlFirst, bad ? 0 : ns);
   if (!bad && ns == 0 && !getenv("MLCHECK_RL_NOWIDEN")) for (int i = 0; i < nrlAdded; i++) if (!rlGroup || rlAdded[i]->kind == C_CTOR) rl_widen(rlAdded[i], rlAdded[i]->ty);
   if (!bad && ns == 0 && !rlGroup) for (int i = 0; i < nrlAdded; i++) rl_wideType(rlAdded[i]);
+  if (!bad) for (int i = 0; i < nrlAdded; i++) rl_wideFields(rlAdded[i]);
   bool show = false; { const char *dn = getenv("MLCHECK_RL_SHOW"); show = false; if (dn) { size_t fl = strlen(rlFirst); for (const char *q = dn; *q; ) { size_t l = strcspn(q, ","); if (l == fl && strncmp(q, rlFirst, l) == 0) show = true; q += l; if (*q == ',') q++; } } }
   for (int i = 0; i < nrlAdded; i++) {
     CDecl *d = rlAdded[i];
