@@ -181,8 +181,9 @@ def bydef(name):
             if a[0] == 'pi': xs.append(a[1]); ys[b[1].k] = a[1]; return ('lam', a[1], go(a[2], b[2]))
             sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const', 'natlit', 'strlit') else ('proj', t[1], sb(t[2])) if t[0] == 'proj' else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
             def ty(v): w = V(sb(v.ty)); ys[v.k] = w; return w
-            b = sb(b); _, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(n, *ls), *xs)
-            return trans(l, T, c1, r, c, d(us), symm(l, T, c, r, d(ws)))
+            b = sb(b); l1, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(n, *ls), *xs)
+            h = d(us) if l1 == l else up(l1, T1, l, T, c1, r1, d(us))
+            return trans(l, T, c1, r, c, h, symm(l, T, c, r, d(ws)))
         return go(a, b)
     return f
 
