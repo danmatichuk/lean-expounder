@@ -138,6 +138,10 @@ static bool stageVal(CDecl *d) {
      (Module.rank: a supremum of cardinals bounded by the module's) */
   static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
   if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
+  /* MLCHECK_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
+     ordinals of a stage); the analysis of definitions is right for them */
+  static const char *no; static int k = 0; if (!k) { k = 1; no = getenv("MLCHECK_CUM_NOT"); }
+  if (no && d->selfName >= 0 && nameIn(no, name_str(d->selfName), true)) return false;
   static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
