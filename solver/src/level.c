@@ -342,7 +342,7 @@ static IMap unkIdx; static bool unkInit = false;
 static NF *sol = NULL; static int nunk = 0, capunk = 0;
 static long unkCounter = 0;
 bool rl_recycle = false;
-static int *seedOf = NULL; static int nseedOf = 0;   /* height polymorphism, see rl_seed */
+static int *seedOf = NULL; static int nseedOf = 0; static uint8_t *seedUp = NULL;   /* height polymorphism, see rl_seed */
 typedef struct { int kind; Level *l, *r; int site, owner; } Con;
 int rl_site = -1, rl_owner = -1;
 bool rl_wantBlame = false;
@@ -746,7 +746,7 @@ static bool rl_fix(void) {
   if (maxDepth < 0) { const char *e = getenv("MLCHECK_RL_ATOMDEPTH"); maxDepth = e ? atoi(e) : 6; }
   long rounds = 0;
   atomDeepest = 0;
-  if (seedOf) for (int u = 0; u < nunk && u < nseedOf; u++) if (seedOf[u] >= 0) nf_add(&sol[u], seedOf[u], 0);
+  if (seedOf) for (int u = 0; u < nunk && u < nseedOf; u++) if (seedOf[u] >= 0) nf_add(&sol[u], seedOf[u], seedUp ? seedUp[u] : 0);
   while (changed && !cyc) {
     if (++rounds > maxRounds || atomDeepest > maxDepth) { cyc = true; break; }
     changed = false;
@@ -831,6 +831,7 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
   } while (bndChanged);
   free(seedOf); seedOf = xmalloc((nunk + 1) * sizeof(int)); nseedOf = nunk;
   for (int u = 0; u < nunk; u++) seedOf[u] = -1;
+  free(seedUp); seedUp = xcalloc(nunk + 1, 1);
   int n = 0;
   int *firstOf = xmalloc((ntu + 1) * sizeof(int));   /* per k: the class that stands for its Lean level, if k is the first of it */
   for (int k = 0; k < ntu && n < max; k++) {
@@ -845,8 +846,10 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
     }
     char nm[32]; snprintf(nm, sizeof nm, "$%d", n);
     seedOf[c] = name_intern(nm); out[n++] = seedOf[c];
+    seedUp[c] = grp[k] && grp[k]->kind == L_SUCC;   /* Type: Sort (s+1), what takes it as Type s gets the level s */
   }
   for (int u = 0; u < nunk; u++) seedOf[u] = seedOf[ufFind(u)];
+  for (int u = 0; u < nunk; u++) if (seedUp[ufFind(u)]) seedUp[u] = 1;
   free(firstOf); free(ufPar); ufPar = NULL; free(bndMark); bndMark = NULL;
   if (n == 0) { free(seedOf); seedOf = NULL; nseedOf = 0; }
   return n;

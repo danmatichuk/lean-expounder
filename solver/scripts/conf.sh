@@ -9,5 +9,6 @@ export MLCHECK_CUM_NOTHM=@nothm.txt
 export MLCHECK_NODE_LIMIT=40000000 MLCHECK_DECL_SECONDS=150
 export MLCHECK_RL_INDSTRICT=OAI.NumberTheory.ExtendedRiemannHypothesis.Bose,OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw,OAI.NumberTheory.ExtendedRiemannHypothesis.Mask,OAI.NumberTheory.ExtendedRiemannHypothesis.Pressure.Exchange.SimpleMask
 export MLCHECK_RL_POLYTHM=OAI.,_private.OAI.
-export MLCHECK_RL_POLYDEF=OAI.NumberTheory.ExtendedRiemannHypothesis.,_private.OAI.NumberTheory.ExtendedRiemannHypothesis.
+export MLCHECK_RL_POLYDEF=OAI.,_private.OAI.
 export MLCHECK_RL_WIDEFIELD=OAI.,_private.OAI.
+export MLCHECK_RL_POLYIND=OAI.,_private.OAI.

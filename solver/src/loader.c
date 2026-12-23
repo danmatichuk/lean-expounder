@@ -1021,7 +1021,10 @@ static void wideKeep(Term *t, const char *e, uint8_t *mark, IMap *seen) {
     case K_CONST: if (inList(e, name_str(t->x), true)) for (int k = 0; k < t->u.ls->n; k++) rl_mark_unknowns(t->u.ls->l[k], mark); return;
     case K_VAR: case K_LIT: case K_SORT: return;
     case K_PROJ: wideKeep(t->u.pj.e, e, mark, seen); return;
-    default: { Term *a = t->u.c.a; wideKeep(a->kind == K_VAR ? varTy(a) : a, e, mark, seen); wideKeep(t->u.c.b, e, mark, seen); return; }
+    default: { Term *a = t->u.c.a;
+      /* a type that is said to exist is not to go up with the others: whoever takes it out gets its level */
+      if (t->kind == K_LAM && !strstr(rlFirst, "._unary")) { Level *l = typeBinder(a); if (l) rl_mark_unknowns(l, mark); }
+      wideKeep(a->kind == K_VAR ? varTy(a) : a, e, mark, seen); wideKeep(t->u.c.b, e, mark, seen); return; }
   }
 }
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen);
@@ -1055,7 +1058,8 @@ static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
     case K_APP: wideDeep(t->u.c.a, mark, seen); wideDeep(t->u.c.b, mark, seen); return;
     default: {
       Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
-      if (x >= 0) { if (!mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
+      /* not under an exists: what it gives would then be higher for whoever takes it out */
+      if (x >= 0) { if ((t->kind == K_PI || strstr(rlFirst, "._unary")) && !mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
       else wideDeep(varTy(t->u.c.a), mark, seen);
       wideDeep(t->u.c.b, mark, seen); return; }
   }
@@ -1174,6 +1178,10 @@ static void rl_close(void) {
   /* MLCHECK_RL_POLYDEF=<prefix>,...: the same for the plain definitions of these prefixes */
   bool defFor = !named && !poly && !rlGroup && nrlAdded == 1 && rlAdded[0]->kind == C_DEF && inList(getenv("MLCHECK_RL_POLYDEF"), rlFirst, false);
   if (defFor) thmFor = true;
+  /* MLCHECK_RL_POLYIND=<prefix>,...: and for these inductive types, with their constructors and recursors */
+  bool indFor = !named && !poly && nrlAdded > 1 && inList(getenv("MLCHECK_RL_POLYIND"), rlFirst, false);
+  if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
+  if (indFor) thmFor = true;
   if ((poly || named || thmFor) && nrlAdded > 0) {
     bool ok = true;
     for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
@@ -1186,8 +1194,9 @@ static void rl_close(void) {
         /* not the sort a type former ends in: that one follows from the rest */
         IMap seen; im_init(&seen, 256);
         Term *t = rlAdded[i]->ty;
-        while (t->kind == K_PI) { seedTerm(t->u.c.a, &seen); t = t->u.c.b; }
-        if (t->kind != K_SORT) seedTerm(t, &seen);
+        int bi = 0;
+        while (t->kind == K_PI && !(indFor && bi++ >= rlAdded[i]->np)) { seedTerm(t->u.c.a, &seen); t = t->u.c.b; }   /* of an inductive type its parameters only */
+        if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
       ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds);
@@ -1217,7 +1226,7 @@ static void rl_close(void) {
   else if (cfg.verbose) printf("    %s: heights ok (%d unknowns, %ld constraints)\n", rlFirst, rl_nunknowns(), rl_nconstraints());
   str_free(&rep);
   { static int ss = -1; if (ss < 0) ss = getenv("MLCHECK_RL_SEEDSTAT") ? 1 : 0; if (ss) for (int i = 0; i < nrlAdded; i++) seedStat(rlAdded[i]); }
-  if (!bad && thmFor && ns > 0) rl_wideType(rlAdded[0]);   /* what is bounded, hence no seed */
+  if (!bad && thmFor && !indFor && ns > 0) rl_wideType(rlAdded[0]);   /* what is bounded, hence no seed */
   if (!bad && ns > 0) {
     /* the seeds: level parameters, after its own, of each declaration of the unit that mentions them; an
        inductive type and its constructors agree, a recursor has theirs and its own */
@@ -1255,7 +1264,7 @@ static void rl_close(void) {
     }
     g_padConsts = nrlAdded > 1;
   }
-  if (named) printf("    %s: %d level parameters added\n", rlFirst, bad ? 0 : ns);
+  if (named || indFor) printf("    %s: %d level parameters added\n", rlFirst, bad ? 0 : ns);
   if (!bad && ns == 0 && !getenv("MLCHECK_RL_NOWIDEN")) for (int i = 0; i < nrlAdded; i++) if (!rlGroup || rlAdded[i]->kind == C_CTOR) rl_widen(rlAdded[i], rlAdded[i]->ty);
   if (!bad && ns == 0 && !rlGroup) for (int i = 0; i < nrlAdded; i++) rl_wideType(rlAdded[i]);
   if (!bad) for (int i = 0; i < nrlAdded; i++) rl_wideFields(rlAdded[i]);
