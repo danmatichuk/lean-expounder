@@ -181,6 +181,13 @@ def bydef(name):
 
 def eqn(t): return t[1][1][1][2][0], t[1][1][2], t[1][2], t[2]
 
+def card(name):
+    """the number of elements: the identity is a bijection between the type at the one stage and at the other"""
+    def f(lps):
+        u = next(p for p in lps if p + '_s' in lps); w = M(P(u), P(u + '_s')); u = P(u)
+        return Lam(Type(u), lambda X: App(C(name + '_congr', u, w), X, X, App(C('Equiv.refl', S(u)), X)))
+    return f
+
 cache = {}
 def inst(name, ls, args):
     """the statement of name at the levels ls, for the arguments args"""
@@ -253,7 +260,8 @@ T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (ale
      'Cardinal.instLE.le_op': (le_op, 'Cardinal.lift_le'),
      'Cardinal.sum': (family('Cardinal.sum', 'Cardinal.lift_sum', 'u_1', 'u_2'), 'Cardinal.lift_sum'),
      'Cardinal.prod': (family('Cardinal.prod', 'Cardinal.lift_prod', 'u', 'u_1'), 'Cardinal.lift_prod'),
-     'Module.rank': (rank, 'Module.rank_def'), 'Module.finrank': (finrank, 'Module.finrank')}
+     'Module.rank': (rank, 'Module.rank_def'), 'Module.finrank': (finrank, 'Module.finrank'),
+     'Nat.card': (card('Nat.card'), 'Nat.card_congr'), 'ENat.card': (card('ENat.card'), 'ENat.card_congr')}
 
 L = [l.rstrip('\n') for l in open(need, encoding='utf-8')]
 num = lambda k: max((int(m[1]) for m in (re.match(r'\(%s (\d+) ' % k, l) for l in L) if m), default=-1) + 1
@@ -278,7 +286,7 @@ for g in G:
     if not m or m[1] not in T: res += g; continue
     f, after = T[m[1]]
     keep = g[:-1]; lps = re.findall(r'"([^"]*)"', m[2])
-    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after == m[1] + '_def' and m[1] != 'Module.rank' else f())))
+    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after in (m[1] + '_def', m[1] + '_congr') and m[1] != 'Module.rank' else f())))
 if needSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)

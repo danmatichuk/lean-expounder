@@ -46,6 +46,7 @@ def text(p, num):
 want = {g[0] for g in groups}
 paths = [l.strip() for l in open(lst, encoding='utf-8') if l.strip()]
 bymod = {}; seen = {}; eq = None
+srcs = set()
 for i, p in enumerate(paths):
     ls = open(p, encoding='utf-8').read().split('\n')
     decls = [(j, D.match(l)) for j, l in enumerate(ls) if l[:2] not in ('(E', '(L')]
@@ -63,7 +64,7 @@ for i, p in enumerate(paths):
     home = {}   # the constant whose theorem is put after another declaration: after that one
     for a, g in groups:
         n0 = re.match(r'\(thm "(.*)\._stage"', g[0]) if isinstance(g[0], str) else None
-        if n0 and '"%s"' % n0[1] != a and a in at: home['"%s"' % n0[1]] = at[a][0]
+        if n0 and '"%s"' % n0[1] != a and a in at: home['"%s"' % n0[1]] = at[a][0]; srcs.add(a)
     memo = {}
     def after(j):
         if j in memo: return memo[j]
@@ -104,7 +105,7 @@ for i, xs in sorted(bymod.items()):
     s = open(paths[i], encoding='utf-8').read(); ls = s.split('\n')
     ne = max(map(int, re.findall(r'^\(E (\d+)', s, re.M)), default=-1) + 1; nl = max(map(int, re.findall(r'^\(L (\d+)', s, re.M)), default=-1) + 1
     num = {}; put = {}
-    for a, j, c in sorted(xs, key=lambda x: (x[0], x[1] >= 0 and x[1] != x[0], x[1])):   # first the one that belongs there
+    for a, j, c in sorted(xs, key=lambda x: (x[0], x[2] not in srcs, x[1])):   # first the ones the others there use
         o = put.setdefault(a, [])
         for g in G[c]:
             st = [x for x in g if not isinstance(x, str)][::-1]
