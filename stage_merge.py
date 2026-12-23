@@ -60,6 +60,10 @@ for i, p in enumerate(paths):
         if l[:2] == '(E':
             _, k, q = l.split(' ', 2)
             E[k] = l
+    home = {}   # the constant whose theorem is put after another declaration: after that one
+    for a, g in groups:
+        n0 = re.match(r'\(thm "(.*)\._stage"', g[0]) if isinstance(g[0], str) else None
+        if n0 and '"%s"' % n0[1] != a and a in at: home['"%s"' % n0[1]] = at[a][0]
     memo = {}
     def after(j):
         if j in memo: return memo[j]
@@ -72,6 +76,7 @@ for i, p in enumerate(paths):
                 c = re.match(r'"(?:[^"\\]|\\.)*"', q[3])[0]
                 if c in at:
                     i2, kd = at[c]
+                    if c in home and i2 < j: r = max(r, home[c])
                     r = max(r, last.get(c, i2) if kd == 'ind' and c in want else after(i2) if kd == 'def' and i2 < j else i2 if i2 < j else j)
             elif q[2] in ('app', 'lam', 'pi', 'let', 'proj'): st.extend(re.findall(r'\d+', re.sub(r'"(?:[^"\\]|\\.)*"', '', q[3])))
         memo[j] = r; return r
@@ -99,7 +104,7 @@ for i, xs in sorted(bymod.items()):
     s = open(paths[i], encoding='utf-8').read(); ls = s.split('\n')
     ne = max(map(int, re.findall(r'^\(E (\d+)', s, re.M)), default=-1) + 1; nl = max(map(int, re.findall(r'^\(L (\d+)', s, re.M)), default=-1) + 1
     num = {}; put = {}
-    for a, j, c in sorted(xs):
+    for a, j, c in sorted(xs, key=lambda x: (x[0], x[1] >= 0 and x[1] != x[0], x[1])):   # first the one that belongs there
         o = put.setdefault(a, [])
         for g in G[c]:
             st = [x for x in g if not isinstance(x, str)][::-1]

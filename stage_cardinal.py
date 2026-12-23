@@ -1,4 +1,4 @@
-"""stage_cardinal.py NEED OUT: proofs for the theorems 'the same value at every stage' of the operations on cardinals.
+"""stage_cardinal.py NEED OUT LIST: proofs for the theorems 'the same value at every stage' of the operations on cardinals.
 
 The stage runs of mlcheck (MLCHECK_STAGE_NEED) take these theorems as axioms: Cardinal.{u} at a larger stage is a
 quotient of a larger type, so they do not hold by unfolding. One of them is about the model, Cardinal.mk._stage
@@ -8,10 +8,13 @@ Cardinal.lift, since the cumulative stages make the lift of a cardinal that card
     Cardinal.lift_self._stage' : (lift.{v,u} c : Cardinal.{max u v}) = c,
 
 by mk_congr Equiv.ulift. NEED's axioms are replaced by theorems with these proofs, each put after the last theorem it
-uses. The terms mix stages as no term of Lean does; mlcheck checks them."""
+uses. The terms mix stages as no term of Lean does; mlcheck checks them.
+
+BYDEF: irreducible definitions of Mathlib (opaque constants) with their equation; both sides by it, the right sides
+then being equal by unfolding. The equation is read from the exports in LIST."""
 import re, sys
 
-need, out = sys.argv[1:3]
+need, out, lst = sys.argv[1:4]
 
 # ---- levels and terms: tuples; variables are objects, closed at the binders
 class V:
@@ -131,27 +134,89 @@ def family(name, thm, up_, vp):
         return Lam(Type(u), lambda I: Lam(Pi(I, lambda _: Card(v)), lambda f: pf(I, f)))
     return f
 
-def rankSup(r, m, R, X, sr, am, mo):
-    """the right side of Module.rank_def"""
-    K = Card(m); a = S(m); st = App(C('Set', m), X)
-    li = Lam(st, lambda s: App(C('LinearIndepOn', m, r, m), X, R, X, App(C('id', a), X), sr, am, mo, s)); sub = App(C('Subtype', a), st, li)
-    i = C('Cardinal.instConditionallyCompleteLinearOrderBot', m)
-    for n in ('ConditionallyCompleteLinearOrderBot.toConditionallyCompleteLinearOrder', 'ConditionallyCompleteLinearOrder.toConditionallyCompleteLattice',
-              'ConditionallyCompleteLattice.toConditionallyCompletePartialOrder', 'ConditionallyCompletePartialOrder.toConditionallyCompletePartialOrderSup',
-              'ConditionallyCompletePartialOrderSup.toSupSet'): i = App(C(n, a), K, i)
-    return App(C('iSup', a, a), K, sub, i, Lam(sub, lambda s: mk(m, App(C('Set.Elem', m), X, App(C('Subtype.val', a), st, li, s)))))
+BYDEF = {'nhds': 'nhds_def'}
+
+def statement(name):
+    """name's level parameters and type, from the exports: a function of the levels to a term"""
+    key = '(thm "%s" ' % name
+    for p in open(lst, encoding='utf-8'):
+        t = open(p.strip(), encoding='utf-8').read(); k = t.find('\n' + key)
+        if k >= 0: break
+    else: sys.exit('no theorem ' + name)
+    m = re.match(r'\(thm "[^"]*" \(([^)]*)\) (\d+)', t[k + 1:]); ps = re.findall(r'"([^"]*)"', m[1]); L = {}; E = {}
+    for l in t[:k].split('\n'):
+        if l[:3] == '(L ': f = l[1:-1].split(' ', 3); L[f[1]] = f[2:]
+        elif l[:3] == '(E ': f = l[1:-1].split(' ', 3); E[f[1]] = f[2:]
+    def make(ls):
+        sub = dict(zip(ps, ls))
+        def lv(i):
+            f = L[i]
+            return Z if f[0] == 'zero' else sub[f[1].strip('"')] if f[0] == 'param' else (f[0],) + tuple(lv(x) for x in f[1].split())
+        def tm(i, env):
+            k, a = E[i]
+            if k == 'bvar': return env[-1 - int(a)]
+            if k == 'sort': return Sort(lv(a))
+            if k == 'const': q = a.rindex(' ('); return C(a[:q].strip('"'), *[lv(x) for x in a[q + 2:-1].split()])
+            x, y = a.split()
+            if k == 'app': return ('app', tm(x, env), tm(y, env))
+            v = V(tm(x, env)); return (k, v, tm(y, env + (v,)))
+        return tm(m[2], ())
+    return ps, make
+
+def bydef(name):
+    def f():
+        ps, make = statement(BYDEF[name]); us = [P(p) for p in ps]; q = stage(ps); ws = [q[p] for p in ps]
+        a, b = make(us), make(ws); xs = []; ys = {}
+        def go(a, b):
+            if a[0] == 'pi': xs.append(a[1]); ys[b[1].k] = a[1]; return ('lam', a[1], go(a[2], b[2]))
+            sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const') else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
+            def ty(v): w = V(sb(v.ty)); ys[v.k] = w; return w
+            b = sb(b); _, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(BYDEF[name], *ls), *xs)
+            return trans(l, T, c1, r, c, d(us), symm(l, T, c, r, d(ws)))
+        return go(a, b)
+    return f
+
+def eqn(t): return t[1][1][1][2][0], t[1][1][2], t[1][2], t[2]
+
+cache = {}
+def inst(name, ls, args):
+    """the statement of name at the levels ls, for the arguments args"""
+    if name not in cache: cache[name] = statement(name)
+    t = cache[name][1](ls); at = {}
+    for x in args: at[t[1].k] = x; t = t[2]
+    def sb(t):
+        if isinstance(t, V): return at.get(t.k, t)
+        if t[0] in ('sort', 'const'): return t
+        if t[0] == 'app': return ('app', sb(t[1]), sb(t[2]))
+        w = V(sb(t[1].ty)); at[t[1].k] = w; return (t[0], w, sb(t[2]))
+    return sb(t)
 
 def rank():
-    r, m = P('u_1'), P('u_2'); ms = P('u_2_s'); m2 = M(m, ms); r2 = M(r, P('u_1_s')); T, l = Card(m2), cl(m2)
-    n = 'Module.rank'; rk = lambda a, b, xs: App(C(n, a, b), *xs)
+    """rank is an opaque constant: by its equation the supremum of the sizes of the independent sets, at either stage; both
+    lifted are the same supremum at a stage above (lift_iSup), the sizes being bounded by that of the module"""
+    r, m = P('u_1'), P('u_2'); ms = P('u_2_s'); w = M(m, ms); r2 = M(r, P('u_1_s'))
+    rk = lambda a, b, xs: App(C('Module.rank', a, b), *xs)
+    def sup(q, k, x):      # the right side of rank_def: iSup K I inst f
+        y = eqn(inst('Module.rank_def', (q, k), x))[3]; return y, y[1][1][2], y[2]
+    def lifted(k, y, I, f, X):
+        """the lift of y to w as a supremum: the equation's level, type, sides, proof"""
+        K = Card(k); a = S(k); le = C('Cardinal.instLE', k); rg = App(C('Set.range', a, S(k)), K, I, f); top = mk(k, X)
+        Le = lambda c: App(C('LE.le', a), K, le, c, top); ub = App(C('upperBounds', a), K, le, rg)
+        def bound(c):
+            p = Lam(I, lambda i: Eq(S(a), K, ('app', f, i), c)); ex = App(C('Exists', S(k)), I, p)
+            sz = lambda i: App(C('Cardinal.mk_set_le', k), X, App(C('Subtype.val', a), I[1][2], I[2], i))
+            mt = lambda i: Lam(K, lambda z: Lam(Eq(S(a), K, ('app', f, i), z), lambda _: Le(z)))
+            return Lam(ex, lambda h: App(C('Exists.rec', S(k)), I, p, Lam(ex, lambda _: Le(c)),
+                Lam(I, lambda i: Lam(Eq(S(a), K, ('app', f, i), c), lambda e: App(C('Eq.rec', Z, S(a)), K, ('app', f, i), mt(i), sz(i), c, e))), h))
+        bd = App(C('Exists.intro', S(a)), K, Lam(K, lambda z: App(C('Membership.mem', a, a), K, App(C('Set', a), K), App(C('Set.instMembership', a), K), ub, z)), top, Lam(K, bound))
+        lv = (w, k, k); return eqn(inst('Cardinal.lift_iSup', lv, (I, f, bd))) + (App(C('Cardinal.lift_iSup', *lv), I, f, bd),)
     def pf(*x):
-        R, X, sr, am, mo = x; a, b = rk(r, m, x), rk(r, m2, x)
-        e = App(C('LinearEquiv.refl', r, m), R, X, sr, am, mo)
-        h = App(C('LinearEquiv.lift_rank_eq', r, m, m2), R, X, X, sr, am, mo, am, mo, e)
-        la, lb = lift(m2, m, a), lift(m, m2, b)
-        # the ring's stage: rank is an opaque constant, so by its equation
-        c = rk(r2, m2, x); y = rankSup(r2, m2, *x); d = lambda q: App(C('Module.rank_def', q, m2), *x)
-        return chain(l, T, a, (la, symm(l, T, la, a, lself(m2, m, a))), (lb, h), (b, lself(m, m2, b)), (y, d(r)), (c, symm(l, T, c, y, d(r2))))
+        X = x[1]; ya, Ia, fa = sup(r, m, x); yb, Ib, fb = sup(r2, w, x); T, l = Card(w), cl(w); a, b = rk(r, m, x), rk(r2, w, x)
+        l1, T1, c1, R1, h1 = lifted(m, ya, Ia, fa, X); l2, T2, c2, R2, h2 = lifted(w, yb, Ib, fb, X); z = T2[2][0]
+        h = trans(l2, T2, c1, R2, c2, h1, symm(l2, T2, c2, R2, h2)); la, lb = lift(z, w, ya), lift(z, w, yb)
+        k = App(C('Iff.mp'), Eq(cl(M(w, z)), Card(M(w, z)), la, lb), Eq(l, T, ya, yb), App(C('Cardinal.lift_inj', w, z), ya, yb), h)
+        d = lambda q, k: App(C('Module.rank_def', q, k), *x)
+        return chain(l, T, a, (ya, up(cl(m), Card(m), l, T, a, ya, d(r, m))), (yb, k), (b, symm(l, T, b, yb, d(r2, w))))
     return tele(r, m, pf)
 
 def tele(r, m, f):
@@ -185,7 +250,9 @@ T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (ale
      'Cardinal.instLE.le_op': (le_op, 'Cardinal.lift_le'),
      'Cardinal.sum': (family('Cardinal.sum', 'Cardinal.lift_sum', 'u_1', 'u_2'), 'Cardinal.lift_sum'),
      'Cardinal.prod': (family('Cardinal.prod', 'Cardinal.lift_prod', 'u', 'u_1'), 'Cardinal.lift_prod'),
-     'Module.rank': (rank, 'LinearEquiv.lift_rank_eq'), 'Module.finrank': (finrank, 'Module.finrank')}
+     'Module.rank': (rank, 'Module.rank_def'), 'Module.finrank': (finrank, 'Module.finrank')}
+
+T.update({n: (bydef(n), e) for n, e in BYDEF.items()})
 
 L = [l.rstrip('\n') for l in open(need, encoding='utf-8')]
 num = lambda k: max((int(m[1]) for m in (re.match(r'\(%s (\d+) ' % k, l) for l in L) if m), default=-1) + 1
