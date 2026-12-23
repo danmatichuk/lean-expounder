@@ -478,6 +478,10 @@ Level *sortOf(Term *t) {
    function type is covariant, the constraint on the heights is logged; otherwise defeq. */
 bool rl_alt = false, rl_mono = false;   /* rl_mono: structures as subsets of themselves at a higher stage (monoSub) */
 static int monoSub(Term *wi, Term *we);
+static bool outParamT(Term *t) {
+  static int nm = -1; if (nm < 0) nm = name_intern("outParam");
+  return t->kind == K_APP && t->u.c.a->kind == K_CONST && t->u.c.a->x == nm;
+}
 bool subtypeT(Term *inf, Term *exp) {
   if (!rl_on) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -494,6 +498,12 @@ bool subtypeT(Term *inf, Term *exp) {
     if (!defeq(varTy(we->u.c.a), varTy(wi->u.c.a))) return false;
     Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
     return subtypeT(wi->u.c.b, be);
+  }
+  /* a definition of a sort or function type on one side, or outParam on both: its value, since an equation would ask
+     for equal heights */
+  if (wi->kind == K_SORT || we->kind == K_SORT || wi->kind == K_PI || we->kind == K_PI || (outParamT(wi) && outParamT(we))) {
+    Term *ui = whnf(inf), *ue = whnf(exp);
+    if ((ui != wi || ue != we) && ui->kind == ue->kind && (ui->kind == K_SORT || ui->kind == K_PI)) return subtypeT(ui, ue);
   }
   return defeq(exp, inf);
 }
@@ -1487,6 +1497,17 @@ static int quick(Term *t, Term *s) {
     return binderEq(t, t->u.c.a, t->u.c.b, s, s->u.c.a, s->u.c.b);
   return -1;
 }
+static bool sameHeadArgs(Term *t, Term *s);
+/* recursion on the same large number (hugeFuel) on both sides, at levels written differently: the arguments are
+   compared before the recursion is unrolled, as it would be to the end */
+static bool fuelRec(Term *t, Term *s) {
+  static int nr = -1; if (nr < 0) nr = name_intern("Nat.rec");
+  if (!rl_on || t->kind != K_APP || s->kind != K_APP) return false;
+  size_t m = smark(); Spine xs = spine(t), ys = spine(s);
+  bool r = xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == nr && ys.h->x == nr && xs.n == ys.n && xs.n >= 4 && xs.args[3] == ys.args[3];
+  if (r) { Term *n = xs.args[3]; r = n->kind == K_CONST || (n->kind == K_LIT && mpz_cmp_ui(n->u.n, 1000) > 0); }
+  srelease(m); return r;
+}
 static bool lazyDelta(Term *t, Term *s);
 static bool defeqCore(Term *t, Term *s) {
   tick();
@@ -1504,6 +1525,7 @@ static bool defeqCore(Term *t, Term *s) {
     }
     return true;
   }
+  if (fuelRec(t, s) && sameHeadArgs(t, s)) return true;
   Term *t1 = whnfCore(t), *s1 = whnfCore(s);
   if (t1 != t || s1 != s) {
     bool b;
@@ -1561,6 +1583,8 @@ static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
   for (int i = 0; i < k; i++) for (int j = 0; j < n; j++) if (ps[i] == lps[j]) bad[j] = 1;
   srelease(m);
 }
+static bool nameIn(const char *q, const char *nm, bool exact);
+static bool monoDbg = false;   /* MLCHECK_MONODEBUG=<types>: why a structure does not grow with its level */
 static void cumCompute(CDecl *d);
 typedef struct { CDecl *self; int selfArity; uint8_t *bad; IMap seen; IMap used; } CumCtx;
 static void cumTerm(CumCtx *c, Term *t);
@@ -1594,7 +1618,9 @@ static void cumConst(CumCtx *c, Term *h, int nargs) {
     bool ok;
     if (!d) ok = false;
     else if (d == c->self) ok = nargs >= c->selfArity;
+    else if (d->kind == C_THM) ok = true;   /* a proof: the one element of its statement, with any number of arguments */
     else { cumCompute(d); ok = d->cumState == 2 && nargs >= d->cumArity && (j < d->cumN ? d->cum[j] : d->kind == C_THM); }
+    if (!ok && monoDbg) printf("[mono]   because of %s level %d (%d arguments, needs %d)\n", name_str(h->x), j, nargs, d ? d->cumArity : -1);
     if (!ok) cumMark(ls->l[j], c->self->lps, c->self->cumN, c->bad);
   }
 }
@@ -1676,6 +1702,10 @@ static bool stageVal(CDecl *d) {
      (Module.rank: a supremum of cardinals bounded by the module's) */
   static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
   if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
+  /* MLCHECK_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
+     ordinals of a stage); the analysis of definitions is right for them */
+  static const char *no; static int k = 0; if (!k) { k = 1; no = getenv("MLCHECK_CUM_NOT"); }
+  if (no && d->selfName >= 0 && nameIn(no, name_str(d->selfName), true)) return false;
   static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
@@ -1756,8 +1786,10 @@ static void monoCompute(CDecl *d) {
       if (!cd || !cd->ty || cd->nlps != n) { memset(bad, 1, n ? n : 1); break; }
       Term *t = cd->ty;
       for (int k = 0; k < d->np && t->kind == K_PI; k++) t = t->u.c.b;
+      { const char *e = getenv("MLCHECK_MONODEBUG"); if (e && nameIn(e, name_str(d->selfName), true)) monoDbg = true; }
       for (; t->kind == K_PI; t = t->u.c.b) {
         Term *f = varTy(t->u.c.a);
+        if (monoDbg) { char *x = term_str(4, f); printf("[mono] field %.300s\n", x); free(x); }
         while (f->kind == K_PI) { cumTerm(&c, varTy(f->u.c.a)); f = f->u.c.b; }
         if (f->kind == K_SORT) continue;
         int na = 0; Term *h = f; while (h->kind == K_APP) { h = h->u.c.a; na++; }
@@ -1769,11 +1801,13 @@ static void monoCompute(CDecl *d) {
           for (h = f; h->kind == K_APP; h = h->u.c.a) cumTerm(&c, h->u.c.b);
         } else cumTerm(&c, f);
       }
+      monoDbg = false;
     }
     c.self->cumN = cn; im_free(&c.seen); im_free(&c.used);
   }
   if (d->selfName >= 0 && stageTy(d->selfName)) memset(bad, 0, n ? n : 1);
   d->mono = xmalloc(n ? n : 1); for (int j = 0; j < n; j++) d->mono[j] = !bad[j];
+  { const char *e = getenv("MLCHECK_MONODEBUG"); if (e && nameIn(e, name_str(d->selfName), true)) for (int j = 0; j < n; j++) printf("[mono] %s level %d: %s, cum %d\n", name_str(d->selfName), j, bad[j] ? "no" : "yes", d->cumState == 2 && j < d->cumN ? d->cum[j] : -1); }
   free(bad); d->monoState = 2;
 }
 /* some level of the type is such a one, and not one it does not depend on at all */
@@ -1818,6 +1852,9 @@ static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   int m = rl_on ? cumulMode() : 0;
   CDecl *d = NULL;
   if (m == 1) { d = lookup(h->x); if (d) cumCompute(d); if (d && (d->cumState != 2 || nargs < d->cumArity)) d = NULL; }
+  /* MLCHECK_CUM_NOTHM=<names>: constants without a theorem at two levels (an argument's type is a structure that
+     grows with the level): equal levels, or equal by their definitions; what uses them is judged as before */
+  if (d && d->kind != C_THM) { static const char *e; static int q = 0; if (!q) { q = 1; e = getenv("MLCHECK_CUM_NOTHM"); } if (e && nameIn(e, name_str(h->x), true)) d = NULL; }
   for (int i = 0; i < n; i++) {
     bool quiet = m == 2 || (d && (i < d->cumN ? d->cum[i] : d->kind == C_THM));
     if (m == 1 && !quiet && a->l[i] != b->l[i] && getenv("MLCHECK_CUMDEBUG")) {
@@ -1894,7 +1931,8 @@ static int nEqName = -1;
 /* second attempt: the value does not depend on argument j (the type of an equation, what cumIrr finds) and
    the two arguments differ in heights only */
 static bool irrArg(CDecl *d, int j, Term *a, Term *b) {
-  if (!rl_alt || !d || a == b) return false;
+  static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOIRR") ? 1 : 0;
+  if (!rl_alt || off || !d || a == b) return false;
   if (nEqName < 0) nEqName = name_intern("Eq");
   bool q;
   if (!((d->selfName == nEqName && j == 0) || (d->kind == C_DEF && (cumCompute(d), cumIrr(d, j))))) return false;

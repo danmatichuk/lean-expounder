@@ -54,3 +54,16 @@ ImplAux.RecM.CommRingCat.Colimits.* 2
 ImplAux.RecNd.CommRingCat.Colimits.* 2
 ImplAux.Sel.CommRingCat.Colimits.* 2
 ImplAux.Sig.CommRingCat.Colimits.* 2
+FiniteGaloisIntermediateField.finGaloisGroup 6 only FiniteGrp
+OAI.NumberTheory.Transcendence.Tensor.Layout 0:1 1:2
+OAI.NumberTheory.Transcendence.Tensor.Layout.mk 0:1 1:2
+OAI.NumberTheory.Transcendence.Tensor.Wires 0:1
+OAI.NumberTheory.Transcendence.Tensor.Wires.mk 0:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.View 0:1 1:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.View.mk 0:1 1:2
+CategoryTheory.ShortComplex.exact_iff_of_hasForget 3:1 5 only CategoryTheory.ConcreteCategory
+HasRankNullity value only Cardinal
+HasRankNullity.mk 2 3 only Cardinal
+HasRankNullity.rec value only Cardinal
+HasRankNullity.exists_set_linearIndependent value only Cardinal
+HasRankNullity.rank_quotient_add_rank value only Cardinal

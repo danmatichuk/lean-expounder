@@ -234,6 +234,22 @@ bool lv_leq(Level *a, Level *b) {
   srelease(m);
   return r;
 }
+static bool leq_plain(Level *a, Level *b);
+/* a height without unknowns. Two such heights that differ make the comparison fail at once: a constraint between them
+   could never hold, and two terms of the environment would stay linked as equal after the attempt that asked for it */
+static bool fixedHgt(Level *h) {
+  if (!h->hp) return true;
+  switch (h->kind) {
+    case L_SUCC: return fixedHgt(h->a);
+    case L_MAX: case L_IMAX: return fixedHgt(h->a) && fixedHgt(h->b);
+    case L_PARAM: { char c = name_str(h->p)[0]; return c != '?' && c != '$'; }
+    default: return h->kind == L_ZERO;
+  }
+}
+static bool heightsClash(Level *x, Level *y, bool leq) {
+  static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOFIXED") ? 1 : 0;
+  return !off && fixedHgt(x) && fixedHgt(y) && !(leq_plain(x, y) && (leq || leq_plain(y, x)));
+}
 bool lv_eq(Level *a, Level *b) {
   if (a == b) return true;
   int x = a->id < b->id ? a->id : b->id, y = a->id < b->id ? b->id : a->id;
@@ -242,12 +258,14 @@ bool lv_eq(Level *a, Level *b) {
   if (im_find(&eqCache, k, &v)) r = v != 0;
   else { r = lv_leq(a, b) && lv_leq(b, a); im_insert(&eqCache, k, r); }
   /* the constraint is logged on a cache hit too: the earlier one may be of an attempt that was undone, or of another unit */
+  if (r && rl_on && (a->kind == L_DUAL || b->kind == L_DUAL) && lv_hgt(a) != lv_hgt(b) && heightsClash(lv_hgt(a), lv_hgt(b), false)) return false;
   if (r && rl_on && (a->kind == L_DUAL || b->kind == L_DUAL) && lv_hgt(a) != lv_hgt(b)) rl_log(0, lv_hgt(a), lv_hgt(b));
   return r;
 }
 bool lv_eq_quiet(Level *a, Level *b) { a = lv_lean(a); b = lv_lean(b); return a == b || (lv_leq(a, b) && lv_leq(b, a)); }
 bool lv_leq_log(Level *a, Level *b) {
   bool r = lv_leq(a, b);
+  if (r && rl_on && lv_hgt(a) != lv_hgt(b) && heightsClash(lv_hgt(a), lv_hgt(b), true)) return false;
   if (r && rl_on && lv_hgt(a) != lv_hgt(b)) rl_log(1, lv_hgt(a), lv_hgt(b));
   return r;
 }
