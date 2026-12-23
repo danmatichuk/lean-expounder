@@ -250,7 +250,7 @@ typedef struct CDecl {
      in it: a theorem's proof is checked later, by a worker, but its statement came first) */
   long seq;
   /* stages.c: the analysis of level parameters that the value does not depend on; the theorem + 1 */
-  int selfName, cumState, cumN, cumArity, nirr, stageThm; uint8_t *cum, *irr;
+  int selfName, cumState, cumN, cumArity, cumPre, nirr, stageThm; uint8_t *cum, *irr;
 } CDecl;
 bool stage_need(void);
 void stage_added(int c, CDecl *d);
@@ -264,6 +264,7 @@ void stage_setSelf(int c);
 int stage_thmName(int c);
 int stage_thm(int c);
 int stage_arity(int c);
+bool stage_partial(int c, int n, LevelList *a, LevelList *b);
 bool stage_place(int c, int i);
 int stage_levels(int c, int n, LevelList *a, LevelList *b);
 void stage_setThm(int c, int thm);

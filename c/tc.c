@@ -2302,6 +2302,24 @@ static bool etaExp(Term *t, Term *s) {
   }
   return true;
 }
+/* a constructor with some of its last arguments missing, at levels that its value does not depend on: both as functions of the
+   next argument (rule eta twice), compared below the binder, where the constructor's own theorem applies in the end */
+static bool stageEta(Term *t, Term *s) {
+  if (!stagesOn()) return false;
+  Term *h = headOf(t), *g = headOf(s);
+  if (h == g || h->kind != K_CONST || g->kind != K_CONST || h->x != g->x) return false;
+  size_t m = smark(); Spine xs = spine(t), ys = spine(s);
+  bool r = xs.n == ys.n && stage_partial(h->x, xs.n, h->u.ls, g->u.ls);
+  for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+  if (r) {
+    Term *w = whnf(tyOf(t)); r = w->kind == K_PI;
+    if (r) {
+      Term *x = mkVar(freshId(), varTy(w->u.c.a), NULL), *t1 = mkLam(x, mkApp(t, x)), *s1 = mkLam(x, mkApp(s, x));
+      r = etaExp(t1, t) && etaExp(s1, s) && defeq(t1, s1) && okVia(t, s, t1, s1);
+    }
+  }
+  srelease(m); return r;
+}
 static bool etaStruct(Term *t, Term *s) {
   size_t m = smark();
   Spine sp = spine(s);
@@ -2379,7 +2397,7 @@ static bool unitLike(Term *t, Term *s) {
   return true;
 }
 static bool stuckWhnf(Term *t, Term *s) {
-  return appEq(t, s) || stageRecEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
+  return appEq(t, s) || stageRecEq(t, s) || stageEta(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
          natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
 }
 

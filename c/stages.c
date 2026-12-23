@@ -51,13 +51,16 @@ static void cumMinor(CumCtx *c, Term *t, int n) {
   while (n-- > 0 && t->kind == K_LAM) { cumDom(c, varTy(t->u.c.a)); t = t->u.c.b; }
   cumTerm(c, t);
 }
+static bool nameIn(const char *q, const char *nm, bool exact);
 static void cumConst(CumCtx *c, Term *h, int nargs) {
   CDecl *d = lookup(h->x); LevelList *ls = h->u.ls;
   for (int j = 0; j < ls->n; j++) {
     bool ok;
     if (!d) ok = false;
     else if (d == c->self) ok = nargs >= c->selfArity;
-    else { cumCompute(d); ok = d->cumState == 2 && nargs >= d->cumArity && (j < d->cumN ? d->cum[j] : d->kind == C_THM); }
+    else { cumCompute(d); ok = d->cumState == 2 && nargs >= d->cumPre && (j < d->cumN ? d->cum[j] : d->kind == C_THM); }
+    /* MLCHECK_CUMWHY=<names>: which constants make these depend on their levels */
+    if (!ok && c->self->selfName >= 0) { const char *e = getenv("MLCHECK_CUMWHY"); if (e && nameIn(e, name_str(c->self->selfName), true)) printf("[cum] %s: %s level %d, %d arguments, needs %d\n", name_str(c->self->selfName), name_str(h->x), j, nargs, d ? d->cumArity : -1); }
     if (!ok) cumMark(ls->l[j], c->self->lps, c->self->cumN, c->bad);
   }
 }
@@ -203,10 +206,13 @@ static void cumCompute(CDecl *d) {
   free(bad);
   d->cumState = 2;
   if (stageVal(d)) { memset(d->cum, 1, n ? n : 1); d->cumArity = piLen(d->ty); }
-  /* a structure's constants are equal by their values, which take all their arguments */
+  /* a structure's constants are equal by their values, which take all their arguments; with fewer, from cumPre on (Prod.mk a),
+     they are equal functions, compared by eta (stageEta in tc.c) */
+  d->cumPre = d->cumArity;
   CDecl *id = d->kind == C_IND ? d : d->kind == C_CTOR ? lookup(d->ind) : d->kind == C_REC && d->recInd >= 0 ? lookup(d->recInd) : NULL;
   if (d->selfName >= 0 && emptyRec(d->selfName)) d->cumArity = 2;
   if (id && id->nctors == 1 && id->ni == 0 && !id->isRec) d->cumArity = d->kind == C_IND ? d->np : d->kind == C_CTOR ? d->np + d->nf : d->np + d->nmot + d->nmin + 1;
+  if (d->cumPre > d->cumArity) d->cumPre = d->cumArity;
 }
 
 /* ---------------- requests and theorems ---------------- */
@@ -246,6 +252,13 @@ void stage_setSelf(int c) { curSelf = c; }
 int stage_thmName(int c) { char b[4200]; snprintf(b, sizeof b, "%s._stage", name_str(c)); return name_intern(b); }
 int stage_thm(int c) { CDecl *d = lookup(c); return d ? d->stageThm - 1 : -1; }
 int stage_arity(int c) { CDecl *d = info(c); return d ? d->cumArity : 0; }
+/* c at a and b with n arguments, too few for its theorem but enough for equal functions */
+bool stage_partial(int c, int n, LevelList *a, LevelList *b) {
+  CDecl *d = stagesOn() ? info(c) : NULL;
+  if (!d || d->kind != C_CTOR || a->n != b->n || n < d->cumPre || n >= d->cumArity) return false;
+  for (int i = 0; i < a->n; i++) if (!(i < d->cumN && d->cum[i]) && !lv_eq(a->l[i], b->l[i])) return false;
+  return true;
+}
 bool stage_place(int c, int i) { CDecl *d = info(c); return d && i < d->cumN && d->cum[i]; }
 /* every application of t is to an argument of the type it asks for */
 static bool appsTyped(IMap *seen, Term *t) {
