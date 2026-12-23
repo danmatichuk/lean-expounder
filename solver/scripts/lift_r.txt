@@ -84,3 +84,4 @@ OAI.NumberTheory.ExtendedRiemannHypothesis.FlexPrice 0:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Price 0:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Price.mk 0:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.ColdPrice.mk 3 4 5 deep:2
+Submodule.spanRank value only Cardinal
