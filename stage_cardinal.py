@@ -49,7 +49,7 @@ class Out:
         if isinstance(t, V): return s.put('E', 'bvar %d' % (len(env) - 1 - max(i for i, v in enumerate(env) if v is t)))
         if t[0] == 'sort': return s.put('E', 'sort %d' % s.lv(t[1]))
         if t[0] == 'const': return s.put('E', 'const "%s" (%s)' % (t[1], ' '.join(str(s.lv(l)) for l in t[2])))
-        if t[0] == 'lit': return s.put('E', 'lit ' + t[1])
+        if t[0] in ('natlit', 'strlit'): return s.put('E', t[0] + ' ' + t[1])
         if t[0] == 'proj': return s.put('E', 'proj %s %d' % (t[1], s.tm(t[2], env)))
         if t[0] == 'app': return s.put('E', 'app %d %d' % (s.tm(t[1], env), s.tm(t[2], env)))
         return s.put('E', '%s %d %d' % (t[0], s.tm(t[1].ty, env), s.tm(t[2], env + (t[1],))))
@@ -116,9 +116,12 @@ def lift_stage():
         return trans(l, T, a, c, b, up(cl(w), Card(w), l, T, a, c, lself(u, v, c)), symm(l, T, b, c, lself(u2, v2, c)))
     return Lam(Card(v), pf)
 
-def aleph0():
-    u, v = P('u'), P('u_s'); w = M(v, u); a = C('Cardinal.aleph0', u); la = lift(v, u, a)
-    return trans(cl(w), Card(w), a, la, C('Cardinal.aleph0', w), symm(cl(w), Card(w), la, a, lself(v, u, a)), C('Cardinal.lift_aleph0', v, u))
+def same_lift(name, thm):
+    """a cardinal of every level, its own lift (thm)"""
+    def f():
+        u, v = P('u'), P('u_s'); w = M(v, u); a = C(name, u); la = lift(v, u, a)
+        return trans(cl(w), Card(w), a, la, C(name, w), symm(cl(w), Card(w), la, a, lself(v, u, a)), C(thm, v, u))
+    return f
 
 def family(name, thm, up_, vp):
     """sum, prod: the values' stage by the theorem on lift, the index type's by unfolding"""
@@ -157,7 +160,7 @@ def statement(name):
             if k == 'bvar': return env[-1 - int(a)]
             if k == 'sort': return Sort(lv(a))
             if k == 'const': q = a.rindex(' ('); return C(a[:q].strip('"'), *[lv(x) for x in a[q + 2:-1].split()])
-            if k == 'lit': return ('lit', a)
+            if k in ('natlit', 'strlit'): return (k, a)
             if k == 'proj': q = a.rindex(' '); return ('proj', a[:q], tm(a[q + 1:], env))
             x, y = a.split()
             if k == 'app': return ('app', tm(x, env), tm(y, env))
@@ -176,7 +179,7 @@ def bydef(name):
         a, b = make(us), make(ws); xs = []; ys = {}
         def go(a, b):
             if a[0] == 'pi': xs.append(a[1]); ys[b[1].k] = a[1]; return ('lam', a[1], go(a[2], b[2]))
-            sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const') else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
+            sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const', 'natlit', 'strlit') else ('proj', t[1], sb(t[2])) if t[0] == 'proj' else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
             def ty(v): w = V(sb(v.ty)); ys[v.k] = w; return w
             b = sb(b); _, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(n, *ls), *xs)
             return trans(l, T, c1, r, c, d(us), symm(l, T, c, r, d(ws)))
@@ -275,7 +278,8 @@ def about_mk():
             all2(Lam, lambda x, y: Lam(T, lambda z: App(C('Equivalence.trans', two), T, r(u), eqv, x, y, z))))]
 
 # the constant: its proof, the theorem it is put after
-T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (aleph0, 'Cardinal.lift_aleph0'),
+T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (same_lift('Cardinal.aleph0', 'Cardinal.lift_aleph0'), 'Cardinal.lift_aleph0'),
+     'Cardinal.continuum': (same_lift('Cardinal.continuum', 'Cardinal.lift_continuum'), 'Cardinal.lift_continuum'),
      'Cardinal.instMul.mul_op': (op2('Cardinal.instMul.mul_op', 'Cardinal.lift_mul'), 'Cardinal.lift_mul'),
      'Cardinal.instAdd.add_op': (op2('Cardinal.instAdd.add_op', 'Cardinal.lift_add'), 'Cardinal.lift_add'),
      'Cardinal.instPowCardinal.pow_op': (op2('Cardinal.instPowCardinal.pow_op', 'Cardinal.lift_power'), 'Cardinal.lift_power'),
