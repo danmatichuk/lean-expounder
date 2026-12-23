@@ -1443,7 +1443,7 @@ static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1)
 
 extern bool g_ctrace;
 static bool defeq0(Term *t, Term *s) {
-  if (g_ctrace) printf("DEFEQ %u %u\n", t->id, s->id);
+  if (g_ctrace) { char *a = term_str(7, t), *b = term_str(7, s); printf("DEFEQ %u %u  %.260s  ==  %.260s\n", t->id, s->id, a, b); free(a); free(b); }
   if (t == s) return true;
   if (t->kind == K_SORT && s->kind == K_SORT) return lv_eq(t->u.l, s->u.l) && ok0("sort", t, s);
   if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
@@ -1583,6 +1583,15 @@ static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
   for (int i = 0; i < k; i++) for (int j = 0; j < n; j++) if (ps[i] == lps[j]) bad[j] = 1;
   srelease(m);
 }
+/* a list of names, separated by commas; @file: from that file (the environment does not keep every character) */
+static const char *envNames(const char *v) {
+  const char *e = getenv(v); if (!e || *e != '@') return e;
+  FILE *f = fopen(e + 1, "rb"); if (!f) { fprintf(stderr, "%s: no file %s\n", v, e + 1); exit(2); }
+  fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
+  char *b = xmalloc(n + 1); n = (long)fread(b, 1, n, f); b[n] = 0; fclose(f);
+  while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
+  return b;
+}
 static bool nameIn(const char *q, const char *nm, bool exact);
 static bool monoDbg = false;   /* MLCHECK_MONODEBUG=<types>: why a structure does not grow with its level */
 static void cumCompute(CDecl *d);
@@ -1694,19 +1703,19 @@ static bool nameIn(const char *q, const char *nm, bool exact) {
 /* MLCHECK_CUM_STAGETY=<names>: types whose sets grow with the stage as the sorts do (Cardinal: with quotient
    representatives of least rank, qmk_stage and quotS_stage in CIC_Quot.thy): a subset where an inferred type
    meets the expected one, different types elsewhere */
-static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
+static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
 /* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
    arguments are there: the same at every stage. Not functions, instances or statements */
 static bool stageVal(CDecl *d) {
   /* MLCHECK_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
      (Module.rank: a supremum of cardinals bounded by the module's) */
-  static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
+  static const char *same; static int j = 0; if (!j) { j = 1; same = envNames("MLCHECK_CUM_SAME"); }
   if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
   /* MLCHECK_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
      ordinals of a stage); the analysis of definitions is right for them */
-  static const char *no; static int k = 0; if (!k) { k = 1; no = getenv("MLCHECK_CUM_NOT"); }
+  static const char *no; static int k = 0; if (!k) { k = 1; no = envNames("MLCHECK_CUM_NOT"); }
   if (no && d->selfName >= 0 && nameIn(no, name_str(d->selfName), true)) return false;
-  static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
+  static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
   while (t->kind == K_APP) t = t->u.c.a;
@@ -1854,7 +1863,7 @@ static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   if (m == 1) { d = lookup(h->x); if (d) cumCompute(d); if (d && (d->cumState != 2 || nargs < d->cumArity)) d = NULL; }
   /* MLCHECK_CUM_NOTHM=<names>: constants without a theorem at two levels (an argument's type is a structure that
      grows with the level): equal levels, or equal by their definitions; what uses them is judged as before */
-  if (d && d->kind != C_THM) { static const char *e; static int q = 0; if (!q) { q = 1; e = getenv("MLCHECK_CUM_NOTHM"); } if (e && nameIn(e, name_str(h->x), true)) d = NULL; }
+  if (d && d->kind != C_THM) { static const char *e; static int q = 0; if (!q) { q = 1; e = envNames("MLCHECK_CUM_NOTHM"); } if (e && nameIn(e, name_str(h->x), true)) d = NULL; }
   for (int i = 0; i < n; i++) {
     bool quiet = m == 2 || (d && (i < d->cumN ? d->cum[i] : d->kind == C_THM));
     if (m == 1 && !quiet && a->l[i] != b->l[i] && getenv("MLCHECK_CUMDEBUG")) {

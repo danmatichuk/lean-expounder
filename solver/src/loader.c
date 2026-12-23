@@ -720,12 +720,12 @@ static char rlFirst[256];
 /* MLCHECK_RL_LIFT=<file>: lines "<name or prefix.*> [binder ...] [constant ...]" (binders from 0,
    the conclusion has the number after the last; none: all binders; the first level of the constants named is raised too; the word only: nothing but those; <binder>:<n>: the sort that
    binder, or what it maps to, is in: n above Lean's, also Type without a level;
-   value: in the value of a definition too): in the types of
+   value: in the value of a definition too; deep:<n>: the binders inside are over types n above Lean's Type): in the types of
    these binders of the declaration's own type the sorts Type u and the structures that grow with the stage are at
    least one stage above u. For a definition that builds something of size u from u many pieces (a colimit): the
    pieces, and the result, are then one stage above the index. Same meaning as in Lean, another choice of heights. */
 bool tc_monoTy(CDecl *d);
-typedef struct { char *nm; int n, k[16], up[16], nc, c[4]; bool pre, only, val; } LiftE;
+typedef struct { char *nm; int n, k[16], up[16], nc, c[4], deep; bool pre, only, val; } LiftE;
 static LiftE *liftCur = NULL;
 static LiftE *lifts = NULL; static int nlifts = -1; static long liftedN = 0;
 static void liftInit(void) {
@@ -735,9 +735,9 @@ static void liftInit(void) {
   while (fgets(ln, sizeof ln, fp)) {
     char *t = strtok(ln, " \t\r\n"); if (!t || t[0] == '#') continue;
     lifts = xrealloc(lifts, (nlifts + 1) * sizeof(LiftE)); LiftE *e = &lifts[nlifts++];
-    e->n = e->nc = 0; e->only = e->val = false; size_t l = strlen(t); e->pre = l > 2 && strcmp(t + l - 2, ".*") == 0; if (e->pre) t[l - 1] = 0;
+    e->n = e->nc = e->deep = 0; e->only = e->val = false; size_t l = strlen(t); e->pre = l > 2 && strcmp(t + l - 2, ".*") == 0; if (e->pre) t[l - 1] = 0;
     e->nm = xstrdup(t);
-    while ((t = strtok(NULL, " \t\r\n")) && e->n < 16) if (isdigit((unsigned char)*t)) { char *q = strchr(t, ':'); e->up[e->n] = q ? atoi(q + 1) : 0; e->k[e->n++] = atoi(t); } else if (strcmp(t, "only") == 0) e->only = true; else if (strcmp(t, "value") == 0) e->val = true; else if (e->nc < 4) e->c[e->nc++] = name_intern(t);
+    while ((t = strtok(NULL, " \t\r\n")) && e->n < 16) if (isdigit((unsigned char)*t)) { char *q = strchr(t, ':'); e->up[e->n] = q ? atoi(q + 1) : 0; e->k[e->n++] = atoi(t); } else if (strcmp(t, "only") == 0) e->only = true; else if (strcmp(t, "value") == 0) e->val = true; else if (strncmp(t, "deep:", 5) == 0) e->deep = atoi(t + 5); else if (e->nc < 4) e->c[e->nc++] = name_intern(t);
   }
   fclose(fp);
 }
@@ -769,6 +769,17 @@ static void liftTerm(Term *t, IMap *seen) {
     default: liftTerm(liftIn && t->u.c.a->kind == K_VAR ? varTy(t->u.c.a) : t->u.c.a, seen); liftTerm(t->u.c.b, seen); return;
   }
 }
+/* deep:<n>: the binders in t that are over a type without a level (Type, or a family of them) */
+static void liftDeep(Term *t, IMap *seen) {
+  uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  switch (t->kind) {
+    case K_SORT: case K_CONST: case K_VAR: case K_LIT: return;
+    case K_PROJ: liftDeep(t->u.pj.e, seen); return;
+    case K_APP: liftDeep(t->u.c.a, seen); liftDeep(t->u.c.b, seen); return;
+    default: { Level *l = typeBinder(t->u.c.a); if (l && !lv_lean(l)->hp) rl_log(1, lv_up(lv_lean(l), liftCur->deep), lv_hgt(l)); else liftDeep(varTy(t->u.c.a), seen); liftDeep(t->u.c.b, seen); return; }
+  }
+}
 static void liftDecl(const char *nm, Term *ty) {
   if (nlifts < 0) liftInit();
   for (int i = 0; i < nlifts; i++) {
@@ -780,14 +791,14 @@ static void liftDecl(const char *nm, Term *ty) {
       int up = 0; for (int q = 0; q < e->n; q++) if (e->k[q] == b) up = e->up[q];
       if (up) { Level *l = typeBinder(t->kind == K_PI ? t->u.c.a : t); if (l) rl_log(1, lv_up(lv_lean(l), up), lv_hgt(l)); if (t->kind != K_PI) break; continue; }
       if (t->kind != K_PI) { if (in) liftTerm(t, &seen); break; }
-      if (in) { Term *a = t->u.c.a; liftTerm(a->kind == K_VAR ? varTy(a) : a, &seen); }
+      if (in) { Term *a = t->u.c.a; a = a->kind == K_VAR ? varTy(a) : a; if (e->deep) { IMap s2; im_init(&s2, 64); liftDeep(a, &s2); im_free(&s2); } else liftTerm(a, &seen); }
     }
-    im_free(&seen); return;
+    im_free(&seen); if (!(i + 1 < nlifts && strcmp(lifts[i + 1].nm, e->nm) == 0)) return;
   }
 }
 static void liftValue(const char *nm, Term *v) {
   if (nlifts < 0) liftInit();
-  for (int i = 0; i < nlifts; i++) if (lifts[i].val && !lifts[i].pre && strcmp(nm, lifts[i].nm) == 0) { IMap seen; im_init(&seen, 64); liftCur = &lifts[i]; liftIn = true; liftTerm(v, &seen); liftIn = false; im_free(&seen); }
+  for (int i = 0; i < nlifts; i++) if (lifts[i].val && !lifts[i].pre && strcmp(nm, lifts[i].nm) == 0) { IMap seen; im_init(&seen, 64); liftCur = &lifts[i]; liftIn = true; if (liftCur->deep) liftDeep(v, &seen); else liftTerm(v, &seen); liftIn = false; im_free(&seen); }
 }
 /* MLCHECK_RL_SKIP=<name>,...: theorems whose proofs are not looked at (would another proof of them help?) */
 static bool proofSkipped(const char *nm) {
@@ -2290,6 +2301,14 @@ void load_module(const char *path, const char *modName) {
   rlFile = f; rl_close();
   if (rl_on && readyHead < nready) { drain(f, modName); rlFile = f; rl_close(); }
   if (expOut) { printf("  relevelled export: %ld declarations written, %ld left out\n", expWritten, expSkipped); expFileClose(); }
+  if (rl_on && rl_nunknowns() == 0) {   /* the ids once more, in a run with exports (maybeClear does not come to it) */
+    static long at = -1; if (at < 0) { const char *e = getenv("MLCHECK_RENUMBER_AT"); at = e ? atol(e) : 2000; }
+    if ((long)(nodeCounter() / 1000000u) >= at) {
+      clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); cfg.envClears++;
+      uint32_t before = nodeCounter(); renumberPerm();
+      printf("  [node ids renumbered: %u -> %u]\n", before, nodeCounter()); fflush(stdout);
+    }
+  }
   if (rl_on && getenv("MLCHECK_RL_SEEDSTAT")) printf("  unknowns in a type: 0: %ld, 1-2: %ld, 3-5: %ld, 6-10: %ld, 11-20: %ld, 21-50: %ld, 51-200: %ld, more: %ld\n", seedHist[0], seedHist[1], seedHist[2], seedHist[3], seedHist[4], seedHist[5], seedHist[6], seedHist[7]);
   if (rl_on) { extern long rlGuideTried, rlGuideRun; printf("  guided solving: %ld parts failed first, %ld solved again with a guide\n", rlGuideTried, rlGuideRun); }
   if (rl_on && getenv("MLCHECK_RL_POLY")) printf("  height polymorphism: %ld units with seed parameters, %ld where the seeded solution failed\n", rlSeeded, rlSeedFail);
