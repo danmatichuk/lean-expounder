@@ -168,10 +168,10 @@ def statement(name):
         return tm(m[2], ())
     return ps, make
 
-def bydef(name):
-    """by the equation name_def; lps: the levels of the theorem"""
+def bydef(n):
+    """by the equation n; lps: the levels of the theorem"""
     def f(lps):
-        n = name + '_def'; ps, make = statement(n); own = [p for p in lps if p + '_s' in lps]; t = make([P(p) for p in ps])
+        ps, make = statement(n); own = [p for p in lps if p + '_s' in lps]; t = make([P(p) for p in ps])
         while t[0] == 'pi': t = t[2]
         c = eqn(t)[2]
         while c[0] == 'app': c = c[1]
@@ -186,6 +186,17 @@ def bydef(name):
             return trans(l, T, c1, r, c, h, symm(l, T, c, r, d(ws)))
         return go(a, b)
     return f
+
+def unfolds(n, x):
+    """is n an equation with x at level parameters on the left"""
+    ps, make = statement(n); t = make([P(p) for p in ps])
+    while t[0] == 'pi': t = t[2]
+    try: return t[1][1][1][1] == 'Eq' and lhs(t[1][2]) == (x, True)
+    except (IndexError, TypeError): return False
+
+def lhs(c):
+    while c[0] == 'app': c = c[1]
+    return c[0] == 'const' and (c[1], all(l[0] == 'param' for l in c[2]) and len(set(c[2])) == len(c[2]))
 
 def eqn(t): return t[1][1][1][2][0], t[1][1][2], t[1][2], t[2]
 
@@ -296,7 +307,8 @@ axs = [m[1] for m in (re.match(r'\(axiom "(.*)\._stage"', l) for l in L) if m an
 for p in open(lst, encoding='utf-8'):
     t = open(p.strip(), encoding='utf-8').read()
     for x in axs:
-        if '\n(thm "%s_def" ' % x in t: T[x] = (bydef(x), x + '_def')
+        for n in (x + "_def'", x + '_def'):   # irreducible_def with a lemma name of its own: X_def'
+            if '\n(thm "%s" ' % n in t and unfolds(n, x): T[x] = (bydef(n), n); break
 O = Out(num('L'), num('E')); res = []; done = []; selfAfter = 'Cardinal.mk_congr'
 G = []
 for l in L:
@@ -313,7 +325,7 @@ for g in G:
     if not m or m[1] not in T: res += g; continue
     f, after = T[m[1]]
     keep = g[:-1]; lps = re.findall(r'"([^"]*)"', m[2])
-    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after in (m[1] + '_def', m[1] + '_congr') and m[1] != 'Module.rank' else f())))
+    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after in (m[1] + '_def', m[1] + "_def'", m[1] + '_congr') and m[1] != 'Module.rank' else f())))
 if needSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)
