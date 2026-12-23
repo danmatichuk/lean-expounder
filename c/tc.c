@@ -550,7 +550,8 @@ Term *tyOf(Term *t) {
    type slot, so this was a fifth of a check (sampled). Cleared with the caches, as the nodes it
    holds may be temporary */
 static TLS KMap ctyC; static TLS bool ctyInit = false;
-void tc_constTypeForget(void) { if (ctyInit) km_clear(&ctyC); }
+static void structSubForget(void);
+void tc_constTypeForget(void) { if (ctyInit) km_clear(&ctyC); structSubForget(); }
 Term *constType(int c, LevelList *ls) {
   if (!ctyInit) { km_init(&ctyC, 4096); ctyInit = true; }
   uint64_t v;
@@ -671,6 +672,59 @@ static Term *cardOf(Term *t) {
   Level *l = A->u.l->a; Term *c = mkConst(nC, ll_intern(&l, 1));
   return defeq(t, c) ? c : t;
 }
+typedef struct { Term **v; int n, cap; } TVec;
+static void tv_push(TVec *v, Term *x) {
+  if (v->n == v->cap) { int nc = v->cap ? 2 * v->cap : 16; Term **nv = salloc(nc * sizeof(Term *)); if (v->n) memcpy(nv, v->v, v->n * sizeof(Term *)); v->v = nv; v->cap = nc; }
+  v->v[v->n++] = x;
+}
+/* a structure's type at smaller levels, a subset of it at larger ones: the same arguments, each field's type a subset
+   of the other's (a sort field below a larger sort) with the fields before it the same; at least one not equal.
+   Rule subStage with premises: the memberships of the arguments on either side, then the fields' facts, one
+   variable each (aux). The value itself is the same tuple at both */
+static TLS KMap ssubC; static TLS bool ssubInit = false;
+static void structSubForget(void) { if (ssubInit) km_clear(&ssubC); }
+static bool levelsEq(LevelList *a, LevelList *b);
+static CDecl *structHead(Term *a, Term *b, Spine *xs, Spine *ys) {
+  if (a == b || (a->kind != K_APP && a->kind != K_CONST) || (b->kind != K_APP && b->kind != K_CONST)) return NULL;
+  Term *h = headOf(a), *g = headOf(b);
+  if (h == g || h->kind != K_CONST || g->kind != K_CONST || h->x != g->x || levelsEq(h->u.ls, g->u.ls)) return NULL;
+  CDecl *d = lookup(h->x);
+  if (!d || d->kind != C_IND || d->nctors != 1 || d->ni != 0 || d->isRec) return NULL;
+  *xs = spine(a); *ys = spine(b);
+  return xs->n == d->np && ys->n == d->np ? d : NULL;
+}
+static bool structSub(Term *wi, Term *we, int *core) {
+  size_t m = smark(); Spine xs, ys;
+  CDecl *d = structHead(wi, we, &xs, &ys);
+  if (!d) { srelease(m); return false; }
+  if (!ssubInit) { km_init(&ssubC, 256); ssubInit = true; }
+  uint64_t v; bool r = true, strict = false;
+  if (km_find(&ssubC, wi->id, we->id, &v) && (!v || !core)) { srelease(m); return v != 0; }
+  for (int j = 0; r && j < d->np; j++) r = defeq(xs.args[j], ys.args[j]);
+  IVec F = {0}; TVec aux = {0};
+  if (r) {
+    Term *a = tyOf(mkConst(d->ctors[0], xs.h->u.ls)), *b = tyOf(mkConst(d->ctors[0], ys.h->u.ls));
+    for (int j = 0; j < d->np; j++) { a = inst1(a->u.c.b, a->u.c.a, xs.args[j]); b = inst1(b->u.c.b, b->u.c.a, ys.args[j]); }
+    while (r && a->kind == K_PI && b->kind == K_PI) {
+      Term *A = varTy(a->u.c.a), *B = varTy(b->u.c.a);
+      if (defeq(A, B)) { if (core) iv_push(&F, cert_get(A, B)); }
+      else if (subtypeT(A, B)) { strict = true; if (core) iv_push(&F, subFact(A, B)); }
+      else { r = false; break; }
+      Term *x = mkVar(freshId(), A, NULL); if (core) tv_push(&aux, x);
+      a = inst1(a->u.c.b, a->u.c.a, x); b = inst1(b->u.c.b, b->u.c.a, x);
+    }
+    if (a->kind == K_PI || b->kind == K_PI) r = false;
+  }
+  r = r && strict;
+  if (r && core) {
+    IVec P = {0};
+    iv_cat(&P, constMems(xs.h, xs.args, xs.n)); iv_cat(&P, constMems(ys.h, ys.args, ys.n)); iv_cat(&P, F);
+    *core = cert_sub("subStage", wi, we, P.v, P.n, aux.v, aux.n);
+  }
+  km_insert(&ssubC, wi->id, we->id, r);
+  srelease(m);
+  return r;
+}
 bool subtypeT(Term *inf, Term *exp) {
   if (!stagesOn()) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -682,6 +736,7 @@ bool subtypeT(Term *inf, Term *exp) {
     return subtypeT(wi->u.c.b, be);
   }
   if (stageTySub(wi, we) || (wi->kind != we->kind && stageTySub(cardOf(wi), cardOf(we)))) return true;
+  if (structSub(wi, we, NULL)) return true;
   if (defeq(exp, inf)) return true;
   /* a definition of a sort or function type on either side */
   Term *ui = whnf(inf), *ue = whnf(exp);
@@ -696,7 +751,9 @@ int subFact(Term *inf, Term *exp) {
   Term *wi = whnfCore(inf), *we = whnfCore(exp);
   if (wi->kind != we->kind && (wi->kind == K_CONST || we->kind == K_CONST)) { Term *ci = cardOf(wi), *ce = cardOf(we); if (stageTySub(ci, ce)) { wi = ci; we = ce; } }
   bool st = stageTySub(wi, we);
-  if (!st && !((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
+  int sub1 = -1;
+  bool ss = !st && structSub(wi, we, NULL);
+  if (!st && !ss && !((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
     Term *ui = whnf(inf), *ue = whnf(exp);
     if ((ui->kind == K_SORT && ue->kind == K_SORT && ui != ue) || (ui->kind == K_PI && ue->kind == K_PI && ui != ue)) {
       if (defeq(exp, inf)) return eqFact(exp, inf);
@@ -706,6 +763,7 @@ int subFact(Term *inf, Term *exp) {
   if (wi == we) return eqFact(exp, inf);
   int core;
   if (st) core = cert_sub("subStage", wi, we, NULL, 0, NULL, 0);
+  else if (ss) { if (!structSub(wi, we, &sub1)) return eqFact(exp, inf); core = sub1; }
   else if (wi->kind == K_SORT) {
     if (lv_eq(wi->u.l, we->u.l)) return eqFact(exp, inf);
     core = cert_sub("subSort", wi, we, NULL, 0, NULL, 0);
@@ -1074,11 +1132,6 @@ static bool whnfCoreFinal(Term *t) {
   }
 }
 static Term *whnfStep(Term *t);
-typedef struct { Term **v; int n, cap; } TVec;
-static void tv_push(TVec *v, Term *x) {
-  if (v->n == v->cap) { int nc = v->cap ? 2 * v->cap : 16; Term **nv = salloc(nc * sizeof(Term *)); if (v->n) memcpy(nv, v->v, v->n * sizeof(Term *)); v->v = nv; v->cap = nc; }
-  v->v[v->n++] = x;
-}
 Term *whnfCore(Term *t) {
   if (whnfCoreFinal(t)) return t;
   Term *r;

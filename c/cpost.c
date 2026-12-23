@@ -303,7 +303,7 @@ enum { R_OTHER, R_SYMR, R_BIND, R_LAMR, R_INFR, R_CONVR, R_TYOFR, R_MISS, R_IOTA
 static int ruleClass(const char *r, bool eq, bool *structural) {
   *structural = !eq && (!strcmp(r, "app") || !strcmp(r, "lam") || !strcmp(r, "let") || !strcmp(r, "proj"));
   if (!strcmp(r, "missing")) return R_MISS;
-  if (eq) return !strcmp(r, "sym") ? R_SYMR : !strcmp(r, "binder") || !strcmp(r, "eta") || !strcmp(r, "subPi") || !strcmp(r, "stageEq") ? R_BIND
+  if (eq) return !strcmp(r, "sym") ? R_SYMR : !strcmp(r, "binder") || !strcmp(r, "eta") || !strcmp(r, "subPi") || !strcmp(r, "subStage") || !strcmp(r, "stageEq") ? R_BIND
     : !strcmp(r, "iota") ? R_IOTAR : !strcmp(r, "etaStruct") ? R_ESTR : R_OTHER;
   return !strcmp(r, "lam") || !strcmp(r, "pi") || !strcmp(r, "let") ? R_LAMR : !strcmp(r, "infer") || !strcmp(r, "inferu") ? R_INFR
     : !strcmp(r, "conv") || !strcmp(r, "tyconv") ? R_CONVR : !strcmp(r, "tyof") ? R_TYOFR : R_OTHER;
