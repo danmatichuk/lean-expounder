@@ -12,3 +12,4 @@ export MLCHECK_RL_POLYTHM=OAI.,_private.OAI.
 export MLCHECK_RL_POLYDEF=OAI.,_private.OAI.
 export MLCHECK_RL_WIDEFIELD=OAI.,_private.OAI.
 export MLCHECK_RL_POLYIND=OAI.,_private.OAI.
+export MLCHECK_RL_WIDESKIP=OAI.NumberTheory.ExtendedRiemannHypothesis.LocalData.EnvelopeLaw:4

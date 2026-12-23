@@ -1049,6 +1049,14 @@ static void rl_wideType(CDecl *d) {
 }
 /* MLCHECK_RL_WIDEFIELD=<prefix>,...: the statements a structure or a proposition quantifies over all types of
    (a law: forall X : Type, ...) are taken for types up to two stages higher, where that has a solution */
+/* MLCHECK_RL_WIDESKIP=<name>:<k>,...: not the k-th of them (from 0) in these declarations: an index of dependent sums,
+   each of which is a stage above its index */
+static int wideNth = 0;
+static bool wideSkip(void) {
+  int k = wideNth++;
+  for (const char *q = getenv("MLCHECK_RL_WIDESKIP"); q && *q; ) { size_t l = strcspn(q, ":"); if (q[l] != ':') break; if (strncmp(q, rlFirst, l) == 0 && (rlFirst[l] == 0 || strcmp(rlFirst + l, ".mk") == 0) && atoi(q + l + 1) == k) return true; q += l; q += strcspn(q, ","); if (*q == ',') q++; }
+  return false;
+}
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
   uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
   im_insert(seen, t->id, 1);
@@ -1059,7 +1067,7 @@ static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
     default: {
       Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
       /* not under an exists: what it gives would then be higher for whoever takes it out */
-      if (x >= 0) { if ((t->kind == K_PI || strstr(rlFirst, "._unary")) && !mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
+      if (x >= 0) { if ((t->kind == K_PI || strstr(rlFirst, "._unary")) && !wideSkip() && !mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
       else wideDeep(varTy(t->u.c.a), mark, seen);
       wideDeep(t->u.c.b, mark, seen); return; }
   }
@@ -1067,11 +1075,14 @@ static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
 static void rl_wideFields(CDecl *d) {
   const char *e = getenv("MLCHECK_RL_WIDEFIELD"); if (!e || !d->ty || !inList(e, rlFirst, false)) return;
   if (d->kind != C_CTOR && d->kind != C_DEF) return;
+  wideNth = 0;
   int nu = rl_nunknowns(); if (nu == 0) return;
   Term *r = d->ty; while (r->kind == K_PI) r = r->u.c.b;
   if (d->kind == C_DEF && !(r->kind == K_SORT && lv_lean(r->u.l)->kind == L_ZERO)) return;
   size_t m = smark();
   uint8_t *mark = salloc(nu); memset(mark, 0, nu); IMap seen; im_init_s(&seen, 64);
+  /* the types that carry one of the algebraic structures of WIDEKEEP stay, as in rl_wideType */
+  { IMap s2; im_init(&s2, 64); wideKeep(d->ty, getenv("MLCHECK_RL_WIDEKEEP"), mark, &s2); if (d->kind == C_DEF) wideKeep(d->value, getenv("MLCHECK_RL_WIDEKEEP"), mark, &s2); im_free(&s2); }
   if (d->kind == C_DEF) { Term *t = d->value; while (t->kind == K_LAM) t = t->u.c.b; wideDeep(t, mark, &seen); }
   else { int bi = 0; for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) if (bi >= d->np && !typeBinder(t->u.c.a)) { Term *a = t->u.c.a; wideDeep(a->kind == K_VAR ? varTy(a) : a, mark, &seen); } }
   srelease(m);

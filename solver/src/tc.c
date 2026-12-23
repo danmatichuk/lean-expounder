@@ -1443,7 +1443,7 @@ static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1)
 
 extern bool g_ctrace;
 static bool defeq0(Term *t, Term *s) {
-  if (g_ctrace) { char *a = term_str(7, t), *b = term_str(7, s); printf("DEFEQ %u %u  %.260s  ==  %.260s\n", t->id, s->id, a, b); free(a); free(b); }
+  if (g_ctrace) { char *a = term_str(7, t), *b = term_str(7, s); printf("DEFEQ %u %u  %.900s  ==  %.900s\n", t->id, s->id, a, b); free(a); free(b); }
   if (t == s) return true;
   if (t->kind == K_SORT && s->kind == K_SORT) return lv_eq(t->u.l, s->u.l) && ok0("sort", t, s);
   if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
@@ -1471,7 +1471,11 @@ static bool defeq0(Term *t, Term *s) {
   }
   return b;
 }
-bool defeq(Term *t, Term *s) { return defeq0(t, s); }
+bool defeq(Term *t, Term *s) {
+  if (!g_ctrace) return defeq0(t, s);
+  static int dep = 0; int d0 = dep++; bool r = defeq0(t, s); dep = d0;
+  printf("RES %d %u %u %d\n", d0, t->id, s->id, r); return r;
+}
 
 static bool binderEq_0(Term *t, Term *v1, Term *b1, Term *s, Term *v2, Term *b2);
 /* relevelling: the height constraints of a failed attempt are dropped */
@@ -2015,13 +2019,14 @@ static bool stepBoth(Term *t, Term *s) { Term *t2 = unfold(t); Term *s2 = unfold
 static bool stepL(Term *t, Term *s) { Term *t2 = unfold(t); return step(t2, s) && okVia(t, s, t2, s); }
 static bool stepR(Term *t, Term *s) { Term *s2 = unfold(s); return step(t, s2) && okVia(t, s, t, s2); }
 static bool stuck(Term *t, Term *s);
-static bool lazyDelta(Term *t, Term *s) {
+static bool lazyDelta_0(Term *t, Term *s) {
   Term *x = reduceNat(t);
   if (x) return defeq(x, s) && okVia(t, s, x, s);
   x = reduceNat(s);
   if (x) return defeq(t, x) && okVia(t, s, t, x);
   int ht, hs;
   bool dt = deltaHeight(t, &ht), ds = deltaHeight(s, &hs);
+  if (g_ctrace) { Term *a1 = headOf(t), *b1 = headOf(s); printf("LAZY %d %d %d %s %s af %d\n", ht, hs, (int)(dt * 2 + ds), a1->kind == K_CONST ? name_str(a1->x) : "-", b1->kind == K_CONST ? name_str(b1->x) : "-", dt && ds && ht == hs ? argsFirst(ht, t, s) : -1); }
   if (traceOn > 0) { traceL = t; traceR = s; traceWhy = "lazyDelta"; }
   if (!dt && !ds) return stuck(t, s);
   if (dt && !ds) return stepL(t, s);
@@ -2036,6 +2041,22 @@ static bool lazyDelta(Term *t, Term *s) {
   }
   if (argsFirst(ht, t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
   return stepBoth(t, s);
+}
+/* relevelling: two constants of the same height were unfolded together and their bodies differ. The body of an
+   abbreviation at two levels (Sum, a type made with Nat.rec) asks for equal levels where the constant itself does not
+   depend on them: its arguments are compared, and an abbreviation defined by the other constant is unfolded alone */
+static bool lazyDelta(Term *t, Term *s) {
+  if (!rl_on || cumulMode() != 1) return lazyDelta_0(t, s);
+  long rlm = rl_mark(); if (lazyDelta_0(t, s)) return true;
+  int ht, hs; if (!deltaHeight(t, &ht) || !deltaHeight(s, &hs) || ht != hs) return false;
+  rl_undo(rlm);
+  Term *h1 = headOf(t), *h2 = headOf(s);
+  if (h1->x == h2->x) return h1 != h2 && !argsFirst(ht, t, s) && sameHeadArgs(t, s);
+  Term *s2 = whnfCore(unfold(s)), *k2 = headOf(s2);
+  if (k2->kind == K_CONST && k2->x == h1->x) return step(t, s2) && okVia(t, s, t, s2);
+  Term *t2 = whnfCore(unfold(t)), *k1 = headOf(t2);
+  if (k1->kind == K_CONST && k1->x == h2->x) return step(t2, s) && okVia(t, s, t2, s);
+  return false;
 }
 static bool stuckWhnf(Term *t, Term *s);
 static bool stuck(Term *t, Term *s) {

@@ -5,7 +5,7 @@ D={}; R=[]
 for l in open(sys.argv[1],encoding='utf-8'):
     f=l.rstrip('\n').split('\t'); D[f[1]]=f[3:]
     if f[0].startswith('Bridge.GRHPort'): R.append(f[1])
-R=sys.argv[3:]
+R=[n for a in sys.argv[3:] for n in (open(a[1:],encoding='utf-8').read().split() if a[0]=='@' else [a])]
 P=set(R); st=list(R)
 while st:
     for x in D.get(st.pop(),()):

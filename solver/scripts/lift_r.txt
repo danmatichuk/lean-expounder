@@ -76,9 +76,8 @@ OAI.NumberTheory.ExtendedRiemannHypothesis.FlexPrice.mk 4 5 6 7 8 9 10 11 deep:2
 OAI.NumberTheory.ExtendedRiemannHypothesis.Price.mk 8 deep:2
 OAI.NumberTheory.ExtendedRiemannHypothesis.ColdPrice.mk 3 4 5 deep:2
 Submodule.spanRank value only Cardinal
-OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.mk 6:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.mk 6:2
 OAI.NumberTheory.ExtendedRiemannHypothesis.Mask.mk 0:1 1:1 2:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Pressure.Exchange.SimpleMask.mk 0:1
-OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Perturb.mk 6:1
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Global.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Design.mk 10:1
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Split.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Billable value deep:2
