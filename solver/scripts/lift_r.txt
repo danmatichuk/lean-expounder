@@ -81,3 +81,13 @@ OAI.NumberTheory.ExtendedRiemannHypothesis.Mask.mk 0:1 1:1 2:1
 OAI.NumberTheory.ExtendedRiemannHypothesis.Pressure.Exchange.SimpleMask.mk 0:1
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Global.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Design.mk 10:1
 _private.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Split.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Billable value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Transfer.Net.mk 8:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw.mk 3:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.VTag value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.VTag.realize deep:2
+OAI.NumberTheory.Transcendence.PeriodRelations.Score.rate_le_of_tickets deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Birth.State.mk 0:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Bits.mk 7:1 11:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PowerBound value deep:2
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceDefect.mk 10 deep:3
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.Finish.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.HasDigit value deep:1

@@ -1052,10 +1052,16 @@ static void rl_wideType(CDecl *d) {
 /* MLCHECK_RL_WIDESKIP=<name>:<k>,...: not the k-th of them (from 0) in these declarations: an index of dependent sums,
    each of which is a stage above its index */
 static int wideNth = 0;
-static bool wideSkip(void) {
+/* <name>:<k>^1: only one stage */
+static int wideUp(void) {
   int k = wideNth++;
-  for (const char *q = getenv("MLCHECK_RL_WIDESKIP"); q && *q; ) { size_t l = strcspn(q, ":"); if (q[l] != ':') break; if (strncmp(q, rlFirst, l) == 0 && (rlFirst[l] == 0 || strcmp(rlFirst + l, ".mk") == 0) && atoi(q + l + 1) == k) return true; q += l; q += strcspn(q, ","); if (*q == ',') q++; }
-  return false;
+  for (const char *q = getenv("MLCHECK_RL_WIDESKIP"); q && *q; ) {
+    size_t l = strcspn(q, ":"); if (q[l] != ':') break;
+    char *e; long n = strtol(q + l + 1, &e, 10);
+    if (strncmp(q, rlFirst, l) == 0 && (rlFirst[l] == 0 || strcmp(rlFirst + l, ".mk") == 0) && n == k) return *e == '^' ? atoi(e + 1) : 0;
+    q += l; q += strcspn(q, ","); if (*q == ',') q++;
+  }
+  return 2;
 }
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
   uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
@@ -1067,7 +1073,7 @@ static void wideDeep(Term *t, uint8_t *mark, IMap *seen) {
     default: {
       Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
       /* not under an exists: what it gives would then be higher for whoever takes it out */
-      if (x >= 0) { if ((t->kind == K_PI || strstr(rlFirst, "._unary")) && !wideSkip() && !mark[x] && !rl_seeded(x)) for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
+      if (x >= 0) { int up = t->kind == K_PI || strstr(rlFirst, "._unary") ? wideUp() : 0; if (up > 0 && !mark[x] && !rl_seeded(x)) for (; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "field"); if (ok) break; } }
       else wideDeep(varTy(t->u.c.a), mark, seen);
       wideDeep(t->u.c.b, mark, seen); return; }
   }
@@ -1207,6 +1213,9 @@ static void rl_close(void) {
         Term *t = rlAdded[i]->ty;
         int bi = 0;
         while (t->kind == K_PI && !(indFor && bi++ >= rlAdded[i]->np)) { seedTerm(t->u.c.a, &seen); t = t->u.c.b; }   /* of an inductive type its parameters only */
+        /* MLCHECK_RL_POLYFIELD=<name>,...: and the fields of these structures that are types (I : Type) */
+        if (indFor && rlAdded[i]->kind == C_CTOR && inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true))
+          for (; t->kind == K_PI; t = t->u.c.b) if (typeBinder(t->u.c.a)) seedTerm(varTy(t->u.c.a), &seen);
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
