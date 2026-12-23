@@ -1,6 +1,6 @@
-# one.sh MODULE "NAMES" [VAR=..]: the solver on what NAMES need (deps_er.tsv), up to MODULE; exports in exp_$O, output $O.out
+# one.sh MODULE "NAMES" [VAR=..]: the solver on what NAMES need (deps_e4.tsv), up to MODULE; exports in exp_$O, output $O.out
 . ./conf.sh; O=${O:-one}; M=$1; N=$2; shift 2
-python coneof.py deps_er.tsv $O.need $N > /dev/null; grep "^ImplAux" nr.txt >> $O.need
-n=$(grep -n "/$M\.\(impl\.\)\?sexp" er3.list | cut -d: -f1); head -$n er3.list > $O.list; mkdir -p exp_$O; cp src/mlcheck.exe mlc_$O.exe
+python coneof.py deps_e4.tsv $O.need $N > /dev/null; grep "^ImplAux" nr4.txt >> $O.need
+n=$(grep -n "/$M\.\(impl\.\)\?sexp" er4.list | cut -d: -f1); head -$n er4.list > $O.list; mkdir -p exp_$O; cp src/mlcheck.exe mlc_$O.exe
 env MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/$O.need MLCHECK_RL_LIFT=$PWD/lift_r.txt MLCHECK_RL_OUT=$(pwd -W)/exp_$O MLCHECK_HEAP_MB=9000 MLCHECK_OUT=$O.tsv "$@" timeout ${SECS:-500} ./mlc_$O.exe $O.list > $O.out 2>$O.err
 tail -20 $O.out | grep -a " decls, " | tail -1 | cut -c1-100; grep -a "HEIGHTS\|TIMEOUT\| FAIL\|fits" $O.out | cut -c1-300 | head -${H:-8}

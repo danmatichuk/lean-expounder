@@ -67,3 +67,9 @@ HasRankNullity.mk 2 3 only Cardinal
 HasRankNullity.rec value only Cardinal
 HasRankNullity.exists_set_linearIndependent value only Cardinal
 HasRankNullity.rank_quotient_add_rank value only Cardinal
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulHom 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulHom.eq_1 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_1 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_2 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_3 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv 0:1
