@@ -1582,6 +1582,8 @@ static bool argsFirst(int h, Term *t, Term *s) {
    holds for the types of the constructors' fields. Constructors, recursors, the quotient constants,
    theorems and axioms: every parameter, at full arity. */
 static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
+  /* the heights too: the parameters the solver adds (seeds) are in no Lean level */
+  if (l->kind == L_DUAL) { cumMark(lv_lean(l), lps, n, bad); cumMark(lv_hgt(l), lps, n, bad); return; }
   size_t m = smark();
   int *ps = NULL; int k = lv_params(l, &ps);   /* in scratch */
   for (int i = 0; i < k; i++) for (int j = 0; j < n; j++) if (ps[i] == lps[j]) bad[j] = 1;

@@ -30,4 +30,11 @@ subprocess.run([sys.executable, 'deps4.py', od, nd] + list(used.values()), check
 mods = {os.path.basename(p)[:-5] for p in used.values()}
 need = [l.rstrip('\n') for l in open(on, encoding='utf-8')]; have = set(need)
 add = [r[1] for r in (l.rstrip('\n').split('\t') for l in open(nd, encoding='utf-8')) if r[0] in mods and r[2] in ('def', 'thm', 'opaque', 'axiom') and r[1] not in have]
+D = {}
+for l in open(nd, encoding='utf-8'):
+    r = l.rstrip('\n').split('\t'); D[r[1]] = r[3:]
+S = set(need) | set(add); todo = list(S)   # what the new proofs use of the old modules, to the end
+while todo:
+    for x in D.get(todo.pop(), ()):
+        if x in D and x not in S: S.add(x); add.append(x); todo.append(x)
 open(nn, 'w', encoding='utf-8', newline='\n').write('\n'.join(need + add) + '\n'); print('needed +', len(add), add[:12])
