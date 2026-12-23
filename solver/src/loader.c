@@ -1035,8 +1035,9 @@ static void rl_wideType(CDecl *d) {
   for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) {
     if (d->kind == C_CTOR && bi >= d->np) break;
     Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
-    if (x < 0 || mark[x]) continue;
-    for (int up = 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "type"); if (ok) break; }
+    if (x < 0 || mark[x] || rl_seeded(x)) continue;   /* a seed is free as it is: a raise would only put a floor under it */
+    /* MLCHECK_RL_WIDEONE=<prefix>,...: by one level at most, where declarations meet in one proof */
+    for (int up = inList(getenv("MLCHECK_RL_WIDEONE"), rlFirst, false) ? 1 : 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "type"); if (ok) break; }
   }
   srelease(m);
 }
@@ -1136,7 +1137,13 @@ static void rl_close(void) {
   static const char *pf; static int pfi = 0; if (!pfi) { pfi = 1; pf = getenv("MLCHECK_RL_POLYFOR"); if (pf && maxSeeds > 48) maxSeeds = 48; }
   bool named = false;
   if (pf) for (const char *q = pf; *q && !named; ) { size_t l = strcspn(q, ","); const char *nm = rlFirst; if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || nm[l] == '.')) named = true; q += l; if (*q == ',') q++; }
-  if ((poly || named) && nrlAdded > 0) {
+  /* MLCHECK_RL_POLYTHM=<prefix>,...: the theorems of these prefixes alone, all their free heights (as MLCHECK_RL_POLY=thm) */
+  bool thmFor = false;
+  if (!named && !poly && nrlAdded == 1 && rlAdded[0]->kind == C_THM) thmFor = inList(getenv("MLCHECK_RL_POLYTHM"), rlFirst, false);
+  /* MLCHECK_RL_POLYDEF=<prefix>,...: the same for the plain definitions of these prefixes */
+  bool defFor = !named && !poly && !rlGroup && nrlAdded == 1 && rlAdded[0]->kind == C_DEF && inList(getenv("MLCHECK_RL_POLYDEF"), rlFirst, false);
+  if (defFor) thmFor = true;
+  if ((poly || named || thmFor) && nrlAdded > 0) {
     bool ok = true;
     for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
     /* MLCHECK_RL_POLY=thm: theorems only. Their constants occur in proofs, not in types, so the seeds of one
@@ -1179,6 +1186,7 @@ static void rl_close(void) {
   else if (cfg.verbose) printf("    %s: heights ok (%d unknowns, %ld constraints)\n", rlFirst, rl_nunknowns(), rl_nconstraints());
   str_free(&rep);
   { static int ss = -1; if (ss < 0) ss = getenv("MLCHECK_RL_SEEDSTAT") ? 1 : 0; if (ss) for (int i = 0; i < nrlAdded; i++) seedStat(rlAdded[i]); }
+  if (!bad && thmFor && ns > 0) rl_wideType(rlAdded[0]);   /* what is bounded, hence no seed */
   if (!bad && ns > 0) {
     /* the seeds: level parameters, after its own, of each declaration of the unit that mentions them; an
        inductive type and its constructors agree, a recursor has theirs and its own */

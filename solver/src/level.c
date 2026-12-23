@@ -851,6 +851,7 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
   if (n == 0) { free(seedOf); seedOf = NULL; nseedOf = 0; }
   return n;
 }
+bool rl_seeded(int u) { return seedOf && u < nseedOf && seedOf[u] >= 0; }
 static uint64_t paramMask(Level *h, const int *seeds, int ns) {
   if (!h->hp) return 0;
   switch (h->kind) {
@@ -1129,8 +1130,10 @@ bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred) {
   }
   for (int i = 0; i < cn.n; i++) if (cn.v[i].p != -1 || cn.v[i].k > 0) nf_add(&sol[x], cn.v[i].p, cn.v[i].k);
   free(cn.v);
-  bool ok = !rl_fix();
-  if (ok) ok = rl_check(NULL, false) == 0;
+  bool ok = !rl_fix(); static int wd = -1; if (wd < 0) wd = getenv("MLCHECK_RL_WDEBUG") ? 1 : 0;
+  if (!ok && wd) printf("        grows without bound\n");
+  if (ok) { Str why; str_init(&why); ok = rl_check(wd ? &why : NULL, false) == 0; if (!ok && wd) printf("        because%s\n", why.s ? why.s : ""); str_free(&why); }
+  if (ok && wd) for (int u = 0; u < nunk; u++) if (u != x && keep[u] && !nf_same(&save[u], &sol[u])) printf("        a kept level %d moves\n", u);
   if (ok) for (int u = 0; u < nunk && ok; u++) if (u != x && keep[u] && !nf_same(&save[u], &sol[u])) ok = false;
   if (ok) { for (int u = 0; u < nunk; u++) free(save[u].v); free(save); return true; }
   for (int u = 0; u < nunk; u++) { free(sol[u].v); sol[u] = save[u]; }
