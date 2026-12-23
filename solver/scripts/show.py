@@ -23,6 +23,7 @@ def sh(i):
         while E[a].startswith('app '): a,b=map(int,E[a].split()[1:]); xs.append(sh(b))
         return '('+sh(a)+' '+' '.join(xs[::-1])+')'
     if k in('lam','pi'): a,b=map(int,r.split()[:2]); return '('+k+' '+sh(a)+'. '+sh(b)+')'
+    if k=='let': a,b,c=map(int,r.split()[:3]); return '(let '+sh(a)+' := '+sh(b)+' in '+sh(c)+')'
     if k=='proj': q=r.rsplit(' ',1); return sh(int(q[1]))+'.'+q[0].split()[-1]
     return k+' '+r
 for m in re.finditer(r'^\((\w+) "'+re.escape(sys.argv[2])+r'" (\([^)]*\)) (\d+)(?: (\d+))?',s,re.M):

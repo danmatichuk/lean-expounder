@@ -1029,6 +1029,16 @@ static void wideKeep(Term *t, const char *e, uint8_t *mark, IMap *seen) {
   }
 }
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen);
+/* MLCHECK_RL_WIDENOT=<name>:<k>,...: not the k-th binder (from 0) of this declaration, where a proof needs it at the
+   level of its own type */
+static bool wideNot(int bi) {
+  for (const char *q = getenv("MLCHECK_RL_WIDENOT"); q && *q; ) {
+    size_t l = strcspn(q, ":"); if (q[l] != ':') break;
+    if (strncmp(q, rlFirst, l) == 0 && rlFirst[l] == 0 && atoi(q + l + 1) == bi) return true;
+    q += l; q += strcspn(q, ","); if (*q == ',') q++;
+  }
+  return false;
+}
 static void rl_wideType(CDecl *d) {
   const char *e = getenv("MLCHECK_RL_WIDETYPE"); if (!e || !d->ty || !inList(e, rlFirst, false)) return;
   int nu = rl_nunknowns(); if (nu == 0) return;
@@ -1042,7 +1052,7 @@ static void rl_wideType(CDecl *d) {
     /* a recursion over several arguments: they are packed in one, their types are in its pairs */
     if (strstr(rlFirst, "._unary") && !typeBinder(t->u.c.a)) { Term *a = t->u.c.a; IMap s2; im_init(&s2, 64); wideDeep(a->kind == K_VAR ? varTy(a) : a, mark, &s2); im_free(&s2); continue; }
     Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
-    if (x < 0 || mark[x] || rl_seeded(x)) continue;   /* a seed is free as it is: a raise would only put a floor under it */
+    if (x < 0 || mark[x] || rl_seeded(x) || wideNot(bi)) continue;   /* a seed is free as it is: a raise would only put a floor under it */
     /* MLCHECK_RL_WIDEONE=<prefix>,...: by one level at most, where declarations meet in one proof */
     for (int up = inList(getenv("MLCHECK_RL_WIDEONE"), rlFirst, false) ? 1 : 2; up > 0; up--) { Level *c = lv_up(lv_lean(l), up); bool ok = rl_try_raise(x, c, mark, false); w_report(x, c, ok, "type"); if (ok) break; }
   }
