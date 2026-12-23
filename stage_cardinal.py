@@ -188,14 +188,16 @@ def bydef(n):
     return f
 
 def unfolds(n, x):
-    """is n an equation with x at level parameters on the left"""
+    """is n an equation with x at level parameters and variables on the left"""
     ps, make = statement(n); t = make([P(p) for p in ps])
     while t[0] == 'pi': t = t[2]
     try: return t[1][1][1][1] == 'Eq' and lhs(t[1][2]) == (x, True)
     except (IndexError, TypeError): return False
 
 def lhs(c):
-    while c[0] == 'app': c = c[1]
+    while c[0] == 'app':
+        if not isinstance(c[2], V): return False
+        c = c[1]
     return c[0] == 'const' and (c[1], all(l[0] == 'param' for l in c[2]) and len(set(c[2])) == len(c[2]))
 
 def eqn(t): return t[1][1][1][2][0], t[1][1][2], t[1][2], t[2]
