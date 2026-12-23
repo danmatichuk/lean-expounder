@@ -789,6 +789,7 @@ static OutKind body(DeclCtx *c) {
     Term *t = convType(f, (int)l[3]->i);
     Term *value = conv(f, (int)l[4]->i, NULL);
     if (subtypeT(tyOf(value), t)) {
+      { extern void wrap_def(const char *, int *, int, Term *); wrap_def(c->name, c->lps, c->nlps, value); }
       certValue(c->name, "def", c->lps, c->nlps, t, value);
       CDecl *d = newDecl(C_DEF); d->value = value; d->height = hintHeight(l[5]);
       add(c->name, c->lps, c->nlps, t, d);
