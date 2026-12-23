@@ -652,7 +652,7 @@ bool tc_occurs(Term *v, Term *t) {
 /* inf, the type a term has, is a subset of the type exp it is used at */
 /* Cardinal, Ordinal at a lower stage: a subset, by a theorem of the Isabelle side (rule subStage) */
 static bool stageTySub(Term *a, Term *b) {
-  return a->kind == K_CONST && b->kind == K_CONST && a->x == b->x && a != b && stage_isTy(a->x) && a->u.ls->n == 1 && b->u.ls->n == 1 && lv_leq(a->u.ls->l[0], b->u.ls->l[0]);
+  return a->kind == K_CONST && b->kind == K_CONST && a->x == b->x && a != b && stage_isTy(a->x) && a->u.ls->n == 1 && b->u.ls->n == 1 && lv_leq(a->u.ls->l[0], b->u.ls->l[0]) && !lv_eq(a->u.ls->l[0], b->u.ls->l[0]);
 }
 bool subtypeT(Term *inf, Term *exp) {
   if (!stagesOn()) return defeq(exp, inf);
@@ -1145,12 +1145,33 @@ static Term *ctorAt(Term *m, LevelList *ls, int off) {
   srelease(mk_);
   return r;
 }
+/* the class of a type among those of a larger level (Sort of the same, by Cardinal.isEquivalent): by the theorem
+   Cardinal.mk._stage, which speaks of Cardinal.mk, so through that. tr: the steps after m; m itself if it is not one */
+static Term *cardAt(Term *m, Term *A, TVec *tr) {
+  static int nMk = -1; if (nMk < 0) nMk = name_intern("Cardinal.mk");
+  CDecl *d = lookup(nMk);
+  if (!stagesOn() || !(cert_on || stage_need()) || !d || d->nlps != 1) return m;
+  size_t mk_ = smark();
+  Spine s = spine(m); Term *r = m, *A1 = whnf(s.args[0]), *A2 = whnf(A);
+  if (A1->kind == K_SORT && A2->kind == K_SORT && !lv_eq(A1->u.l, A2->u.l)) {
+    Level *l1 = A1->u.l->kind == L_SUCC ? A1->u.l->a : NULL, *l2 = A2->u.l->kind == L_SUCC ? A2->u.l->a : NULL;
+    if (l1 && l2) {
+      Term *c1 = mkApp(mkConst(nMk, ll_intern(&l1, 1)), s.args[2]), *c2 = mkApp(mkConst(nMk, ll_intern(&l2, 1)), s.args[2]);
+      if (defeq(m, c1) && defeq(c1, c2)) { r = whnf(c2); tv_push(tr, c1); tv_push(tr, c2); tv_push(tr, r); }
+    }
+  }
+  srelease(mk_);
+  return r;
+}
 static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
   if (n <= qi) return NULL;
-  Term *m1 = whnf(args[qi]), *m0 = m1;
+  Term *m1 = whnf(args[qi]), *m0 = m1; TVec ca = {0};
   size_t mk_ = smark();
   Spine s = spine(m0);
-  if (qi >= 2 && s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) { m0 = ctorAt(m1, f->u.ls, 0); s = spine(m0); }
+  if (qi >= 2 && s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) {
+    if ((cert_on || stage_need()) && !defeq(args[0], s.args[0])) { m0 = cardAt(m1, args[0], &ca); if (m0 != m1) s = spine(m0); }
+    if (m0 == m1) { m0 = ctorAt(m1, f->u.ls, 0); s = spine(m0); }
+  }
   Term *r = NULL;
   /* for the certificate, Quot.mk's type and relation are the eliminator's up to conversion: the
      model's quotient takes its relation through a choice, so the equations are part of the fact */
@@ -1162,8 +1183,9 @@ static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
          Quot.mk's, then the equations of its type and relation to the eliminator's: the model's
          lemma (quotlift_iota) takes them */
       IVec P = {0};
-      Term *ch[3] = {args[qi], m1, m0};
-      iv_push(&P, cert_chain(ch, 3));
+      TVec ch = {0}; tv_push(&ch, args[qi]); tv_push(&ch, m1);
+      if (ca.n) for (int j = 0; j < ca.n; j++) tv_push(&ch, ca.v[j]); else tv_push(&ch, m0);
+      iv_push(&P, cert_chain(ch.v, ch.n));
       iv_cat(&P, constMems(f, args, qi));
       iv_cat(&P, constMems(s.h, s.args, s.n));
       if (qi >= 2) { iv_push(&P, cert_get(args[0], s.args[0])); iv_push(&P, cert_get(args[1], s.args[1])); }
