@@ -2247,8 +2247,20 @@ static bool lazyDelta(Term *t, Term *s) {
   if (!dt && ds) { Term *t2 = unfoldProjApp(t); if (t2) return step(t2, s) && okVia(t, s, t2, s); return stepR(t, s); }
   if (ht < hs) return stepR(t, s);
   if (hs < ht) return stepL(t, s);
-  if (argsFirst(ht, t, s)) return sameHeadArgs(t, s) || stepBoth(t, s);
-  return stepBoth(t, s);
+  bool af = argsFirst(ht, t, s);
+  if (af && sameHeadArgs(t, s)) return true;
+  if (stepBoth(t, s)) return true;
+  if (!stagesOn()) return false;
+  /* stages: two constants of the same height, unfolded together, and their bodies differ. The body of an abbreviation
+     at two levels (Sum, a type made with Nat.rec) can ask for equal levels where the constant itself does not depend
+     on them: its arguments are compared, and an abbreviation defined by the other constant is unfolded alone */
+  Term *h1 = headOf(t), *h2 = headOf(s);
+  if (h1->x == h2->x) return h1 != h2 && !af && sameHeadArgs(t, s);
+  Term *s1 = unfold(s), *s2 = whnfCore(s1), *k2 = headOf(s2);
+  if (k2->kind == K_CONST && k2->x == h1->x) return step(t, s1) && okVia(t, s, t, s1);
+  Term *t1 = unfold(t), *t2 = whnfCore(t1), *k1 = headOf(t2);
+  if (k1->kind == K_CONST && k1->x == h2->x) return step(t1, s) && okVia(t, s, t1, s);
+  return false;
 }
 /* Lean's try_unfold_proj_app: a projection application (its head a projection) reduced with
    whnfCore, projections by whnf; NULL if that changes nothing. MLCHECK_PROJ_FIRST=0: off */
