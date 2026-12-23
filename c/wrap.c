@@ -9,7 +9,7 @@ static long nE, nL, total;
 static KMap memo; static IMap lmemo; static Str buf; static const char *dn; static int *dl, dnl, kAux; static bool bad;
 typedef struct { Term *a, *dom; int k; Term **vs; int n; } Aux;
 static Aux *aux; static int naux, capaux;
-static char **txt; static int *txtN; static uint32_t txtCap;   /* the text of nodes made, for sharing */
+static char **txt; static int *txtN; static uint32_t txtCap, *txU; static bool letHit;   /* the text of nodes made, for sharing */
 static void nm(Str *b, const char *s) {
   bool ok = true; for (const char *p = s; *p; p++) if ((unsigned char)*p < 32 || (unsigned char)*p > 126 || *p == '"' || *p == '\\') ok = false;
   if (ok) { str_addf(b, "\"%s\"", s); return; }
@@ -31,7 +31,7 @@ static int put(Str *b) {
   uint32_t h = 5381; for (size_t i = 0; i < b->n; i++) h = h * 33 + (unsigned char)b->s[i];
   for (h &= txtCap - 1; txt[h]; h = (h + 1) & (txtCap - 1)) if (!strcmp(txt[h], b->s)) { str_free(b); return txtN[h]; }
   if (nE * 2 > (long)txtCap) { bad = true; str_free(b); return 0; }
-  txt[h] = xstrdup(b->s); txtN[h] = (int)nE;
+  txt[h] = xstrdup(b->s); txtN[h] = (int)nE; txU[nE] = h;
   str_addf(&buf, "(E %%E%ld %s)\n", nE, b->s); str_free(b); return (int)nE++;
 }
 static int put2(const char *r, int a, int c) { Str b; str_init(&b); str_addf(&b, "%s %%E%d %%E%d", r, a, c); return put(&b); }
@@ -40,7 +40,7 @@ static WCtx *find(WCtx *c, int32_t i) { for (; c; c = c->up) if (varId(c->v) == 
 /* the variables of ids i with those of their types, in the order of the context (outermost first) */
 static bool close1(WCtx *c, const Fvs *s, Term **vs, int *n) {
   for (int k = 0; k < fvs_len(s); k++) {
-    WCtx *x = find(c, s->v[k]); if (!x || x->v->u.c.b) return false;
+    WCtx *x = find(c, s->v[k]); if (!x) return false; if (x->v->u.c.b) { letHit = true; return false; }
     bool have = false; for (int j = 0; j < *n; j++) if (vs[j] == x->v) have = true;
     if (have) continue;
     if (!close1(x->up, varTy(x->v)->fvs, vs, n)) return false;
@@ -102,14 +102,40 @@ static int pr(Term *t, WCtx *c) {
   km_insert(&memo, t->id, h, r);
   return r;
 }
+/* t with its lets put in: a proof under a let can depend on the value, so that its theorem cannot be over the variable */
+static IMap zm;
+static Term *zeta(Term *t) {
+  uint64_t v; tick();
+  if (im_find(&zm, (uint64_t)t->id, &v)) return (Term *)(uintptr_t)v;
+  Term *r = t;
+  switch (t->kind) {
+    case K_APP: r = mkApp(zeta(t->u.c.a), zeta(t->u.c.b)); break;
+    case K_PROJ: r = mkProj(t->u.pj.s, t->x, zeta(t->u.pj.e)); break;
+    case K_LET: r = zeta(inst1(t->u.c.b, t->u.c.a, varVal(t->u.c.a))); break;
+    case K_LAM: case K_PI: {
+      Term *x = t->u.c.a, *ty = zeta(varTy(x)), *b = t->u.c.b;
+      if (ty != varTy(x)) { Term *y = mkVar(varId(x), ty, NULL); b = inst1(b, x, y); x = y; }
+      b = zeta(b); r = t->kind == K_LAM ? mkLam(x, b) : mkPi(x, b); break;
+    }
+    default: break;
+  }
+  im_insert(&zm, (uint64_t)t->id, (uint64_t)(uintptr_t)r); return r;
+}
+static int kFirst;
+static void start(void) {
+  kAux = kFirst; bad = letHit = false; nL = 0; for (int k = 0; k < naux; k++) free(aux[k].vs); naux = 0; km_clear(&memo); im_clear(&lmemo); str_free(&buf); str_init(&buf);
+  for (long i = 0; i < nE; i++) { free(txt[txU[i]]); txt[txU[i]] = NULL; }
+  nE = 0;
+}
 void wrap_def(const char *name, int *lps, int nlps, Term *value) {
-  if (on < 0) { const char *p = getenv("MLCHECK_WRAP"); on = p != NULL; if (on) { out = fopen(p, "wb"); km_init(&memo, 4096); im_init(&lmemo, 256); txtCap = 1 << 22; txt = xcalloc(txtCap, sizeof *txt); txtN = xcalloc(txtCap, sizeof *txtN); } }
+  if (on < 0) { const char *p = getenv("MLCHECK_WRAP"); on = p != NULL; if (on) { out = fopen(p, "wb"); km_init(&memo, 4096); im_init(&lmemo, 256); txtCap = 1 << 22; txt = xcalloc(txtCap, sizeof *txt); txtN = xcalloc(txtCap, sizeof *txtN); txU = xcalloc(txtCap, sizeof *txU); } }
   if (!on || !strncmp(name, "Impl", 4)) return;
-  dn = name; dl = lps; dnl = nlps; kAux = 0; bad = false; nE = nL = 0; naux = 0; km_clear(&memo); im_clear(&lmemo); str_init(&buf);
-  for (uint32_t i = 0; i < txtCap; i++) if (txt[i]) { free(txt[i]); txt[i] = NULL; }
-  int r = pr(value, NULL);
-  if (!bad && kAux) { fprintf(out, "D %s\n%sV %d\n", name, buf.s, r); fflush(out); total += kAux; }
+  dn = name; dl = lps; dnl = nlps;
+  /* a further round: the numbers after those of the theorems it has */
+  for (kFirst = 0;; kFirst++) { char q[2048]; snprintf(q, sizeof q, "%s._wp_%d", dn, kFirst); if (!lookup(name_intern(q))) break; }
+  start(); int r = pr(value, NULL);
+  if (letHit) { if (!zm.cap) im_init(&zm, 256); im_clear(&zm); start(); r = pr(zeta(value), NULL); printf("  wrap: %s without its lets, %d theorems\n", name, naux); }
+  if (!bad && naux) { fprintf(out, "D %s\n%sV %d\n", name, buf.s, r); fflush(out); total += naux; }
   if (bad) printf("  wrap: %s left as it is\n", name);
-  for (int k = 0; k < naux; k++) free(aux[k].vs);
-  str_free(&buf);
+  start();
 }
