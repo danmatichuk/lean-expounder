@@ -108,7 +108,7 @@ typedef struct {
   size_t workerResetBytes, heapGate;
   bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
-  int argsRule;            /* 0 table, 1 lean, 2 all */
+  int argsRule;            /* 0 table, 1 lean, 2 all, 3 near */
   int errDepth;
   long certNatUnfold;
   long clears, envClears, retried, retryFail, stackStops, nodeStops, bigNatStops, heapStops;
