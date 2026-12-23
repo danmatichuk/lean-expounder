@@ -18,6 +18,15 @@
    only constants whose theorem has come are compared at different levels. */
 #include "mlc.h"
 
+/* a list of names, separated by commas; @file: from that file (the environment does not keep every character) */
+static const char *envNames(const char *v) {
+  const char *e = getenv(v); if (!e || *e != '@') return e;
+  FILE *f = fopen(e + 1, "rb"); if (!f) { fprintf(stderr, "%s: no file %s\n", v, e + 1); exit(2); }
+  fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
+  char *b = xmalloc(n + 1); n = (long)fread(b, 1, n, f); b[n] = 0; fclose(f);
+  while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == '\r')) b[--n] = 0;
+  return b;
+}
 static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
   size_t m = smark();
   int *ps = NULL; int k = lv_params(l, &ps);   /* in scratch */
@@ -134,19 +143,19 @@ static bool nameIn(const char *q, const char *nm, bool exact) {
 /* MLCHECK_CUM_STAGETY=<names>: types whose sets grow with the stage as the sorts do (Cardinal: with quotient
    representatives of least rank, qmk_stage and quotS_stage in CIC_Quot.thy): a subset where an inferred type
    meets the expected one, different types elsewhere */
-static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
+static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
 /* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
    arguments are there: the same at every stage. Not functions, instances or statements */
 static bool stageVal(CDecl *d) {
   /* MLCHECK_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
      (Module.rank: a supremum of cardinals bounded by the module's) */
-  static const char *same; static int j = 0; if (!j) { j = 1; same = getenv("MLCHECK_CUM_SAME"); }
+  static const char *same; static int j = 0; if (!j) { j = 1; same = envNames("MLCHECK_CUM_SAME"); }
   if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
   /* MLCHECK_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
      ordinals of a stage); the analysis of definitions is right for them */
-  static const char *no; static int k = 0; if (!k) { k = 1; no = getenv("MLCHECK_CUM_NOT"); }
+  static const char *no; static int k = 0; if (!k) { k = 1; no = envNames("MLCHECK_CUM_NOT"); }
   if (no && d->selfName >= 0 && nameIn(no, name_str(d->selfName), true)) return false;
-  static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_CUM_STAGEVAL"); }
+  static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
   while (t->kind == K_APP) t = t->u.c.a;
