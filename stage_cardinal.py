@@ -252,6 +252,24 @@ def finrank():
         return chain(one, N, fr(r, m, x), (App(tn, la), symm(one, N, App(tn, la), fr(r, m, x), h)), (fr(r2, m2, x), k))
     return tele(r, m, pf)
 
+def about_mk():
+    """what the proof of Cardinal.mk._stage in Isabelle (Sem_Stage, card_stage) takes from the checker: Cardinal and
+    Cardinal.mk are the quotient and its map, the relation is the same at two levels, and it is an equivalence"""
+    u = P('u'); w = M(u, P('u_s')); T = Type(u); two = S(S(u)); inst = C('Cardinal.isEquivalent', u); Pr = Sort(Z)
+    r = lambda k: App(C('Setoid.r', S(S(k))), Type(k), C('Cardinal.isEquivalent', k))
+    all2 = lambda b, f: b(T, lambda x: b(T, lambda y: f(x, y)))
+    eqv = App(C('Setoid.iseqv', two), T, inst); R = App(r(u))
+    rel = lambda x, y: App(r(u), x, y)
+    return [('Cardinal._quot', ('u',), Eq(S(two), Sort(two), Card(u), App(C('Quot', two), T, r(u))), refl(S(two), Sort(two), Card(u))),
+        ('Cardinal.mk._quot', ('u',), Pi(T, lambda x: Eq(two, Card(u), mk(u, x), App(C('Quot.mk', two), T, r(u), x))),
+            Lam(T, lambda x: refl(two, Card(u), mk(u, x)))),
+        ('Cardinal.isEquivalent._stage2', ('u', 'u_s'), all2(Pi, lambda x, y: Eq(S(Z), Pr, rel(x, y), App(r(w), x, y))),
+            all2(Lam, lambda x, y: refl(S(Z), Pr, rel(x, y)))),
+        ('Cardinal.isEquivalent._symm', ('u',), all2(Pi, lambda x, y: Pi(rel(x, y), lambda _: rel(y, x))),
+            all2(Lam, lambda x, y: App(C('Equivalence.symm', two), T, r(u), eqv, x, y))),
+        ('Cardinal.isEquivalent._trans', ('u',), all2(Pi, lambda x, y: Pi(T, lambda z: Pi(rel(x, y), lambda _: Pi(rel(y, z), lambda _: rel(x, z))))),
+            all2(Lam, lambda x, y: Lam(T, lambda z: App(C('Equivalence.trans', two), T, r(u), eqv, x, y, z))))]
+
 # the constant: its proof, the theorem it is put after
 T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (aleph0, 'Cardinal.lift_aleph0'),
      'Cardinal.instMul.mul_op': (op2('Cardinal.instMul.mul_op', 'Cardinal.lift_mul'), 'Cardinal.lift_mul'),
@@ -290,6 +308,8 @@ for g in G:
 if needSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)
+if any('(axiom "Cardinal.mk._stage"' in g[-1] for g in G):
+    res = sum((emit('Cardinal.mk', *x) for x in about_mk()), []) + res
 for n, keep, e in sorted(last, key=lambda x: order.index(x[0])):
     res.append(e[0]); res += (keep[1:] if keep else []) + e[1:]; done.append(n)
 open(out, 'w', encoding='utf-8', newline='\n').write('\n'.join(res) + '\n')

@@ -654,6 +654,16 @@ bool tc_occurs(Term *v, Term *t) {
 static bool stageTySub(Term *a, Term *b) {
   return a->kind == K_CONST && b->kind == K_CONST && a->x == b->x && a != b && stage_isTy(a->x) && a->u.ls->n == 1 && b->u.ls->n == 1 && lv_leq(a->u.ls->l[0], b->u.ls->l[0]) && !lv_eq(a->u.ls->l[0], b->u.ls->l[0]);
 }
+/* Quotient (Sort (l+1)) Cardinal.isEquivalent, written out: Cardinal.{l}; other terms as they are */
+static Term *cardOf(Term *t) {
+  static int nC = -1, nQ, nQt; if (nC < 0) { nQ = name_intern("Quot"); nQt = name_intern("Quotient"); nC = name_intern("Cardinal"); }
+  Spine s = spine(t);
+  if (s.h->kind != K_CONST || (s.h->x != nQ && s.h->x != nQt) || s.n != 2 || !stage_isTy(nC)) return t;
+  CDecl *d = lookup(nC); Term *A = whnf(s.args[0]);
+  if (!d || d->nlps != 1 || A->kind != K_SORT || A->u.l->kind != L_SUCC) return t;
+  Level *l = A->u.l->a; Term *c = mkConst(nC, ll_intern(&l, 1));
+  return defeq(t, c) ? c : t;
+}
 bool subtypeT(Term *inf, Term *exp) {
   if (!stagesOn()) return defeq(exp, inf);
   if (inf == exp) return true;
@@ -664,7 +674,7 @@ bool subtypeT(Term *inf, Term *exp) {
     Term *be = we->u.c.a == wi->u.c.a ? we->u.c.b : inst1(we->u.c.b, we->u.c.a, wi->u.c.a);
     return subtypeT(wi->u.c.b, be);
   }
-  if (stageTySub(wi, we)) return true;
+  if (stageTySub(wi, we) || (wi->kind != we->kind && stageTySub(cardOf(wi), cardOf(we)))) return true;
   if (defeq(exp, inf)) return true;
   /* a definition of a sort or function type on either side */
   Term *ui = whnf(inf), *ue = whnf(exp);
@@ -677,6 +687,7 @@ int subFact(Term *inf, Term *exp) {
   int i;
   if (cert_find(exp, inf, &i) || cert_findSub(inf, exp, &i)) return i;
   Term *wi = whnfCore(inf), *we = whnfCore(exp);
+  if (wi->kind != we->kind && (wi->kind == K_CONST || we->kind == K_CONST)) { Term *ci = cardOf(wi), *ce = cardOf(we); if (stageTySub(ci, ce)) { wi = ci; we = ce; } }
   bool st = stageTySub(wi, we);
   if (!st && !((wi->kind == K_SORT && we->kind == K_SORT) || (wi->kind == K_PI && we->kind == K_PI))) {
     Term *ui = whnf(inf), *ue = whnf(exp);
@@ -1152,15 +1163,17 @@ static Term *cardAt(Term *m, Term *A, TVec *tr) {
   CDecl *d = lookup(nMk);
   if (!stagesOn() || !(cert_on || stage_need()) || !d || d->nlps != 1) return m;
   size_t mk_ = smark();
-  Spine s = spine(m); Term *r = m, *A1 = whnf(s.args[0]), *A2 = whnf(A);
+  Spine s = spine(m); Term *r = m, *A1 = whnf(s.args[0]), *A2 = whnf(A), *c1 = NULL, *c2 = NULL;
   if (A1->kind == K_SORT && A2->kind == K_SORT && !lv_eq(A1->u.l, A2->u.l)) {
     Level *l1 = A1->u.l->kind == L_SUCC ? A1->u.l->a : NULL, *l2 = A2->u.l->kind == L_SUCC ? A2->u.l->a : NULL;
     if (l1 && l2) {
-      Term *c1 = mkApp(mkConst(nMk, ll_intern(&l1, 1)), s.args[2]), *c2 = mkApp(mkConst(nMk, ll_intern(&l2, 1)), s.args[2]);
-      if (defeq(m, c1) && defeq(c1, c2)) { r = whnf(c2); tv_push(tr, c1); tv_push(tr, c2); tv_push(tr, r); }
+      c1 = mkApp(mkConst(nMk, ll_intern(&l1, 1)), s.args[2]); c2 = mkApp(mkConst(nMk, ll_intern(&l2, 1)), s.args[2]);
+      if (defeq(m, c1) && defeq(c1, c2)) r = whnf(c2);
     }
   }
   srelease(mk_);
+  /* tr is in the scratch space: only now */
+  if (r != m) { tv_push(tr, c1); tv_push(tr, c2); tv_push(tr, r); }
   return r;
 }
 static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
