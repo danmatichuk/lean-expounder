@@ -2382,3 +2382,23 @@ static bool stuckWhnf(Term *t, Term *s) {
   return appEq(t, s) || stageRecEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
          natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
 }
+
+/* MLCHECK_WHY: where two terms that should be equal differ: the first argument that does, or the two sides unfolded */
+void tc_why(Term *a, Term *b, int d) {
+  if (d > 60 || a == b || defeq(a, b)) return;
+  char *x = term_str(5, a), *y = term_str(5, b); printf("[why %d] %.600s\n     /= %.600s\n", d, x, y); free(x); free(y);
+  Term *a0 = a, *b0 = b; int na = 0, nb = 0;
+  for (; a0->kind == K_APP; a0 = a0->u.c.a) na++;
+  for (; b0->kind == K_APP; b0 = b0->u.c.a) nb++;
+  if (na == nb && na > 0 && a0->kind == b0->kind && (a0->kind == K_CONST ? a0->x == b0->x : defeq(a0, b0))) {
+    if (a0 != b0) { x = term_str(3, a0); y = term_str(3, b0); printf("     heads %s / %s\n", x, y); free(x); free(y); }
+    Term *p = a, *q = b; Term *fa = NULL, *fb = NULL; int k = 0, i = na;
+    for (; p->kind == K_APP; p = p->u.c.a, q = q->u.c.a) { i--; if (!defeq(p->u.c.b, q->u.c.b)) { fa = p->u.c.b; fb = q->u.c.b; k = i; } }
+    if (fa) { printf("     argument %d\n", k); tc_why(fa, fb, d + 1); return; }
+  }
+  if (a->kind == K_LAM && b->kind == K_LAM) { if (!defeq(varTy(a->u.c.a), varTy(b->u.c.a))) tc_why(varTy(a->u.c.a), varTy(b->u.c.a), d + 1); else tc_why(a->u.c.b, inst1(b->u.c.b, b->u.c.a, a->u.c.a), d + 1); return; }
+  if (a->kind == K_PI && b->kind == K_PI) { if (!defeq(varTy(a->u.c.a), varTy(b->u.c.a))) tc_why(varTy(a->u.c.a), varTy(b->u.c.a), d + 1); else tc_why(a->u.c.b, inst1(b->u.c.b, b->u.c.a, a->u.c.a), d + 1); return; }
+  Term *a1 = whnfCore(a), *b1 = whnfCore(b);
+  if (a1 == a && b1 == b) { Term *u = unfold(a), *v = unfold(b); if (u) a1 = u; if (v) b1 = v; if (!u && !v) return; }
+  tc_why(a1, b1, d + 1);
+}

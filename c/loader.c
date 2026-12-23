@@ -202,6 +202,7 @@ static Term *cApp(Term *f, Term *a) {
       str_add(&b, "argument type mismatch: ");
       s = term_str(cfg.errDepth - 1, a); str_add(&b, s); free(s);
       str_add(&b, " : "); s = term_str(cfg.errDepth, tyOf(a)); str_add(&b, s); free(s);
+      if (getenv("MLCHECK_WHY")) { extern void tc_why(Term *, Term *, int); tc_why(tyOf(a), varTy(v), 0); }
       str_add(&b, " expected "); s = term_str(cfg.errDepth, varTy(v)); str_add(&b, s); free(s);
       if (cfg.verbose) {
         str_add(&b, "\n   whnf of the type: "); s = term_str(cfg.errDepth, whnf(tyOf(a))); str_add(&b, s); free(s);
