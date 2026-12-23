@@ -1024,6 +1024,7 @@ static void wideKeep(Term *t, const char *e, uint8_t *mark, IMap *seen) {
     default: { Term *a = t->u.c.a; wideKeep(a->kind == K_VAR ? varTy(a) : a, e, mark, seen); wideKeep(t->u.c.b, e, mark, seen); return; }
   }
 }
+static void wideDeep(Term *t, uint8_t *mark, IMap *seen);
 static void rl_wideType(CDecl *d) {
   const char *e = getenv("MLCHECK_RL_WIDETYPE"); if (!e || !d->ty || !inList(e, rlFirst, false)) return;
   int nu = rl_nunknowns(); if (nu == 0) return;
@@ -1034,6 +1035,8 @@ static void rl_wideType(CDecl *d) {
   int bi = 0;
   for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) {
     if (d->kind == C_CTOR && bi >= d->np) break;
+    /* a recursion over several arguments: they are packed in one, their types are in its pairs */
+    if (strstr(rlFirst, "._unary") && !typeBinder(t->u.c.a)) { Term *a = t->u.c.a; IMap s2; im_init(&s2, 64); wideDeep(a->kind == K_VAR ? varTy(a) : a, mark, &s2); im_free(&s2); continue; }
     Level *l = typeBinder(t->u.c.a); int x = l && !lv_lean(l)->hp ? rl_binder_unknown(l) : -1;
     if (x < 0 || mark[x] || rl_seeded(x)) continue;   /* a seed is free as it is: a raise would only put a floor under it */
     /* MLCHECK_RL_WIDEONE=<prefix>,...: by one level at most, where declarations meet in one proof */

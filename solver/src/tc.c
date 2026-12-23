@@ -1621,6 +1621,26 @@ static void cumMinor(CumCtx *c, Term *t, int n) {
   while (n-- > 0 && t->kind == K_LAM) { cumDom(c, varTy(t->u.c.a)); t = t->u.c.b; }
   cumTerm(c, t);
 }
+/* is the constant d, at the levels ls and with nargs arguments, a proof: its type ends in an element of Prop (the
+   motive of a match on a proof, a relation). Then it is the one element of a statement, whatever its levels */
+static bool endsInProp(Term *t, CDecl *d, LevelList *ls) {
+  while (t && t->kind == K_PI) t = t->u.c.b;
+  if (!t || t->kind != K_SORT) return false;
+  Level *l = lv_lean(t->u.l);
+  if (lv_isZeroL(l)) return true;
+  if (l->kind == L_PARAM && d) for (int j = 0; j < d->nlps && j < ls->n; j++) if (d->lps[j] == l->p) return lv_isZeroL(lv_lean(ls->l[j]));
+  return false;
+}
+static bool isProofOf(CDecl *d, LevelList *ls, int nargs) {
+  if (!cumRel() || !d || !d->ty || (d->kind != C_DEF && d->kind != C_REC && d->kind != C_OPQ)) return false;
+  Term *t = d->ty; int n = 0;
+  while (t->kind == K_PI) { t = t->u.c.b; n++; }
+  if (nargs < n) return false;
+  while (t->kind == K_APP) t = t->u.c.a;
+  if (t->kind == K_VAR) return endsInProp(varTy(t), d, ls);
+  if (t->kind == K_CONST) { CDecl *r = lookup(t->x); return r && r->ty && endsInProp(r->ty, r, t->u.ls); }
+  return false;
+}
 static void cumConst(CumCtx *c, Term *h, int nargs) {
   CDecl *d = lookup(h->x); LevelList *ls = h->u.ls;
   for (int j = 0; j < ls->n; j++) {
@@ -1646,6 +1666,13 @@ static void cumTerm(CumCtx *c, Term *t) {
     case K_APP: {
       int n = 0; Term *x = t;
       while (x->kind == K_APP) { n++; x = x->u.c.a; }
+      if (x->kind == K_CONST && isProofOf(lookup(x->x), x->u.ls, n)) {   /* only which variables it has */
+        uint8_t *was = c->bad, *no = xcalloc(c->self->cumN + 1, 1); IMap seen = c->seen;
+        im_init(&c->seen, 64); im_insert(&c->seen, t->id, 1); c->bad = no;
+        for (Term *y = t; y->kind == K_APP; y = y->u.c.a) cumTerm(c, y->u.c.b);
+        im_free(&c->seen); c->seen = seen; c->bad = was; free(no);
+        return;
+      }
       if (x->kind == K_CONST) cumConst(c, x, n);
       else if (cumRel() && x->kind == K_LAM) cumMinor(c, x, n);
       else cumTerm(c, x);
@@ -1727,6 +1754,9 @@ static void cumCompute(CDecl *d) {
   if (d->cumState) return;
   d->cumState = 1;
 
+  /* MLCHECK_CUMWHY=<names>: why a definition is not the same at every stage */
+  static const char *why; static int wi = 0; if (!wi) { wi = 1; why = getenv("MLCHECK_CUMWHY"); }
+  bool w0 = monoDbg; if (why && d->selfName >= 0) { monoDbg = nameIn(why, name_str(d->selfName), true); if (monoDbg) printf("[mono] %s:\n", name_str(d->selfName)); }
   int n = d->nlps; d->cumN = n;
   uint8_t *bad = xcalloc(n ? n : 1, 1);
   CumCtx c; c.self = d; c.bad = bad; c.selfArity = 0; im_init(&c.seen, 256); im_init(&c.used, 256);
@@ -1763,6 +1793,7 @@ static void cumCompute(CDecl *d) {
     }
     default: d->cumArity = d->ty ? cumPrefix(d, 0, d->ty, K_PI, 1 << 20) : 1 << 20; break;
   }
+  if (why) monoDbg = w0;
   im_free(&c.seen); im_free(&c.used);
   d->cum = xmalloc(n ? n : 1);
   for (int j = 0; j < n; j++) d->cum[j] = !bad[j];
