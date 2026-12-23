@@ -567,7 +567,7 @@ static void certStatement(const char *name, const char *kind, int *lps, int nlps
 }
 static void certValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
   if (cert_on && !cert_isDone(name)) {
-    int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFact(tyOf(value), t) : cert_get(tyOf(value), t); r[2] = tyFact(t);
+    int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFactUp(tyOf(value), t) : cert_get(tyOf(value), t); r[2] = tyFact(t);
     cert_decl(name, kind, lps, nlps, t, value, r, 3);
   }
 }

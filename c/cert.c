@@ -505,6 +505,7 @@ static bool zeroProof(Term *t) {
 bool cert_isZeroProof(Term *t) { return zeroProof(t); }
 /* the type a typing fact gives (NULL if the fact is not at hand) */
 /* a typing passed on by a reduction (inheritTy) */
+bool cert_isSub(int i) { return i > 0 && i <= nFacts && facts[i].kind == F_SUB; }
 bool cert_isConv(int i) { return i > 0 && i <= nFacts && facts[i].kind == F_TY && strcmp(facts[i].rule, "conv") == 0; }
 Term *cert_tyOfFact(int i) { return i > 0 && i <= nFacts && facts[i].kind == F_TY ? facts[i].rhs : NULL; }
 /* t's typing fact for lookups: i again (tc.c, tyCert: after a typing at another type was made) */

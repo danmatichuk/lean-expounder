@@ -331,6 +331,8 @@ int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **
 void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
 Term *cert_tyOfFact(int i);
 bool cert_isConv(int i);
+bool cert_isSub(int i);
+int subFactUp(Term *inf, Term *exp);
 int cert_infer(Term *t, Term *ty, const int *prem, int np);
 bool cert_inferKnown(Term *t, int *i);
 int cert_tyOfHint(Term *t, Term *ty);

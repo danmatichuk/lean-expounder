@@ -695,6 +695,12 @@ int subFact(Term *inf, Term *exp) {
   return cert_sub("sub", inf, exp, q, 3, NULL, 0);
 }
 
+/* the same, an equation from the type found to the one expected (a declaration's value, a variable's) */
+int subFactUp(Term *inf, Term *exp) {
+  int i = subFact(inf, exp);
+  return cert_isSub(i) ? i : eqFact(inf, exp);
+}
+
 static Term *infer0(Term *t) {
   switch (t->kind) {
     case K_SORT: return mkSort(lv_succ(t->u.l));
@@ -877,7 +883,7 @@ static void tyCert(Term *t, Term *u) {
     case K_LIT: rule = "lit"; break;
     case K_VAR:
       rule = "var";
-      if (t->u.c.b) { Term *x = t->u.c.b; iv_push(&P, tyFact(x)); iv_push(&P, stagesOn() ? subFact(tyOf(x), varTy(t)) : eqFact(tyOf(x), varTy(t))); }
+      if (t->u.c.b) { Term *x = t->u.c.b; iv_push(&P, tyFact(x)); iv_push(&P, stagesOn() ? subFactUp(tyOf(x), varTy(t)) : eqFact(tyOf(x), varTy(t))); }
       break;
     case K_APP: {
       Term *f = t->u.c.a, *a = t->u.c.b;
@@ -1108,11 +1114,32 @@ static Term *reduceProj(Term *t, int i, Term *e) {
   }
   return r;
 }
+/* stages: the constructor's application with the levels of the recursor's type (ls from off on) for
+   its own, if those differ: the model's equations of a recursor are at one list of levels. By the
+   constructor's theorem at two levels, so for the certificate only */
+static Term *ctorAt(Term *m, LevelList *ls, int off) {
+  if (!stagesOn() || !(cert_on || stage_need())) return m;
+  size_t mk_ = smark();
+  Spine s = spine(m);
+  Term *r = m;
+  if (s.h->kind == K_CONST && s.h->u.ls->n > 0 && off >= 0 && s.h->u.ls->n + off <= ls->n) {
+    int k = s.h->u.ls->n;
+    bool same = true;
+    for (int i = 0; i < k; i++) if (!lv_eq(s.h->u.ls->l[i], ls->l[off + i])) same = false;
+    if (!same) {
+      Term *m2 = mkApps(mkConst(s.h->x, ll_intern(ls->l + off, k)), s.args, s.n);
+      if (defeq(m, m2)) r = m2;
+    }
+  }
+  srelease(mk_);
+  return r;
+}
 static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
   if (n <= qi) return NULL;
-  Term *m0 = whnf(args[qi]);
+  Term *m1 = whnf(args[qi]), *m0 = m1;
   size_t mk_ = smark();
   Spine s = spine(m0);
+  if (qi >= 2 && s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) { m0 = ctorAt(m1, f->u.ls, 0); s = spine(m0); }
   Term *r = NULL;
   /* for the certificate, Quot.mk's type and relation are the eliminator's up to conversion: the
      model's quotient takes its relation through a choice, so the equations are part of the fact */
@@ -1124,7 +1151,8 @@ static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
          Quot.mk's, then the equations of its type and relation to the eliminator's: the model's
          lemma (quotlift_iota) takes them */
       IVec P = {0};
-      iv_push(&P, cert_get(args[qi], m0));
+      Term *ch[3] = {args[qi], m1, m0};
+      iv_push(&P, cert_chain(ch, 3));
       iv_cat(&P, constMems(f, args, qi));
       iv_cat(&P, constMems(s.h, s.args, s.n));
       if (qi >= 2) { iv_push(&P, cert_get(args[0], s.args[0])); iv_push(&P, cert_get(args[1], s.args[1])); }
@@ -1197,6 +1225,11 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
   Term *major3 = major2->kind == K_LIT ? natLitToCtor(major2) : major2;
   if (cert_on) cert_eq("natLit", major2, major3, NULL, 0, NULL, 0, NULL, 0);
   Term *major = rec->recInd >= 0 ? (isCtorApp(major3) ? major3 : toCtorWhenStruct(rec->recInd, major3)) : major3;
+  Term *major4 = major;
+  if (rec->recInd >= 0 && !rec->k && isCtorApp(major)) {
+    CDecl *di = lookup(rec->recInd);
+    if (di) major = ctorAt(major, ls, rec->nlps - di->nlps);
+  }
   size_t m = smark();
   Spine ms = spine(major);
   Term *r = NULL;
@@ -1219,8 +1252,8 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
       if (cert_on) {
         Term *t = mkApps(f, args, n);
         IVec P = {0};
-        Term *ch[5] = {major0, major1, major2, major3, major};
-        iv_push(&P, cert_chain(ch, 5));
+        Term *ch[6] = {major0, major1, major2, major3, major4, major};
+        iv_push(&P, cert_chain(ch, 6));
         iv_push(&P, tyFact(t));
         iv_cat(&P, constMems(f, args, majorIdx + 1));   /* the major's too: Eq.rec's value takes it */
         iv_cat(&P, constMems(ms.h, ms.args, ms.n));
