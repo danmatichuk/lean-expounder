@@ -2017,6 +2017,13 @@ static bool stageEqual(int lev, Term *t, Term *s, Spine xs, Spine ys) {
   if (t1 != t || s1 != s) cert_via(t, s, t1, s1);
   return true;
 }
+/* a structure's type at two lists of levels, without a theorem for them (its arguments are of a type that grows with the
+   level: morphisms of modules): equal if the types of the fields are, at each side's own arguments; rule stageEq too */
+static bool stageStruct(Spine xs, Spine ys) {
+  if (!stagesOn() || xs.h->kind != K_CONST || ys.h->kind != K_CONST || xs.h->x != ys.h->x || xs.n != ys.n || levelsEq(xs.h->u.ls, ys.h->u.ls)) return false;
+  CDecl *d = lookup(xs.h->x);
+  return d && d->kind == C_IND && d->nctors == 1 && d->ni == 0 && !d->isRec && xs.n == d->np;
+}
 static bool stageHeads(Spine xs, Spine ys, int *lev) {
   *lev = 0;
   if (!stagesOn() || xs.h == ys.h || xs.h->kind != K_CONST || ys.h->kind != K_CONST || xs.h->x != ys.h->x || xs.n != ys.n || levelsEq(xs.h->u.ls, ys.h->u.ls)) return false;
@@ -2293,6 +2300,7 @@ static bool appEq(Term *t, Term *s) {
   size_t m = smark();
   Spine xs = spine(t), ys = spine(s);
   int lev; bool st = stageHeads(xs, ys, &lev);
+  if (!st && stageStruct(xs, ys)) { bool q = stageBase(t, s, xs, ys); srelease(m); return q; }
   bool r = xs.n == ys.n && (st || defeq(xs.h, ys.h));
   for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
   if (r && st) r = stageEqual(lev, t, s, xs, ys);
