@@ -146,8 +146,13 @@ def statement(name):
         t = open(p.strip(), encoding='utf-8').read(); k = t.find('\n' + key)
         if k >= 0: break
     else: sys.exit('no theorem ' + name)
-    m = re.match(r'\(thm "[^"]*" \(([^)]*)\) (\d+)', t[k + 1:]); ps = re.findall(r'"([^"]*)"', m[1]); L = {}; E = {}
-    for l in t[:k].split('\n'):
+    m = re.match(r'\(thm "[^"]*" \(([^)]*)\) (\d+)', t[k + 1:]); ps = re.findall(r'"([^"]*)"', m[1])
+    return ps, reader(ps, m[2], t[:k].split('\n'))
+
+def reader(ps, n, lines):
+    """the term with the number n of an export's lines: a function of the levels for the parameters ps"""
+    L = {}; E = {}
+    for l in lines:
         if l[:3] == '(L ': f = l[1:-1].split(' ', 3); L[f[1]] = f[2:]
         elif l[:3] == '(E ': f = l[1:-1].split(' ', 3); E[f[1]] = f[2:]
     def make(ls):
@@ -165,12 +170,21 @@ def statement(name):
             x, y = a.split()
             if k == 'app': return ('app', tm(x, env), tm(y, env))
             v = V(tm(x, env)); return (k, v, tm(y, env + (v,)))
-        return tm(m[2], ())
-    return ps, make
+        return tm(n, ())
+    return make
+
+def subst(t, at):
+    """the variables of t by at: number of the variable to term"""
+    if isinstance(t, V): return at.get(t.k, t)
+    if t[0] in ('sort', 'const', 'natlit', 'strlit'): return t
+    if t[0] == 'app': return ('app', subst(t[1], at), subst(t[2], at))
+    if t[0] == 'proj': return ('proj', t[1], subst(t[2], at))
+    w = V(subst(t[1].ty, at)); return (t[0], w, subst(t[2], {**at, t[1].k: w}))
 
 def bydef(n):
-    """by the equation n; lps: the levels of the theorem"""
-    def f(lps):
+    """by the equation n; lps: the levels of the theorem, st: its statement, which can have more arguments than n"""
+    def f(lps, st):
+        lv = st(list(map(P, lps))); own1 = st([P(p[:-2] if p.endswith('_s') and p[:-2] in lps else p) for p in lps])
         ps, make = statement(n); own = [p for p in lps if p + '_s' in lps]; t = make([P(p) for p in ps])
         while t[0] == 'pi': t = t[2]
         c = eqn(t)[2]
@@ -181,9 +195,21 @@ def bydef(n):
             if a[0] == 'pi': xs.append(a[1]); ys[b[1].k] = a[1]; return ('lam', a[1], go(a[2], b[2]))
             sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const', 'natlit', 'strlit') else ('proj', t[1], sb(t[2])) if t[0] == 'proj' else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
             def ty(v): w = V(sb(v.ty)); ys[v.k] = w; return w
-            b = sb(b); l1, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(n, *ls), *xs)
-            h = d(us) if l1 == l else up(l1, T1, l, T, c1, r1, d(us))
-            return trans(l, T, c1, r, c, h, symm(l, T, c, r, d(ws)))
+            b = sb(b); e, e1 = lv, own1; at = {}; at1 = {}
+            for x in xs: at[e[1].k] = at1[e1[1].k] = x; e, e1 = e[2], e1[2]
+            vs = []
+            while e[0] == 'pi': v = V(subst(e[1].ty, at)); vs.append(v); at[e[1].k] = at1[e1[1].k] = v; e, e1 = e[2], e1[2]
+            def side(a, m, ls):
+                """the equation at the levels ls, for the arguments vs too; m: the level of its sides then"""
+                l, T, c, r = eqn(a); h = App(C(n, *ls), *xs)
+                if not vs: return l, T, c, r, h
+                B = T
+                for v in vs: B = subst(B[2], {B[1].k: v})
+                return m, B, App(c, *vs), App(r, *vs), congr(l, T, m, B, Lam(T, lambda g: App(g, *vs)), c, r, h)
+            l1, T1, c1, r1, h1 = side(a, eqn(e1)[0], us); l, T, c, r, h2 = side(b, eqn(e)[0], ws)
+            t = trans(l, T, c1, r, c, h1 if l1 == l else up(l1, T1, l, T, c1, r1, h1), symm(l, T, c, r, h2))
+            for v in reversed(vs): t = ('lam', v, t)
+            return t
         return go(a, b)
     return f
 
@@ -327,7 +353,7 @@ for g in G:
     if not m or m[1] not in T: res += g; continue
     f, after = T[m[1]]
     keep = g[:-1]; lps = re.findall(r'"([^"]*)"', m[2])
-    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after in (m[1] + '_def', m[1] + "_def'", m[1] + '_congr') and m[1] != 'Module.rank' else f())))
+    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps, *([reader(lps, m[3], L)] if f.__qualname__.startswith('bydef') else [])) if after in (m[1] + '_def', m[1] + "_def'", m[1] + '_congr') and m[1] != 'Module.rank' else f())))
 if needSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)

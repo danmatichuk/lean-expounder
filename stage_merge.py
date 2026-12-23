@@ -119,9 +119,16 @@ for i, xs in sorted(bymod.items()):
                 else: num[x] = nl; nl += 1
                 o.append('(%s %d %s)' % (x[0], num[x], text(table[x], num)))
             o.append(text(g, num) + ')'); n += 1
+    # theorems by an equation X_def of an earlier run: they asked for the new ones, so they come after them
+    byeq = lambda c: re.search(r"_def'?\"$", c)
+    late = max((a for a, j, c in xs if byeq(c)), default=-1)
+    names = {m[2] for m in map(D.match, ls) if m}
+    for j, l in enumerate(ls[:late + 1]):
+        m = re.match(r'\(thm "(.*)\._stage" ', l)
+        if m and ('"%s_def"' % m[1] in names or '"%s_def\'"' % m[1] in names): put[late].append(l); ls[j] = None
     r = []
     for j, l in enumerate(ls):
-        r.append(l)
+        if l is not None: r.append(l)
         if j in put: r.extend(put[j])
     p = os.path.join(out, os.path.basename(paths[i])); open(p, 'w', encoding='utf-8', newline='\n').write('\n'.join(r))
     paths[i] = os.path.abspath(p).replace('\\', '/')
