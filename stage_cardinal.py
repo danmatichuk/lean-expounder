@@ -10,8 +10,8 @@ Cardinal.lift, since the cumulative stages make the lift of a cardinal that card
 by mk_congr Equiv.ulift. NEED's axioms are replaced by theorems with these proofs, each put after the last theorem it
 uses. The terms mix stages as no term of Lean does; mlcheck checks them.
 
-BYDEF: irreducible definitions of Mathlib (opaque constants) with their equation; both sides by it, the right sides
-then being equal by unfolding. The equation is read from the exports in LIST."""
+Any other constant X with an equation X_def in the exports of LIST (Mathlib's irreducible definitions, opaque
+constants): both sides by it, the right sides then being equal by unfolding."""
 import re, sys
 
 need, out, lst = sys.argv[1:4]
@@ -134,8 +134,6 @@ def family(name, thm, up_, vp):
         return Lam(Type(u), lambda I: Lam(Pi(I, lambda _: Card(v)), lambda f: pf(I, f)))
     return f
 
-BYDEF = {'nhds': 'nhds_def'}
-
 def statement(name):
     """name's level parameters and type, from the exports: a function of the levels to a term"""
     key = '(thm "%s" ' % name
@@ -164,14 +162,19 @@ def statement(name):
     return ps, make
 
 def bydef(name):
-    def f():
-        ps, make = statement(BYDEF[name]); us = [P(p) for p in ps]; q = stage(ps); ws = [q[p] for p in ps]
+    """by the equation name_def; lps: the levels of the theorem"""
+    def f(lps):
+        n = name + '_def'; ps, make = statement(n); own = [p for p in lps if p + '_s' in lps]; t = make([P(p) for p in ps])
+        while t[0] == 'pi': t = t[2]
+        c = eqn(t)[2]
+        while c[0] == 'app': c = c[1]
+        at = {l[1]: p for l, p in zip(c[2], own)}; us = [P(at[p]) for p in ps]; q = stage(own); ws = [q[at[p]] for p in ps]
         a, b = make(us), make(ws); xs = []; ys = {}
         def go(a, b):
             if a[0] == 'pi': xs.append(a[1]); ys[b[1].k] = a[1]; return ('lam', a[1], go(a[2], b[2]))
             sb = lambda t: ys.get(t.k, t) if isinstance(t, V) else t if t[0] in ('sort', 'const') else (t[0],) + tuple(ty(x) if i == 0 and t[0] != 'app' else sb(x) for i, x in enumerate(t[1:]))
             def ty(v): w = V(sb(v.ty)); ys[v.k] = w; return w
-            b = sb(b); _, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(BYDEF[name], *ls), *xs)
+            b = sb(b); _, T1, c1, r1 = eqn(a); l, T, c, r = eqn(b); d = lambda ls: App(C(n, *ls), *xs)
             return trans(l, T, c1, r, c, d(us), symm(l, T, c, r, d(ws)))
         return go(a, b)
     return f
@@ -252,10 +255,13 @@ T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (ale
      'Cardinal.prod': (family('Cardinal.prod', 'Cardinal.lift_prod', 'u', 'u_1'), 'Cardinal.lift_prod'),
      'Module.rank': (rank, 'Module.rank_def'), 'Module.finrank': (finrank, 'Module.finrank')}
 
-T.update({n: (bydef(n), e) for n, e in BYDEF.items()})
-
 L = [l.rstrip('\n') for l in open(need, encoding='utf-8')]
 num = lambda k: max((int(m[1]) for m in (re.match(r'\(%s (\d+) ' % k, l) for l in L) if m), default=-1) + 1
+axs = [m[1] for m in (re.match(r'\(axiom "(.*)\._stage"', l) for l in L) if m and m[1] not in T]
+for p in open(lst, encoding='utf-8'):
+    t = open(p.strip(), encoding='utf-8').read()
+    for x in axs:
+        if '\n(thm "%s_def" ' % x in t: T[x] = (bydef(x), x + '_def')
 O = Out(num('L'), num('E')); res = []; done = []; selfAfter = 'Cardinal.mk_congr'
 G = []
 for l in L:
@@ -272,7 +278,7 @@ for g in G:
     if not m or m[1] not in T: res += g; continue
     f, after = T[m[1]]
     keep = g[:-1]; lps = re.findall(r'"([^"]*)"', m[2])
-    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f())))
+    last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps) if after == m[1] + '_def' and m[1] != 'Module.rank' else f())))
 if needSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)

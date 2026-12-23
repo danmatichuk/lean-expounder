@@ -58,9 +58,10 @@ static void cumConst(CumCtx *c, Term *h, int nargs) {
     bool ok;
     if (!d) ok = false;
     else if (d == c->self) ok = nargs >= c->selfArity;
+    else if (d->kind == C_THM) ok = true;   /* a proof: the one element of its statement, with any number of arguments */
     else { cumCompute(d); ok = d->cumState == 2 && nargs >= d->cumPre && (j < d->cumN ? d->cum[j] : d->kind == C_THM); }
     /* MLCHECK_CUMWHY=<names>: which constants make these depend on their levels */
-    if (!ok && c->self->selfName >= 0) { const char *e = getenv("MLCHECK_CUMWHY"); if (e && nameIn(e, name_str(c->self->selfName), true)) printf("[cum] %s: %s level %d, %d arguments, needs %d\n", name_str(c->self->selfName), name_str(h->x), j, nargs, d ? d->cumArity : -1); }
+    if (!ok && c->self->selfName >= 0) { const char *e = getenv("MLCHECK_CUMWHY"); if (e && (*e == 42 || nameIn(e, name_str(c->self->selfName), true))) printf("[cum] %s: %s level %d, %d arguments, needs %d\n", name_str(c->self->selfName), name_str(h->x), j, nargs, d ? d->cumArity : -1); }
     if (!ok) cumMark(ls->l[j], c->self->lps, c->self->cumN, c->bad);
   }
 }
