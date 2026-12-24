@@ -100,8 +100,9 @@ int main(int argc, char **argv) {
          added unchecked, nothing of it in the certificate (a part's earlier parts) */
       extern bool g_trustModule;
       bool skip = strncmp(line, "statements ", 11) == 0;
-      bool trust = strncmp(line, "trusted ", 8) == 0;
-      const char *path = skip ? line + 11 : trust ? line + 8 : line;
+      extern bool g_given; g_given = strncmp(line, "given ", 6) == 0;
+      bool trust = g_given || strncmp(line, "trusted ", 8) == 0;
+      const char *path = skip ? line + 11 : g_given ? line + 6 : trust ? line + 8 : line;
       cfg.skipProofs = skip;
       g_trustModule = trust;
       const char *b = path + strlen(path);

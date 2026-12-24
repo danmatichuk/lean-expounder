@@ -109,6 +109,7 @@ static void addLevel(File *f, int64_t i, Sx **r, int n) {
   else if (n == 2 && isA(r[0], "succ") && r[1]->k == SX_I) l = lv_succ(levelAt(f, r[1]->i));
   else if (n == 3 && isA(r[0], "max") && r[1]->k == SX_I && r[2]->k == SX_I) { Level *a = levelAt(f, r[1]->i); l = lv_max(a, levelAt(f, r[2]->i)); }
   else if (n == 3 && isA(r[0], "imax") && r[1]->k == SX_I && r[2]->k == SX_I) { Level *a = levelAt(f, r[1]->i); l = lv_imax(a, levelAt(f, r[2]->i)); }
+  else if (n == 3 && isA(r[0], "dual") && r[1]->k == SX_I && r[2]->k == SX_I) { Level *a = levelAt(f, r[1]->i); l = lv_dual(a, levelAt(f, r[2]->i)); }
   else if (n == 2 && isA(r[0], "param")) l = lv_param(name_intern(sx_str(r[1])));
   else raise_fail("bad level");
   if (i >= f->caplevels) {
@@ -363,8 +364,11 @@ static void monoLoad(void) {
 /* MLCHECK_MONO_NONZERO: only zero is substituted; every other level stays a parameter (not zero) */
 static bool monoNonzero(void) { static int all = -1; if (all < 0) all = getenv("MLCHECK_MONO_NONZERO") ? 1 : 0; return all; }
 static bool monoTypeStyle(int id, int k) { uint64_t v; return k < 64 && im_find(&monoStyles, (uint64_t)id, &v) && ((v >> k) & 1); }
+/* a "given" module of the list: its levels are pairs (Lean's, the solved height) already (given.py), no unknowns */
+bool g_given = false;
 static Term *cConst(int c, Level **ls, int n) {
   CDecl *d = declOf(c);
+  if (g_given) { if (d->nlps != n) errf("wrong number of levels for %s", name_str(c)); return mkConstL(c, ls, n); }
   if (rl_on && d->nseeds > 0 && d->nlps == n + d->nseeds) {
     /* height polymorphism: an unknown for each seed parameter */
     Level **v = salloc(d->nlps * sizeof(Level *));
@@ -467,7 +471,7 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
   tick();
   switch (e.r) {
     case RB: { const Ctx *c = ctx; for (int k = 0; k < e.a; k++) { if (!c) raise_subscript(); c = c->tail; } if (!c) raise_subscript(); return c->v; }
-    case RS: return mkSort(rl_source(mlevelAt(f, e.a)));
+    case RS: return mkSort(g_given ? levelAt(f, e.a) : rl_source(mlevelAt(f, e.a)));
     case RC: {
       size_t m = smark();
       Level **ls = salloc((e.b ? e.b : 1) * sizeof(Level *));
@@ -565,7 +569,7 @@ static int expKindOf(const char *k) {
          strcmp(k, "ind") == 0 ? C_IND : strcmp(k, "ctor") == 0 ? C_CTOR : strcmp(k, "rec") == 0 ? C_REC : strcmp(k, "quot") == 0 ? C_QUOT : -1;
 }
 static void expNote(const char *name, CDecl *d) {
-  if (!expDir || !rl_on) return;
+  if (!expDir || !rl_on || g_given) return;
   if (nexpPend == capexpPend) { capexpPend = capexpPend ? 2 * capexpPend : 16; expPend = xrealloc(expPend, capexpPend * sizeof(ExpPend)); }
   ExpPend *p = &expPend[nexpPend++];
   p->d = d; p->name = name_intern(name); p->kind = expKindOf(expCurKind); p->value = NULL;
@@ -576,7 +580,7 @@ static void expValue(const char *name, Term *value) {
   for (int i = nexpPend - 1; i >= 0; i--) if (expPend[i].name == c) { expPend[i].value = value; return; }
 }
 static void expFileOpen(const char *path) {
-  if (!expDir || !rl_on) return;
+  if (!expDir || !rl_on || g_given) return;
   if (!expInit) { im_init(&expLvM, 1024); im_init(&expClosed, 65536); im_init(&expOpenM, 65536); im_init(&expVar, 1024); expInit = true; }
   im_clear(&expLvM); im_clear(&expClosed); im_clear(&expOpenM); im_clear(&expVar); expNL = expNE = 0;
   const char *b = path; for (const char *q = path; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
@@ -1011,7 +1015,9 @@ static void rl_widen(CDecl *d, Term *ty) {
 /* MLCHECK_RL_WIDETYPE=<prefixes>: in these declarations the type arguments without a level (E : Type) go up two
    stages, or one, where the constraints allow it: they are used at types that sit higher in the model (a space of
    functions). The levels of the structures MLCHECK_RL_WIDEKEEP=<names> keep their values */
+/* a name in a list of prefixes (whole: of names); -<prefix>: not these */
 static bool inList(const char *e, const char *nm, bool whole) {
+  if (e && strchr(e, '-')) for (const char *q = e; *q; ) { size_t l = strcspn(q, ","); if (*q == '-' && strncmp(q + 1, nm, l - 1) == 0) return false; q += l; if (*q == ',') q++; }
   for (const char *q = e; q && *q; ) { size_t l = strcspn(q, ","); if (l && strncmp(q, nm, l) == 0 && (!whole || nm[l] == 0)) return true; q += l; if (*q == ',') q++; }
   return false;
 }
@@ -1030,11 +1036,11 @@ static void wideKeep(Term *t, const char *e, uint8_t *mark, IMap *seen) {
 }
 static void wideDeep(Term *t, uint8_t *mark, IMap *seen);
 /* MLCHECK_RL_WIDENOT=<name>:<k>,...: not the k-th binder (from 0) of this declaration, where a proof needs it at the
-   level of its own type */
+   level of its own type; <prefix>:*: none of theirs */
 static bool wideNot(int bi) {
   for (const char *q = getenv("MLCHECK_RL_WIDENOT"); q && *q; ) {
     size_t l = strcspn(q, ":"); if (q[l] != ':') break;
-    if (strncmp(q, rlFirst, l) == 0 && rlFirst[l] == 0 && atoi(q + l + 1) == bi) return true;
+    if (strncmp(q, rlFirst, l) == 0 && (q[l + 1] == '*' || (rlFirst[l] == 0 && atoi(q + l + 1) == bi))) return true;
     q += l; q += strcspn(q, ","); if (*q == ',') q++;
   }
   return false;
@@ -1231,7 +1237,7 @@ static void rl_close(void) {
   bool indFor = !named && !poly && nrlAdded > 1 && inList(getenv("MLCHECK_RL_POLYIND"), rlFirst, false);
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
-  if ((poly || named || thmFor) && nrlAdded > 0) {
+  if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
     bool ok = true;
     for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
     /* MLCHECK_RL_POLY=thm: theorems only. Their constants occur in proofs, not in types, so the seeds of one
@@ -1262,6 +1268,7 @@ static void rl_close(void) {
     if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
   }
   if (ns == 0) bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rep);
+  if (g_given) { if (bad) printf("    %s: given, HEIGHTS %d constraints fail:%s\n", rlFirst, bad, rep.s ? rep.s : ""); nrlAdded = 0; rlGroup = false; rlStmtMark = -1; str_free(&rep); rl_drop(); rl_begin(); return; }
   rl_wantBlame = false;
   rlUnits++;
   { const char *dn = getenv("MLCHECK_RL_DUMP"); if (dn && strcmp(dn, rlFirst) == 0) { printf("    constraints of %s:\n", rlFirst); rl_dump(); } }
@@ -1403,11 +1410,12 @@ static void rl_tieImpl(const char *name, int *lps, int nlps, Term *ty) {
 }
 static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
   rl_note(d); expNote(name, d); rl_tieImpl(name, lps, nlps, ty);
-  if (rl_on) liftDecl(name, ty);
+  if (rl_on && !g_given) liftDecl(name, ty);
   promote(ty);
   if (d->kind == C_DEF) promote(d->value);
   if (d->kind == C_REC) for (int k = 0; k < d->nrules; k++) promote(d->rules[k].rhs);
   d->lps = lps; d->nlps = nlps; d->ty = ty;
+  if (g_given) { int k = 0; while (k < nlps && name_str(lps[nlps - 1 - k])[0] == '$') k++; d->nseeds = k; }
   int c = name_intern(name);
   addDecl(c, d);
   /* the waiting declarations of c, newest first, to the ready queue */
@@ -1536,7 +1544,7 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
     bool lok = true;
     int nl = ls->n < d->nlps ? ls->n : d->nlps;
     for (int q = 0; q < nl && lok; q++) lok = lv_eq(ls->l[q], lv_param(d->lps[q]));
-    if (!lok || ls->n != d->nlps) err("constructor result: universe levels");
+    if ((!lok && !g_given) || ls->n != d->nlps) err("constructor result: universe levels");
     if (s.n != np + ini) err("constructor result: arity");
     bool pok = true;
     for (int q = 0; q < np && pok; q++) pok = q < nparams && s.args[q] == params[q];
@@ -2009,7 +2017,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   }
   /* MLCHECK_RL_ALT=1: heights that do not fit: the declaration again, comparing by definitions first */
   static int alt = -1; if (alt < 0) alt = getenv("MLCHECK_RL_ALT") ? 1 : 0;
-  if (alt && rl_on && !rlGroup && out == O_OK && nrlAdded == 1 && rlAdded[0]->kind != C_QUOT) {
+  if (alt && rl_on && !g_given && !rlGroup && out == O_OK && nrlAdded == 1 && rlAdded[0]->kind != C_QUOT) {
     extern bool rl_alt, rl_mono;
     /* definitions first; structures as subsets of themselves at a higher stage; both */
     static const struct { bool alt, mono; const char *nm; } ways[] = { {true, false, "definitions first"}, {true, true, "definitions first, structures grow"}, {false, true, "structures grow"}, {false, false, "structures equal"} };
@@ -2128,7 +2136,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   }
   if (!form) { printf("    unknown declaration form\n"); return; }
   c.name = sx_str(l[1]);
-  if (!onlyWanted(c.kind, c.name)) return;
+  if (!g_given && !onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
   monoLoad();
   if (!mono_on) { run(f, modName, &c, idxs, nidx); return; }
