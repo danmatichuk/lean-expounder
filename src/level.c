@@ -1,5 +1,5 @@
 /* Universe levels, hash-consed, with the complete decision procedure for <= (level.sml). */
-#include "mlc.h"
+#include "expounder.h"
 
 Level *lv_zero;
 LevelList *ll_empty;

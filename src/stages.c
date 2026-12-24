@@ -1,9 +1,9 @@
-/* The stage model (MLCHECK_STAGES=1), level parameters that a value does not depend on.
+/* The stage model (EXPOUND_STAGES=1), level parameters that a value does not depend on.
 
    The stages are cumulative as sets, and for many constants the value of the constant applied to its
    arguments does not depend on the stage chosen for a level parameter (Eq, List, a constructor, a
    recursor, a definition that uses only such places). Such a parameter is cumulative. The analysis below
-   finds candidates; what the certificate rests on is a theorem for each constant c so used, named c._stage:
+   finds candidates; what the derivation rests on is a theorem for each constant c so used, named c._stage:
 
      for all xs, @Eq (T xs) (c.{us} xs) (c.{vs} xs),    vs: max u u' at the cumulative places, u elsewhere,
 
@@ -12,11 +12,11 @@
    the model has itself (List, Eq, WType, ..) it is an axiom of the export that the Isabelle side proves. An
    equation between c at two instances uses it by the rule thmEq, as the equations of the arithmetic.
 
-   Two runs. MLCHECK_STAGE_NEED=<file>: without certificates; the places are taken as equal where the analysis
+   Two runs. EXPOUND_STAGE_NEED=<file>: without derivations; the places are taken as equal where the analysis
    allows it, the constants are collected, their theorems checked at the end (and what these need), and written
-   to the file. mlcheck/stage_merge.py puts them into the export, each after its constant. Then the run proper:
+   to the file. tools/stage_merge.py puts them into the export, each after its constant. Then the run proper:
    only constants whose theorem has come are compared at different levels. */
-#include "mlc.h"
+#include "expounder.h"
 
 /* a list of names, separated by commas; @file: from that file (the environment does not keep every character) */
 static const char *envNames(const char *v) {
@@ -36,12 +36,12 @@ static void cumMark(Level *l, const int *lps, int n, uint8_t *bad) {
 static void cumCompute(CDecl *d);
 typedef struct { CDecl *self; int selfArity; uint8_t *bad; IMap seen; IMap used; } CumCtx;
 static void cumTerm(CumCtx *c, Term *t);
-/* MLCHECK_CUM_REL=0: the analysis as it was. On: arguments that the value of an application does not
+/* EXPOUND_CUM_REL=0: the analysis as it was. On: arguments that the value of an application does not
    depend on are left out (a recursor's motives, those of definitions that only pass them on to such
    places, the arguments of a theorem); and the minor premises of a recursor are functions that are only
    applied, to values that are in the domain at either level, so that a sort as (or at the end of)
    the type of one of their variables does not count */
-static bool cumRel(void) { static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_CUM_REL"); on = !(e && strcmp(e, "0") == 0); } return on; }
+static bool cumRel(void) { static int on = -1; if (on < 0) { const char *e = getenv("EXPOUND_CUM_REL"); on = !(e && strcmp(e, "0") == 0); } return on; }
 static bool cumIrr(CDecl *d, int i) {
   if (!cumRel() || !d) return false;
   if (d->kind == C_THM) return true;
@@ -88,8 +88,8 @@ static void cumConst(CumCtx *c, Term *h, int nargs) {
     else if (d == c->self) ok = nargs >= c->selfArity;
     else if (d->kind == C_THM) ok = true;   /* a proof: the one element of its statement, with any number of arguments */
     else { cumCompute(d); ok = d->cumState == 2 && nargs >= d->cumPre && (j < d->cumN ? d->cum[j] : d->kind == C_THM); }
-    /* MLCHECK_CUMWHY=<names>: which constants make these depend on their levels */
-    if (!ok && c->self->selfName >= 0) { const char *e = getenv("MLCHECK_CUMWHY"); if (e && (*e == 42 || nameIn(e, name_str(c->self->selfName), true))) printf("[cum] %s: %s level %d, %d arguments, needs %d\n", name_str(c->self->selfName), name_str(h->x), j, nargs, d ? d->cumArity : -1); }
+    /* EXPOUND_CUMWHY=<names>: which constants make these depend on their levels */
+    if (!ok && c->self->selfName >= 0) { const char *e = getenv("EXPOUND_CUMWHY"); if (e && (*e == 42 || nameIn(e, name_str(c->self->selfName), true))) printf("[cum] %s: %s level %d, %d arguments, needs %d\n", name_str(c->self->selfName), name_str(h->x), j, nargs, d ? d->cumArity : -1); }
     if (!ok) cumMark(ls->l[j], c->self->lps, c->self->cumN, c->bad);
   }
 }
@@ -166,22 +166,22 @@ static bool nameIn(const char *q, const char *nm, bool exact) {
   }
   return false;
 }
-/* MLCHECK_CUM_STAGETY=<names>: types whose sets grow with the stage as the sorts do (Cardinal: with quotient
+/* EXPOUND_CUM_STAGETY=<names>: types whose sets grow with the stage as the sorts do (Cardinal: with quotient
    representatives of least rank, qmk_stage and quotS_stage in CIC_Quot.thy): a subset where an inferred type
    meets the expected one, different types elsewhere */
-static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
-/* the values named under such a type (MLCHECK_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
+static bool stageTy(int c) { static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("EXPOUND_CUM_STAGETY"); } return e && nameIn(e, name_str(c), true); }
+/* the values named under such a type (EXPOUND_CUM_STAGEVAL=<prefixes>) that are elements of it when all their
    arguments are there: the same at every stage. Not functions, instances or statements */
 static bool stageVal(CDecl *d) {
-  /* MLCHECK_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
+  /* EXPOUND_CUM_SAME=<names>: single constants with a hand-made proof that they are the same at every stage
      (Module.rank: a supremum of cardinals bounded by the module's) */
-  static const char *same; static int j = 0; if (!j) { j = 1; same = envNames("MLCHECK_CUM_SAME"); }
+  static const char *same; static int j = 0; if (!j) { j = 1; same = envNames("EXPOUND_CUM_SAME"); }
   if (same && d->selfName >= 0 && d->ty && nameIn(same, name_str(d->selfName), true)) return true;
-  /* MLCHECK_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
+  /* EXPOUND_CUM_NOT=<names>: values that do depend on the stage (Cardinal.univ, Ordinal.univ: the number of all
      ordinals of a stage); the analysis of definitions is right for them */
-  static const char *no; static int k = 0; if (!k) { k = 1; no = envNames("MLCHECK_CUM_NOT"); }
+  static const char *no; static int k = 0; if (!k) { k = 1; no = envNames("EXPOUND_CUM_NOT"); }
   if (no && d->selfName >= 0 && nameIn(no, name_str(d->selfName), true)) return false;
-  static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("MLCHECK_CUM_STAGEVAL"); }
+  static const char *e; static int i = 0; if (!i) { i = 1; e = envNames("EXPOUND_CUM_STAGEVAL"); }
   if (!e || d->selfName < 0 || !d->ty || d->kind != C_DEF || !nameIn(e, name_str(d->selfName), false)) return false;
   Term *t = d->ty; while (t->kind == K_PI) t = t->u.c.b;
   while (t->kind == K_APP) t = t->u.c.a;
@@ -252,7 +252,7 @@ static void cumCompute(CDecl *d) {
 }
 
 /* ---------------- requests and theorems ---------------- */
-bool stage_need(void) { static int m = -1; if (m < 0) m = stagesOn() && getenv("MLCHECK_STAGE_NEED") != NULL; return m; }
+bool stage_need(void) { static int m = -1; if (m < 0) m = stagesOn() && getenv("EXPOUND_STAGE_NEED") != NULL; return m; }
 /* constants whose analysis is to be made before workers read the environment */
 static int *todo = NULL; static int ntodo = 0, captodo = 0;
 void stage_added(int c, CDecl *d) {

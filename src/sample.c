@@ -1,9 +1,9 @@
-/* A sampling profiler for development builds (not linked into mlcheck.exe): with
-   MLCHECK_SAMPLE=<file>, a thread suspends the main thread every 4 ms and records its
+/* A sampling profiler for development builds (not linked into expounder.exe): with
+   EXPOUND_SAMPLE=<file>, a thread suspends the main thread every 4 ms and records its
    instruction pointer and the return addresses of up to SAMPLE_DEPTH frames, found with the
    image's unwind tables. At exit the samples are written to the file, one per line, as
    hexadecimal addresses relative to the image base, innermost first; sample.py maps them to
-   functions with addr2line. MLCHECK_SAMPLE_FROM=<module>: sampling starts at that module. */
+   functions with addr2line. EXPOUND_SAMPLE_FROM=<module>: sampling starts at that module. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,9 +19,9 @@ static volatile LONG running;
 static const char *outPath;
 static uintptr_t base;
 static volatile int g_sample_on = 0;
-/* main.c, at each module: sampling begins with the module named by MLCHECK_SAMPLE_FROM */
+/* main.c, at each module: sampling begins with the module named by EXPOUND_SAMPLE_FROM */
 void sample_module(const char *m) {
-  const char *from = getenv("MLCHECK_SAMPLE_FROM");
+  const char *from = getenv("EXPOUND_SAMPLE_FROM");
   if (from && strcmp(m, from) == 0) g_sample_on = 1;
 }
 
@@ -83,12 +83,12 @@ static void dump(void) {
 }
 
 void sample_start(void) {
-  outPath = getenv("MLCHECK_SAMPLE");
+  outPath = getenv("EXPOUND_SAMPLE");
   if (!outPath) return;
   base = (uintptr_t)GetModuleHandle(NULL);
   DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &mainThread,
                   THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0);
-  if (!getenv("MLCHECK_SAMPLE_FROM")) g_sample_on = 1;
+  if (!getenv("EXPOUND_SAMPLE_FROM")) g_sample_on = 1;
   running = 1;
   CreateThread(NULL, 0, sampler, NULL, 0, NULL);
   atexit(dump);

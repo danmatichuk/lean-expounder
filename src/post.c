@@ -1,24 +1,24 @@
-/* Finished certificates reorganized without checking anything again (mlcheck --post).
+/* Finished derivations reorganized without checking anything again (expounder --post).
 
-     mlcheck --post OUTDIR LIST [-j N] [-dedup] [-dedup-all] [-unread] [-unused] [-blocks] [-log FILE]
+     expounder --post OUTDIR LIST [-j N] [-dedup] [-dedup-all] [-unread] [-unused] [-blocks] [-log FILE]
 
-   LIST: one certificate a line. Each is read, and written to OUTDIR under its own name; the
-   certificate read is never changed. Three steps, each from file to file:
+   LIST: one derivation a line. Each is read, and written to OUTDIR under its own name; the
+   derivation read is never changed. Three steps, each from file to file:
 
-     1. unpartition: the kept part and the blocks (cpart.c) put back into one sequence, as mlcheck
-        writes a certificate before it is partitioned: each block's records before the declaration
+     1. unpartition: the kept part and the blocks (part.c) put back into one sequence, as expounder
+        writes a derivation before it is partitioned: each block's records before the declaration
         that owns it, the blocks' extents in a table at the end;
      2. reduce (only with a reduction asked for): facts left out, then every term and fact that
         nothing kept rests on;
-     3. cert_partition, the step of a normal run.
+     3. derivation_partition, the step of a normal run.
 
-   Without a reduction the result is the certificate read, byte for byte.
+   Without a reduction the result is the derivation read, byte for byte.
 
    Reductions:
      -dedup      an equation stated by an earlier fact, in either direction, is not proved again.
                  In the same direction uses go to the earlier one; in the other the fact becomes its
                  sym. The earlier one may rest on no variable that the later one does not
-                 (hypotheses as cert.c, hypsOf, counts them), and must be in the same proof's block
+                 (hypotheses as derivation.c, hypsOf, counts them), and must be in the same proof's block
                  or in the kept part: a block's fact used by another block would be moved to the kept
                  part, which a reader holds all the time.
      -dedup-all  the same, over all blocks.
@@ -27,15 +27,15 @@
                  premises are found by their places.
 
      -unused     nothing but what no kept record rests on.
-     -blocks     a certificate written without blocks (not MLCHECK_SCOPED=3) gets them: what was
+     -blocks     a derivation written without blocks (not EXPOUND_SCOPED=3) gets them: what was
                  written between the declaration before a theorem and the theorem's own. For tests:
-                 the own typings that an inferred typing rests on are not stated in such a certificate,
+                 the own typings that an inferred typing rests on are not stated in such a derivation,
                  and may then be in another proof's block.
 
-   What a reader takes from the certificate without its being named is kept: the own typings that an
+   What a reader takes from the derivation without its being named is kept: the own typings that an
    inferred typing goes through (sc_module.ML, premises_of), the types of applications (tyof) on the
    way, and the first structural typing of a marked proof (sem_cert.ML, proof_typing). */
-#include "cpart.h"
+#include "part.h"
 #include <windows.h>
 
 typedef struct { bool dedup, across, unread, unused, blocks; } Opts;
@@ -54,7 +54,7 @@ static bool isRec(const Rec *r, const char *tag) {
   size_t n = strlen(tag); return r->k == 'x' && r->slen >= n && memcmp(r->s, tag, n) == 0;
 }
 
-/* a writer of an ordered certificate, the rules' codes those of the one read, defined at its start */
+/* a writer of an ordered derivation, the rules' codes those of the one read, defined at its start */
 static void openOut(CW *w, FILE *o, CR *c) {
   memset(w, 0, sizeof *w);
   setvbuf(o, NULL, _IOFBF, 1 << 20);
@@ -82,7 +82,7 @@ static void trailer(CW *w, FILE *o, const long long *off0, const long long *off1
 /* ---------------- 1: the blocks back in their places ---------------- */
 typedef struct { long long off0, off1; long t0, t1, f0, f1; char *owner; } Blk;
 
-/* the table of a partitioned certificate; -1: not one */
+/* the table of a partitioned derivation; -1: not one */
 static int splitTable(FILE *f, long long size, Blk **out, long long *firstOut) {
   char tail[65]; long long at = size > 64 ? size - 64 : 0;
   fseeko64(f, at, SEEK_SET);
@@ -111,7 +111,7 @@ static int splitTable(FILE *f, long long size, Blk **out, long long *firstOut) {
   return count;
 }
 
-/* numbers in the partitioned certificate to those in sequence */
+/* numbers in the partitioned derivation to those in sequence */
 typedef struct { CW w; long K, FK; int32_t *kT, *kF, *bT, *bF; long capT, capF; long nt, nf; long *ls, *aux; int lcap, acap; } Un;
 static long uT(const Un *u, long i) {
   long x = i < 1 ? 0 : i <= u->K ? u->kT[i] : i - u->K <= u->capT ? u->bT[i - u->K] : 0;
@@ -538,7 +538,7 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
           Str b; str_init(&b); cpart_declHead(&b, &d, nT[d.ty]);
           if (d.hasV) str_addf(&b, " %ld", (long)nT[d.v]);
           str_add(&b, " (");
-          /* as cert.c writes them, without a space first */
+          /* as derivation.c writes them, without a space first */
           for (int k = 0; k < d.nroots; k++) str_addf(&b, "%s%s%ld", k ? " " : "", d.rootRefl[k] ? "=" : "", (long)(d.rootRefl[k] ? nT[d.roots[k]] : nF[d.roots[k]]));
           str_add(&b, ")");
           if (d.restLen) { str_add(&b, " "); str_addn(&b, d.rest, d.restLen); }
@@ -568,12 +568,12 @@ static void postOne(const char *in) {
   Str out, raw, red; str_init(&out); str_init(&raw); str_init(&red);
   str_addf(&out, "%s/%s", P_out, b); str_addf(&raw, "%s.raw", out.s); str_addf(&red, "%s.red", out.s);
   bool red1 = P_o.dedup || P_o.unread || P_o.unused || P_o.blocks; Stats st; memset(&st, 0, sizeof st);
-  if (cert_format(in) != 2) fatal("post: %s is not an ordered binary certificate", in);
+  if (derivation_format(in) != 2) fatal("post: %s is not an ordered binary derivation", in);
   bool blocks = unpartition(in, raw.s);
   if (!blocks && !red1) { if (!CopyFileA(in, out.s, FALSE)) fatal("post: cannot copy %s", in); }
   else {
     if (red1) { reduce(blocks ? raw.s : in, red.s, P_o, &st); if (blocks) remove(raw.s); }
-    cert_partition(red1 ? red.s : raw.s, out.s);
+    derivation_partition(red1 ? red.s : raw.s, out.s);
   }
   long long s0 = fileSize(in), s1 = fileSize(out.s);
   AcquireSRWLockExclusive(&P_lk);
@@ -588,9 +588,9 @@ static DWORD WINAPI postProc(LPVOID arg) {
   (void)arg;
   for (;;) { long k = InterlockedIncrement(&P_next) - 1; if (k >= P_n) return 0; postOne(P_list[k]); }
 }
-int cert_postMain(int argc, char **argv) {
+int derivation_postMain(int argc, char **argv) {
   int jobs = 1;
-  if (argc < 2) { fprintf(stderr, "mlcheck --post OUTDIR LIST [-j N] [-dedup] [-dedup-all] [-unread] [-unused] [-blocks] [-log FILE]\n"); return 2; }
+  if (argc < 2) { fprintf(stderr, "expounder --post OUTDIR LIST [-j N] [-dedup] [-dedup-all] [-unread] [-unused] [-blocks] [-log FILE]\n"); return 2; }
   P_out = argv[0];
   for (int i = 2; i < argc; i++) {
     if (!strcmp(argv[i], "-dedup")) P_o.dedup = true;
@@ -611,18 +611,18 @@ int cert_postMain(int argc, char **argv) {
     if (!n) continue;
     /* never into the folder read */
     char fi[4096], *base; if (!GetFullPathNameA(line, sizeof fi, fi, &base) || !base) fatal("post: %s", line);
-    base[-1] = 0; if (_stricmp(fi, full) == 0) fatal("post: %s is where the certificates are", P_out);
+    base[-1] = 0; if (_stricmp(fi, full) == 0) fatal("post: %s is where the derivations are", P_out);
     if (P_n == cap) { cap = cap ? 2 * cap : 256; P_list = xrealloc(P_list, (size_t)cap * sizeof(char *)); }
     P_list[P_n++] = xstrdup(line);
   }
   fclose(l);
-  if (P_log) fprintf(P_log, "certificate\tbytes\tbytes_out\tterms\tterms_out\tfacts\tfacts_out\tsame\tflipped\tunread\thyps_differ\tother_block\tseconds\n");
+  if (P_log) fprintf(P_log, "derivation\tbytes\tbytes_out\tterms\tterms_out\tfacts\tfacts_out\tsame\tflipped\tunread\thyps_differ\tother_block\tseconds\n");
   double t0 = now_sec();
   HANDLE h[64];
   for (int k = 0; k < jobs; k++) { h[k] = CreateThread(NULL, 1 << 20, postProc, NULL, STACK_SIZE_PARAM_IS_A_RESERVATION, NULL); if (!h[k]) fatal("post: no thread"); }
   WaitForMultipleObjects((DWORD)jobs, h, TRUE, INFINITE);
   if (P_log) fclose(P_log);
-  printf("%d certificates, %.1f s; %lld -> %lld bytes", P_n, now_sec() - t0, P_b0, P_b1);
+  printf("%d derivations, %.1f s; %lld -> %lld bytes", P_n, now_sec() - t0, P_b0, P_b1);
   if (P_tot.facts > 0) printf("; terms %ld -> %ld, facts %ld -> %ld; stated before: %ld same way, %ld made sym, %ld resting on other variables, %ld in another block; %ld unread premises",
     P_tot.terms, P_tot.termsOut, P_tot.facts, P_tot.factsOut, P_tot.same, P_tot.flipped, P_tot.hypsDiffer, P_tot.away, P_tot.unread);
   printf("\n");

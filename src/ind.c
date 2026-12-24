@@ -1,6 +1,6 @@
 /* Recursors generated from inductive types and compared with the declared ones (inductive.sml).
    Runs in the proof tier; everything here is scratch or temporary nodes. */
-#include "mlc.h"
+#include "expounder.h"
 
 typedef struct { Term **v; int n, cap; } TV;
 static void tv_add(TV *v, Term *x) {

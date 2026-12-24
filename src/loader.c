@@ -1,5 +1,5 @@
 /* Reading a module file and checking its declarations (loader.sml). */
-#include "mlc.h"
+#include "expounder.h"
 #include <io.h>
 #include <process.h>
 
@@ -202,7 +202,7 @@ static Term *cApp(Term *f, Term *a) {
       str_add(&b, "argument type mismatch: ");
       s = term_str(cfg.errDepth - 1, a); str_add(&b, s); free(s);
       str_add(&b, " : "); s = term_str(cfg.errDepth, tyOf(a)); str_add(&b, s); free(s);
-      if (getenv("MLCHECK_WHY")) { extern void tc_why(Term *, Term *, int); tc_why(tyOf(a), varTy(v), 0); }
+      if (getenv("EXPOUND_WHY")) { extern void tc_why(Term *, Term *, int); tc_why(tyOf(a), varTy(v), 0); }
       str_add(&b, " expected "); s = term_str(cfg.errDepth, varTy(v)); str_add(&b, s); free(s);
       str_add(&b, "; argument of "); s = term_str(cfg.errDepth, f); str_add(&b, s); free(s);
       if (cfg.verbose) {
@@ -284,7 +284,7 @@ static Term *convW(File *f, int i, const Ctx *ctx) {
   im_insert(&openCW, key, (uint64_t)(uintptr_t)t);
   return t;
 }
-/* a declaration done before (MLCHECK_CERT_BASE, MLCHECK_ONLY), in a module with others to check:
+/* a declaration done before (EXPOUND_DERIVATION_BASE, EXPOUND_ONLY), in a module with others to check:
    its terms are made unchecked too, and the conversions made for it forgotten after it, so that
    no checked declaration takes them */
 static bool convDone = false;
@@ -318,10 +318,10 @@ static Term *conv(File *f, int i, const Ctx *ctx) {
 }
 /* a trusted module's terms are made without checking their applications, binders and projections:
    its declarations are added unchecked (the conversions are shared within a module only, so a
-   module with a declaration to check checks them all). MLCHECK_TRUST_CHECKED=1: checked, as before */
+   module with a declaration to check checks them all). EXPOUND_TRUST_CHECKED=1: checked, as before */
 extern bool g_trustModule;
 static bool unchecked(void) {
-  static int off = -1; if (off < 0) off = getenv("MLCHECK_TRUST_CHECKED") ? 1 : 0;
+  static int off = -1; if (off < 0) off = getenv("EXPOUND_TRUST_CHECKED") ? 1 : 0;
   return (g_trustModule || convDone) && !off && !g_worker;
 }
 static Term *conv1(File *f, int i, const Ctx *ctx) {
@@ -557,26 +557,26 @@ static IList *recBlock(const char *name) {
   return groupList(name_intern(base));
 }
 
-static void certStatement(const char *name, const char *kind, int *lps, int nlps, Term *t) {
-  if (cert_on && !cert_isDone(name)) {
+static void derivationStatement(const char *name, const char *kind, int *lps, int nlps, Term *t) {
+  if (derivation_on && !derivation_isDone(name)) {
     /* the replay walks an inductive type's and a constructor's typing as pi facts */
     bool st = strcmp(kind, "ind") == 0 || strcmp(kind, "ctor") == 0;
     if (st) g_noInfer++;
     int r = tyFact(t);
     if (st) g_noInfer--;
-    cert_decl(name, kind, lps, nlps, t, NULL, &r, 1);
+    derivation_decl(name, kind, lps, nlps, t, NULL, &r, 1);
   }
 }
-static void certValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
-  if (cert_on && !cert_isDone(name)) {
-    int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFactUp(tyOf(value), t) : cert_get(tyOf(value), t); r[2] = tyFact(t);
-    cert_decl(name, kind, lps, nlps, t, value, r, 3);
+static void derivationValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
+  if (derivation_on && !derivation_isDone(name)) {
+    int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFactUp(tyOf(value), t) : derivation_get(tyOf(value), t); r[2] = tyFact(t);
+    derivation_decl(name, kind, lps, nlps, t, value, r, 3);
   }
 }
 
 /* ---------------- the stage model: theorems for constants at different levels (stages.c) ---------------- */
-/* MLCHECK_STAGE_NEED=<file>: the theorems wanted, as lines of the export, each group after a line (after "constant"):
-   the terms, numbered from 0 through the file, and the declaration. mlcheck/stage_merge.py puts them into the modules */
+/* EXPOUND_STAGE_NEED=<file>: the theorems wanted, as lines of the export, each group after a line (after "constant"):
+   the terms, numbered from 0 through the file, and the declaration. tools/stage_merge.py puts them into the modules */
 static FILE *expOut = NULL; static IMap expLvM, expClosed, expOpenM, expVar; static bool expInit = false;
 static long expNL = 0, expNE = 0;
 #define EXP_ABSENT UINT64_MAX
@@ -696,8 +696,8 @@ static bool stageThm(int c) {
 }
 /* at the end: the theorems of the constants that were compared at different levels, and of those that these need */
 void stage_finish(void) {
-  const char *out = getenv("MLCHECK_STAGE_NEED"); if (!stagesOn() || !out) return;
-  expOut = fopen(out, "wb"); if (!expOut) { printf("cannot write MLCHECK_STAGE_NEED\n"); return; }
+  const char *out = getenv("EXPOUND_STAGE_NEED"); if (!stagesOn() || !out) return;
+  expOut = fopen(out, "wb"); if (!expOut) { printf("cannot write EXPOUND_STAGE_NEED\n"); return; }
   int *v, n = 0;
   for (; n < stage_wanted(&v); n++) {
     stageThm(v[n]);
@@ -737,13 +737,13 @@ static void queueProof(const char *name, int *lps, int nlps, Term *t, int vi) {
   if (npj == cappj) { cappj = cappj ? 2 * cappj : 256; pjobs = xrealloc(pjobs, cappj * sizeof(PJob)); }
   PJob *j = &pjobs[npj++]; memset(j, 0, sizeof *j);
   j->name = xstrdup(name); j->lps = lps; j->nlps = nlps; j->t = t; j->vi = vi;
-  cert_keepTerm(t);
+  derivation_keepTerm(t);
 }
 
 /* a constant of the expression that is not declared yet (-1: none). A module can list a theorem
    before a constant that only its proof names: the theorem then waits for it as a declaration
    waits for a constant of its type (O_DEFERRED), so that the declarations are added, and their
-   certificates written, in an order in which each one has all it rests on before it */
+   derivations written, in an order in which each one has all it rests on before it */
 static int firstUnknown(File *f, int root) {
   IMap seen; im_init(&seen, 1024);
   int cap = 1024, n = 0, res = -1; int *st = xmalloc(cap * sizeof(int));
@@ -771,20 +771,20 @@ static OutKind body(DeclCtx *c) {
     /* SML: add (name, lps, convType f tyi, info ()): the value after the type. The type is not
        inferred again (it was when the declaration was checked): over a long chain of trusted
        modules that inference was most of the run's time and its nodes most of its memory.
-       MLCHECK_DONE_TYPES=1 infers it as before */
-    static int inferDone = -1; if (inferDone < 0) inferDone = getenv("MLCHECK_DONE_TYPES") ? 1 : 0;
+       EXPOUND_DONE_TYPES=1 infers it as before */
+    static int inferDone = -1; if (inferDone < 0) inferDone = getenv("EXPOUND_DONE_TYPES") ? 1 : 0;
     Term *t = inferDone ? convType(f, (int)l[3]->i) : conv(f, (int)l[3]->i, NULL);
     CDecl *d;
     if (strcmp(c->kind, "def") == 0) { d = newDecl(C_DEF); d->value = conv(f, (int)l[4]->i, NULL); d->height = hintHeight(l[5]); }
     else d = newDecl(strcmp(c->kind, "thm") == 0 ? C_THM : C_OPQ);
     add(c->name, c->lps, c->nlps, t, d);
-    cert_skipped++;
+    derivation_skipped++;
     return O_OK;
   }
   if (strcmp(c->kind, "axiom") == 0) {
     Term *t = convType(f, (int)l[3]->i);
     add(c->name, c->lps, c->nlps, t, newDecl(C_AX));
-    certStatement(c->name, "axiom", c->lps, c->nlps, t);
+    derivationStatement(c->name, "axiom", c->lps, c->nlps, t);
     return O_OK;
   }
   if (strcmp(c->kind, "def") == 0) {
@@ -792,7 +792,7 @@ static OutKind body(DeclCtx *c) {
     Term *value = conv(f, (int)l[4]->i, NULL);
     if (subtypeT(tyOf(value), t)) {
       { extern void wrap_def(const char *, int *, int, Term *); wrap_def(c->name, c->lps, c->nlps, value); }
-      certValue(c->name, "def", c->lps, c->nlps, t, value);
+      derivationValue(c->name, "def", c->lps, c->nlps, t, value);
       CDecl *d = newDecl(C_DEF); d->value = value; d->height = hintHeight(l[5]);
       add(c->name, c->lps, c->nlps, t, d);
       return O_OK;
@@ -825,7 +825,7 @@ static OutKind body(DeclCtx *c) {
           if (TRY(h2)) {
             Term *value = conv(f, vi, NULL);
             okp = subtypeT(tyOf(value), t);
-            if (okp) certValue(c->name, "thm", c->lps, c->nlps, t, value);
+            if (okp) derivationValue(c->name, "thm", c->lps, c->nlps, t, value);
             try_pop(&h2);
           } else { cfg.inProof = false; rethrow(); }
           cfg.inProof = false;
@@ -848,7 +848,7 @@ static OutKind body(DeclCtx *c) {
     Term *t = convType(f, (int)l[3]->i);
     Term *value = conv(f, (int)l[4]->i, NULL);
     add(c->name, c->lps, c->nlps, t, newDecl(C_OPQ));
-    if (subtypeT(tyOf(value), t)) { certValue(c->name, "opaque", c->lps, c->nlps, t, value); return O_OK; }
+    if (subtypeT(tyOf(value), t)) { derivationValue(c->name, "opaque", c->lps, c->nlps, t, value); return O_OK; }
     free(g_exmsg); g_exmsg = xstrdup("value does not have the declared type");
     return O_FAILED;
   }
@@ -857,7 +857,7 @@ static OutKind body(DeclCtx *c) {
     Term *t = convType(f, (int)l[3]->i);
     CDecl *d = newDecl(C_QUOT); d->quot = k;
     add(c->name, c->lps, c->nlps, t, d);
-    certStatement(c->name, "quot", c->lps, c->nlps, t);
+    derivationStatement(c->name, "quot", c->lps, c->nlps, t);
     return O_TRUSTED;
   }
   if (strcmp(c->kind, "ind") == 0) {
@@ -872,7 +872,7 @@ static OutKind body(DeclCtx *c) {
     IList *nb = palloc(sizeof(IList)); nb->n = (block ? block->n : 0) + 1; nb->v = palloc(nb->n * sizeof(int));
     for (int k = 0; k + 1 < nb->n; k++) nb->v[k] = block->v[k];
     nb->v[nb->n - 1] = name_intern(c->name); block = nb;
-    certStatement(c->name, "ind", c->lps, c->nlps, t);
+    derivationStatement(c->name, "ind", c->lps, c->nlps, t);
     return O_OK;
   }
   if (strcmp(c->kind, "ctor") == 0) {
@@ -880,7 +880,7 @@ static OutKind body(DeclCtx *c) {
     CDecl *d = newDecl(C_CTOR); d->ind = name_intern(sx_str(l[4])); d->np = (int)l[5]->i; d->nf = (int)l[6]->i;
     add(c->name, c->lps, c->nlps, t, d);
     checkCtor(t, d->ind, d->np, d->nf);
-    certStatement(c->name, "ctor", c->lps, c->nlps, t);
+    derivationStatement(c->name, "ctor", c->lps, c->nlps, t);
     return O_OK;
   }
   if (strcmp(c->kind, "rec") == 0) {
@@ -915,7 +915,7 @@ static OutKind body(DeclCtx *c) {
       dropProofTier(f);
       try_pop(&h);
     } else { dropProofTier(f); rethrow(); }
-    certStatement(c->name, "rec", c->lps, c->nlps, t);
+    derivationStatement(c->name, "rec", c->lps, c->nlps, t);
     return O_OK;
   }
   return O_OK;
@@ -1006,7 +1006,7 @@ static void proofCheck(File *f, PJob *j) {
     cfg.inProof = true;
     Term *value = conv(f, j->vi, NULL);
     bool okp = subtypeT(tyOf(value), j->t);
-    if (okp) certValue(j->name, "thm", j->lps, j->nlps, j->t, value);
+    if (okp) derivationValue(j->name, "thm", j->lps, j->nlps, j->t, value);
     cfg.inProof = false;
     try_pop(&h);
     j->out = okp ? O_OK : O_FAILED;
@@ -1030,9 +1030,9 @@ static void proofCheck(File *f, PJob *j) {
 
 /* a worker: its file of records (one for its life, emptied when a batch it begins is the first
    of the queue: every record of the batches before it merged), the batch it is on, and what its
-   certificate starts from in that batch's module */
-/* each worker's records in memory (cfmt.c), read by the main thread for the merge */
-#include "cfmt.h"
+   derivation starts from in that batch's module */
+/* each worker's records in memory (format.c), read by the main thread for the merge */
+#include "format.h"
 static MBuf wBuf[MAX_WORKERS];
 static TLS MBuf *wOut = NULL;
 static TLS long wBatch = 0;
@@ -1049,23 +1049,23 @@ void worker_init(void) {
    worker's facts as their records come, in job order, is not affected */
 long g_workerResets = 0;
 static void workerFree(void) {
-  cert_workerPhase(wOut, wShOn, wShL, wShT);
+  derivation_workerPhase(wOut, wShOn, wShL, wShT);
   im_clear(&closedW); im_clear(&openCW);
   /* its nodes: nothing refers to them now (main thread's nodes it read are not its own) */
-  { const char *e = getenv("MLCHECK_RECLAIM"); if (!(e && strcmp(e, "0") == 0)) term_reclaim(false); else clearTemp(); }
+  { const char *e = getenv("EXPOUND_RECLAIM"); if (!(e && strcmp(e, "0") == 0)) term_reclaim(false); else clearTemp(); }
 }
 /* a worker with no job left: what it has is of no use to the next module's proofs */
 void worker_idle(void) { if (wOut && worker_bytes() > (1u << 24)) workerFree(); }
 
 /* a module's queued proofs, checked by the workers, merged by the main thread in the module's
    order. Stages: all of them; those stopped at a limit (stoppedAtLimit), again one at a
-   time; with MLCHECK_OVERLAP the failed ones again by a worker with nothing cached (without it
+   time; with EXPOUND_OVERLAP the failed ones again by a worker with nothing cached (without it
    the main thread does that, as run does) */
 typedef struct PMod {
   PJob *jobs; int n;
   File *f; char *buf; ABlk *arena;
   bool shOn; long shLOff, shTOff;
-  CertW *cw;                   /* MLCHECK_OVERLAP: the module's certificate, detached */
+  DerivationW *cw;                   /* EXPOUND_OVERLAP: the module's derivation, detached */
   int stage; int *idx; int nidx; char **msg0;
   ParBatch *b;
   double t0; int heapRetried, heapRetriedOk; int fatalK;
@@ -1079,22 +1079,22 @@ static long syncId = 0;   /* without overlap: each par_run a batch of its own (i
    (A batch first in the queue is no sign of that: the head module's later stages are submitted
    after the next modules' batches, and merged before them.) */
 static long wUnmerged[MAX_WORKERS];
-/* MLCHECK_SCOPED: a proof's records refer to none of an earlier proof's, so a worker keeps nothing
+/* EXPOUND_SCOPED: a proof's records refer to none of an earlier proof's, so a worker keeps nothing
    from one proof to the next */
-static bool scopedJobs(void) { static int b = -1; if (b < 0) { const char *e = getenv("MLCHECK_SCOPED"); const char *f = getenv("MLCHECK_FREE_EACH"); b = (e && strcmp(e, "1") == 0) || (f && strcmp(f, "0") != 0); } return b; }
+static bool scopedJobs(void) { static int b = -1; if (b < 0) { const char *e = getenv("EXPOUND_SCOPED"); const char *f = getenv("EXPOUND_FREE_EACH"); b = (e && strcmp(e, "1") == 0) || (f && strcmp(f, "0") != 0); } return b; }
 static void jobRun(PMod *pm, ParBatch *b, PJob *j, bool fresh) {
   long id = b ? par_batchId(b) : syncId;
   if (wBatch != id) {
     wBatch = id;
     cfg = *g_mainCfg; cfg.nodeLimit = cfg.workerNodeLimit;
     wShOn = pm->shOn; wShL = pm->shLOff; wShT = pm->shTOff;
-    if (!wOut) { wOut = &wBuf[par_worker()]; mb_init(wOut, (size_t)envSize("MLCHECK_WORKER_RECORDS_GB", 64) << 30); }
+    if (!wOut) { wOut = &wBuf[par_worker()]; mb_init(wOut, (size_t)envSize("EXPOUND_WORKER_RECORDS_GB", 64) << 30); }
     else if (__atomic_load_n(&wUnmerged[par_worker()], __ATOMIC_ACQUIRE) == 0) mb_reset(wOut);
     workerFree();
   } else if (fresh || scopedJobs()) workerFree();
   j->w = par_worker();
   j->off0 = (long long)wOut->len;
-  cert_jobStart();
+  derivation_jobStart();
   long s0[4] = {cfg.stackStops, cfg.nodeStops, cfg.bigNatStops, cfg.heapStops};
   proofCheck(pm->f, j);
   j->stops[0] = cfg.stackStops - s0[0]; j->stops[1] = cfg.nodeStops - s0[1];
@@ -1124,9 +1124,9 @@ static void checkAgain(PJob *j) {
 static void mergeRecords(PJob *j) {
   cfg.stackStops += j->stops[0]; cfg.nodeStops += j->stops[1]; cfg.bigNatStops += j->stops[2]; cfg.heapStops += j->stops[3];
   if (j->off1 > j->off0) {
-    cert_scopeBegin();
-    cert_mergeRangeMem(&wBuf[j->w], j->off0, j->off1, j->w);
-    cert_scopeEnd();
+    derivation_scopeBegin();
+    derivation_mergeRangeMem(&wBuf[j->w], j->off0, j->off1, j->w);
+    derivation_scopeEnd();
   }
   __atomic_sub_fetch(&wUnmerged[j->w], 1, __ATOMIC_RELEASE);
 }
@@ -1135,7 +1135,7 @@ static void proofMerged(PJob *j) {
   if (j->out != O_FAILED && (j->retry || !stoppedAtLimit(j))) report(j->name, j->out, NULL, j->dt);
 }
 
-/* without MLCHECK_OVERLAP: the module waits for its proofs */
+/* without EXPOUND_OVERLAP: the module waits for its proofs */
 static PMod *syncPM; static int *retryK = NULL, nRetry = 0;
 /* the proofs from syncBase on. One stopped at a limit is checked again alone before those after
    it are merged, so that the records stay in the module's order (a record names only earlier
@@ -1146,7 +1146,7 @@ static void proofJobS(int k) { jobRun(syncPM, NULL, &syncPM->jobs[syncBase + k],
 static void proofMergedS(int k) {
   PJob *j = &syncPM->jobs[syncBase + k];
   if (syncHold) { __atomic_sub_fetch(&wUnmerged[j->w], 1, __ATOMIC_RELEASE); return; }
-  cert_deferMerge(syncBase + k);   /* the main thread's declarations before this proof */
+  derivation_deferMerge(syncBase + k);   /* the main thread's declarations before this proof */
   if (stoppedAtLimit(j)) { syncHold = true; syncFirst = syncBase + k; }
   proofMerged(j);
 }
@@ -1172,26 +1172,26 @@ static void runProofsSync(File *f) {
     /* a batch is taken by the workers as a new one: their files emptied (each module's merge has
        ended before the next is submitted) */
     syncBase = start; syncHold = false; syncFirst = -1; syncId--;
-    cert_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
+    derivation_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
     par_run(npj - start, proofJobS, proofMergedS);
-    cert_mergeEnd();
+    derivation_mergeEnd();
     if (!syncHold) break;
     /* the one stopped at a limit (stoppedAtLimit): again alone, by a worker that frees its own
        after it; then those after it */
     nRetry = 1; retryK[0] = syncFirst;
     checkAgain(&pjobs[syncFirst]);
-    cert_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
+    derivation_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
     syncId--;
     par_runAlone(1, proofJobR, proofMergedR);
-    cert_mergeEnd();
+    derivation_mergeEnd();
     heapRetried++; if (pjobs[syncFirst].out == O_OK) heapRetriedOk++;
     start = syncFirst + 1;
   }
   /* the main thread's declarations after the last proof */
-  cert_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
-  cert_deferMerge(-1);
-  cert_mergeEnd();
-  cert_deferFinish();
+  derivation_mergeBegin(&pm.shOn, &pm.shLOff, &pm.shTOff);
+  derivation_deferMerge(-1);
+  derivation_mergeEnd();
+  derivation_deferFinish();
   double wall = now_sec() - t0, sum = 0;
   for (int k = 0; k < npj; k++) sum += pjobs[k].dt;
   int fatalK = -1;
@@ -1222,9 +1222,9 @@ static void runProofsSync(File *f) {
   freeJobs();
 }
 
-/* ---- MLCHECK_OVERLAP: the main thread goes on with the next modules while the workers check a
+/* ---- EXPOUND_OVERLAP: the main thread goes on with the next modules while the workers check a
    module's proofs. The modules end in order (ovHead first): a module's records are merged into
-   its detached certificate, its results reported and its end in main.c (finish) done once its
+   its detached derivation, its results reported and its end in main.c (finish) done once its
    proofs are. The workers see none of the environment tier (tc.c), and the tables they read
    are grown or freed only while they are paused (ov_pause) */
 static PMod *ovHead = NULL, *ovTail = NULL;
@@ -1232,10 +1232,10 @@ static PMod *ovCur = NULL;   /* the module being read: its proofs, once queued *
 static void swapIn(PMod *pm, Result **sr, int *sn, int *sc) {
   *sr = g_results; *sn = g_nresults; *sc = g_capresults;
   g_results = pm->res; g_nresults = pm->nres; g_capresults = pm->capres;
-  cert_mergeInto(pm->cw);
+  derivation_mergeInto(pm->cw);
 }
 static void swapOut(PMod *pm, Result *sr, int sn, int sc) {
-  cert_mergeInto(NULL);
+  derivation_mergeInto(NULL);
   pm->res = g_results; pm->nres = g_nresults; pm->capres = g_capresults;
   g_results = sr; g_nresults = sn; g_capresults = sc;
 }
@@ -1301,13 +1301,13 @@ static void ovFinish(PMod *pm) {
   }
   Result *sr; int sn, sc;
   swapIn(pm, &sr, &sn, &sc);
-  cert_mergeInto(NULL);
+  derivation_mergeInto(NULL);
   if (pm->fatalK >= 0) {
     PJob *j = &pm->jobs[pm->fatalK];
     if (j->ex == EX_FAIL) printf("  module: reader failure %s\n", j->msg ? j->msg : "");
     else fatal("a proof's check failed: %s", j->msg ? j->msg : "");
   }
-  cert_finishDetached(pm->cw); pm->cw = NULL;
+  derivation_finishDetached(pm->cw); pm->cw = NULL;
   for (int k = 0; k < pm->n; k++) { free(pm->jobs[k].name); free(pm->jobs[k].msg); }
   free(pm->jobs);
   if (pm->msg0) { for (int i = 0; i < pm->nidx; i++) free(pm->msg0[i]); free(pm->msg0); }
@@ -1371,8 +1371,8 @@ static void runProofsOverlap(File *f) {
   pm->jobs = xmalloc(npj * sizeof(PJob)); memcpy(pm->jobs, pjobs, npj * sizeof(PJob)); pm->n = npj; npj = 0;
   /* the file stays with the proofs (its expressions; the arena and source in load_module) */
   pm->f = xmalloc(sizeof(File)); *pm->f = *f; f->levels = NULL; f->ex = NULL; f->nex = f->nlevels = 0;
-  cert_mergeBegin(&pm->shOn, &pm->shLOff, &pm->shTOff);
-  pm->cw = cert_detach();
+  derivation_mergeBegin(&pm->shOn, &pm->shLOff, &pm->shTOff);
+  pm->cw = derivation_detach();
   /* no node of the environment tier left where a worker reads (a permanent node's type slot):
      the tier is freed at the module's end, while the workers go on */
   clearEnvCaches();
@@ -1387,26 +1387,26 @@ static void runProofs(File *f) {
   dropProofTier(f);
   tc_mainPrepare();
   name_reserve(1 << 20);
-  cert_deferStop();
+  derivation_deferStop();
   if (g_overlap) runProofsOverlap(f); else runProofsSync(f);
 }
-/* a certificate is in the environment's order: what the main thread certifies after a queued proof
+/* a derivation is in the environment's order: what the main thread records after a queued proof
    is kept and merged in its place among the proofs, which run as one batch at the module's end
-   (cert.c, cert_deferSeg). Not with MLCHECK_OVERLAP, where a module's proofs are merged after
+   (derivation.c, derivation_deferSeg). Not with EXPOUND_OVERLAP, where a module's proofs are merged after
    its end */
 static void proofsBefore(File *f, Sx *x) {
   (void)f; (void)x;
-  if (npj == 0 || !cert_on || g_overlap) return;
-  cert_deferSeg(npj);
+  if (npj == 0 || !derivation_on || g_overlap) return;
+  derivation_deferSeg(npj);
 }
 
-/* MLCHECK_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
+/* EXPOUND_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
    listed are left out (the cone of a theorem by declaration); inductive types are all kept */
 static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
 static bool onlyWanted(const char *kind, const char *name) {
   if (!onlyInit) {
     onlyInit = true;
-    const char *p = getenv("MLCHECK_NEEDED");
+    const char *p = getenv("EXPOUND_NEEDED");
     FILE *in = p ? fopen(p, "rb") : NULL;
     if (p && !in) { printf("cannot read %s\n", p); exit(1); }
     if (in) {
@@ -1443,7 +1443,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   bool form = false;
   if ((isA(l[0], "def") || isA(l[0], "thm") || isA(l[0], "opaque")) && n >= 2) {
     char *nm = sx_str(l[1]);
-    if (cert_isDone(nm)) {
+    if (derivation_isDone(nm)) {
       c.name = nm; c.done = true;
       if (isA(l[0], "def") && n == 6 && isI[3] && isI[4]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; idxs[1] = l[4]->i; nidx = 2; form = true; }
       else if ((isA(l[0], "thm") || isA(l[0], "opaque")) && n == 5 && isI[3]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; nidx = 1; form = true; }

@@ -1,4 +1,4 @@
-/* Certificate records in two formats (binary; MLCHECK_CERT_FORMAT=text for text).
+/* Derivation records in two formats (binary; EXPOUND_DERIVATION_FORMAT=text for text).
 
    text: one record a line, as the readers have read them so far:
      (l id ...) (t id kind ...) (p id) (q id) (e|y id rule lhs rhs (prem..) (aux..) (nums..)) (d ...)
@@ -6,7 +6,7 @@
    binary: the same records, smaller. v is a number in 7-bit groups, low first, the high bit set
    on all bytes but the last; z one with its sign in bit 0; s a string as v length, then bytes.
      0xFF "MLCB1"              a part's start: the deltas below start again from 0 (a
-                               certificate may be parts appended to each other)
+                               derivation may be parts appended to each other)
      0xFF "MLCB3"              a part's start, the records after it in order (below). MLCB2, before:
                                the same with nothing left out
      0x01 v code s name        a rule's code, for the facts after it in the file (codes are of the
@@ -22,7 +22,7 @@
    A term or fact at a known offset is read alone, its id known (the index): its references are
    relative to its own id, or to its lhs; only the first number is relative to the record before.
 
-   In order (MLCB3, a certificate as written): the terms are numbered 1, 2, ... in the order of
+   In order (MLCB3, a derivation as written): the terms are numbered 1, 2, ... in the order of
    their records, the facts too (an appended part goes on from the numbers before it), and a
    record has no id: a term is the one after the term before, a fact the one after the fact
    before. References are to records before, so distances, v:
@@ -39,11 +39,11 @@
        (text, and as a declaration's root: =t)
      - a typing inferred from the structure (infer) is stated without the typings of subterms it
        rests on: for a subterm a reader takes the premise of it, if there is one, else the first
-       fact y of it in the certificate, before the one being read, by a rule other than infer,
+       fact y of it in the derivation, before the one being read, by a rule other than infer,
        inferu, conv and tyconv, else the subterm's own structure. inferu (no type stated) is written only
        where a premise is needed for that. */
-#include "mlc.h"
-#include "cfmt.h"
+#include "expounder.h"
+#include "format.h"
 
 /* ---------------- a worker's records in memory ---------------- */
 #include <windows.h>
@@ -103,7 +103,7 @@ void cw_init_seq(CW *w, FILE *f, long terms, long facts) {
 }
 /* a new part (same file): deltas from 0 again, the rule codes kept */
 void cw_part(CW *w) {
-  if (w->seq) fatal("cert: a part within an ordered certificate");
+  if (w->seq) fatal("derivation: a part within an ordered derivation");
   w->prevT = 0; w->prevF = 0;
   if ((w->f || w->mb) && w->bin) { wb(w, 0xFF); wbytes(w, "MLCB1", 5); }
 }
@@ -187,21 +187,21 @@ void cw_rec(CW *w, const Rec *r) {
         fputs(")\n", f);
         return;
     }
-    fatal("cert: a record of kind %c", r->k);
+    fatal("derivation: a record of kind %c", r->k);
   }
   if (w->seq) {
     switch (r->k) {
       case 'x': wb(w, 0x02); ws(w, r->s, r->slen); return;
       case 'p': case 'q': wb(w, r->k == 'p' ? 0x20 : 0x21); wv(w, (uint64_t)(w->prevT - r->id)); return;
       case 'e': case 'y': {
-        if (r->id != w->prevF + 1) fatal("cert: fact %ld written after %ld", r->id, w->prevF);
+        if (r->id != w->prevF + 1) fatal("derivation: fact %ld written after %ld", r->id, w->prevF);
         int code = ruleCode(w, r->rule);
         wb(w, r->k == 'e' ? 0x30 : 0x31);
         w->prevF = r->id;
         wv(w, (uint64_t)code); wv(w, (uint64_t)r->lhs); wz(w, r->rhs - r->lhs);
         wv(w, (uint64_t)r->nls); for (int k = 0; k < r->nls; k++) {
           if (r->ls[k] < 0) { wb(w, 0); wz(w, (-r->ls[k] - 1) - r->lhs); }
-          else if (r->ls[k] < 1 || r->ls[k] >= r->id) fatal("cert: fact %ld rests on %ld", r->id, r->ls[k]);
+          else if (r->ls[k] < 1 || r->ls[k] >= r->id) fatal("derivation: fact %ld rests on %ld", r->id, r->ls[k]);
           else wv(w, (uint64_t)(r->id - r->ls[k]));
         }
         wv(w, (uint64_t)r->naux); for (int k = 0; k < r->naux; k++) wz(w, r->aux[k] - r->lhs);
@@ -209,7 +209,7 @@ void cw_rec(CW *w, const Rec *r) {
         return;
       }
       case 't': {
-        if (r->id != w->prevT + 1) fatal("cert: term %ld written after %ld", r->id, w->prevT);
+        if (r->id != w->prevT + 1) fatal("derivation: term %ld written after %ld", r->id, w->prevT);
         int tag = r->tk == K_VAR && r->hasB ? 3 : r->tk == K_VAR ? 2 : r->tk == K_SORT ? 0 : r->tk == K_CONST ? 1
                 : r->tk == K_APP ? 4 : r->tk == K_LAM ? 5 : r->tk == K_PI ? 6 : r->tk == K_LET ? 7 : r->tk == K_LIT ? 8 : 9;
         wb(w, 0x10 + tag);
@@ -226,7 +226,7 @@ void cw_rec(CW *w, const Rec *r) {
         return;
       }
     }
-    fatal("cert: a record of kind %c", r->k);
+    fatal("derivation: a record of kind %c", r->k);
   }
   switch (r->k) {
     case 'x': wb(w, 0x02); ws(w, r->s, r->slen); return;
@@ -258,7 +258,7 @@ void cw_rec(CW *w, const Rec *r) {
       return;
     }
   }
-  fatal("cert: a record of kind %c", r->k);
+  fatal("derivation: a record of kind %c", r->k);
 }
 
 /* ---------------- reading (binary) ---------------- */
@@ -274,14 +274,14 @@ static int rb(CR *c) {
 }
 static uint64_t rv(CR *c) {
   uint64_t x = 0; int sh = 0, b;
-  do { b = rb(c); if (b < 0) fatal("cert: a binary certificate cut short"); x |= (uint64_t)(b & 127) << sh; sh += 7; } while (b & 128);
+  do { b = rb(c); if (b < 0) fatal("derivation: a binary derivation cut short"); x |= (uint64_t)(b & 127) << sh; sh += 7; } while (b & 128);
   return x;
 }
 static int64_t rz(CR *c) { uint64_t x = rv(c); return x & 1 ? -(int64_t)(x >> 1) : (int64_t)(x >> 1); }
 static char *rs(CR *c, size_t *len, int slot) {
   size_t n = (size_t)rv(c);
   if (n + 1 > c->scap[slot]) { c->scap[slot] = n + 1 + 64; c->sb[slot] = xrealloc(c->sb[slot], c->scap[slot]); }
-  for (size_t i = 0; i < n; i++) { int b = rb(c); if (b < 0) fatal("cert: a binary certificate cut short"); c->sb[slot][i] = (char)b; }
+  for (size_t i = 0; i < n; i++) { int b = rb(c); if (b < 0) fatal("derivation: a binary derivation cut short"); c->sb[slot][i] = (char)b; }
   c->sb[slot][n] = 0; *len = n; return c->sb[slot];
 }
 static long *rlist(CR *c, int slot, int n) {
@@ -314,7 +314,7 @@ bool cr_next(CR *c, Rec *r) {
       char m[5];
       for (int i = 0; i < 5; i++) { int b = rb(c); m[i] = (char)b; }
       if (memcmp(m, "MLCB2", 5) == 0 || memcmp(m, "MLCB3", 5) == 0) { c->seq = true; continue; }
-      if (memcmp(m, "MLCB1", 5) != 0) fatal("cert: not a binary certificate part");
+      if (memcmp(m, "MLCB1", 5) != 0) fatal("derivation: not a binary derivation part");
       c->seq = false; c->prevT = 0; c->prevF = 0; continue;
     }
     if (tag == 0x01) {
@@ -337,7 +337,7 @@ bool cr_next(CR *c, Rec *r) {
         r->k = tag == 0x30 ? 'e' : 'y';
         r->id = ++c->prevF;
         int code = (int)rv(c);
-        if (code >= c->nrules || !c->rules[code]) fatal("cert: rule %d not defined", code);
+        if (code >= c->nrules || !c->rules[code]) fatal("derivation: rule %d not defined", code);
         r->rule = c->rules[code];
         r->lhs = (long)rv(c); r->rhs = r->lhs + (long)rz(c);
         r->nls = (int)rv(c); r->ls = rlist(c, 0, r->nls); for (int k = 0; k < r->nls; k++) {
@@ -365,14 +365,14 @@ bool cr_next(CR *c, Rec *r) {
         }
         return true;
       }
-      fatal("cert: an unknown record (byte %d at %llu)", tag, (unsigned long long)c->recOff);
+      fatal("derivation: an unknown record (byte %d at %llu)", tag, (unsigned long long)c->recOff);
     }
     if (tag == 0x20 || tag == 0x21) { r->k = tag == 0x20 ? 'p' : 'q'; r->id = c->prevT + (long)rz(c); return true; }
     if (tag == 0x30 || tag == 0x31) {
       r->k = tag == 0x30 ? 'e' : 'y';
       r->id = c->prevF + (long)rz(c); c->prevF = r->id;
       int code = (int)rv(c);
-      if (code >= c->nrules || !c->rules[code]) fatal("cert: rule %d not defined", code);
+      if (code >= c->nrules || !c->rules[code]) fatal("derivation: rule %d not defined", code);
       r->rule = c->rules[code];
       r->lhs = (long)rv(c); r->rhs = r->lhs + (long)rz(c);
       r->nls = (int)rv(c); r->ls = rlist(c, 0, r->nls); for (int k = 0; k < r->nls; k++) ((long *)r->ls)[k] = r->id - (long)rz(c);
@@ -397,12 +397,12 @@ bool cr_next(CR *c, Rec *r) {
       }
       return true;
     }
-    fatal("cert: an unknown record (byte %d at %llu)", tag, (unsigned long long)c->recOff);
+    fatal("derivation: an unknown record (byte %d at %llu)", tag, (unsigned long long)c->recOff);
   }
 }
 
-/* is the file a binary certificate (its first byte)? */
-bool cert_is_binary(const char *path) {
+/* is the file a binary derivation (its first byte)? */
+bool derivation_is_binary(const char *path) {
   FILE *f = fopen(path, "rb");
   if (!f) return false;
   int b = getc(f); fclose(f);
@@ -410,7 +410,7 @@ bool cert_is_binary(const char *path) {
 }
 
 /* 0: text, 1: binary with ids (a worker's), 2: binary in order (no index needed) */
-int cert_format(const char *path) {
+int derivation_format(const char *path) {
   FILE *f = fopen(path, "rb");
   if (!f) return 0;
   unsigned char m[6] = {0};
@@ -419,12 +419,12 @@ int cert_format(const char *path) {
   return memcmp(m + 1, "MLCB2", 5) == 0 || memcmp(m + 1, "MLCB3", 5) == 0 ? 2 : 1;
 }
 
-/* mlcheck --text x.cert: the binary certificate as text, to stdout (or the file given) */
-int cert_to_text(const char *path, const char *outPath) {
+/* expounder --text x.deriv: the binary derivation as text, to stdout (or the file given) */
+int derivation_to_text(const char *path, const char *outPath) {
   FILE *in = fopen(path, "rb");
-  if (!in) { fprintf(stderr, "mlcheck --text: cannot read %s\n", path); return 2; }
-  FILE *o = outPath ? fopen(outPath, "w") : stdout;   /* text mode: CRLF lines, as a text certificate */
-  if (!o) { fprintf(stderr, "mlcheck --text: cannot write %s\n", outPath); return 2; }
+  if (!in) { fprintf(stderr, "expounder --text: cannot read %s\n", path); return 2; }
+  FILE *o = outPath ? fopen(outPath, "w") : stdout;   /* text mode: CRLF lines, as a text derivation */
+  if (!o) { fprintf(stderr, "expounder --text: cannot write %s\n", outPath); return 2; }
   setvbuf(o, NULL, _IOFBF, 1 << 20);
   static CR c; cr_init(&c, in);
   CW w; memset(&w, 0, sizeof w); cw_init(&w, o, false);

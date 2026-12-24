@@ -1,5 +1,5 @@
 /* The driver (main.sml): checks a list of module files in order, in one environment. */
-#include "mlc.h"
+#include "expounder.h"
 
 static const char *envs(const char *v, const char *d) { const char *s = getenv(v); return s ? s : d; }
 static long envl(const char *v, long d) { const char *s = getenv(v); return s ? strtol(s, NULL, 10) : d; }
@@ -17,7 +17,32 @@ static void realStr(char *buf, size_t n, double x) {
   o[k] = 0;
   if (!hasDot) snprintf(buf, n, "%s.0", o); else snprintf(buf, n, "%s", o);
 }
-static double memMB(void) { extern size_t g_scratch_bytes, g_map_bytes, g_cert_bytes; if (getenv("MLCHECK_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB, maps %.0f MB, cert %.0f MB, ids %.1f%%\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0, g_map_bytes / 1048576.0, g_cert_bytes / 1048576.0, 100 * term_idsUsed()); return (term_bytes() + g_palloc_bytes + g_scratch_bytes + g_map_bytes + g_cert_bytes) / 1048576.0; }
+static double memMB(void) { extern size_t g_scratch_bytes, g_map_bytes, g_derivation_bytes; if (getenv("EXPOUND_MEMDEBUG")) printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB, maps %.0f MB, derivation %.0f MB, ids %.1f%%\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0, g_map_bytes / 1048576.0, g_derivation_bytes / 1048576.0, 100 * term_idsUsed()); return (term_bytes() + g_palloc_bytes + g_scratch_bytes + g_map_bytes + g_derivation_bytes) / 1048576.0; }
+
+/* The settings were MLCHECK_... until the program was renamed. One still set under its old name would
+   be ignored and the run be a different one than asked for, so it stops the run. */
+static void refuseOldSettings(void) {
+#ifdef _WIN32
+  char **e = _environ;
+#else
+  extern char **environ; char **e = environ;
+#endif
+  int n = 0;
+  for (; e && *e; e++) {
+    if (strncmp(*e, "MLCHECK_", 8) != 0) continue;
+    const char *v = *e + 8, *end = strchr(v, '='); if (!end) continue;
+    fprintf(stderr, "expounder: MLCHECK_%.*s is an old name, use EXPOUND_", (int)(end - v), v);
+    /* CERT as a word of the name is DERIVATION now */
+    while (v < end) {
+      const char *w = v; while (w < end && *w != '_') w++;
+      if (w - v == 4 && strncmp(v, "CERT", 4) == 0) fputs("DERIVATION", stderr); else fwrite(v, 1, (size_t)(w - v), stderr);
+      if (w < end) { fputc('_', stderr); w++; }
+      v = w;
+    }
+    fputc('\n', stderr); n++;
+  }
+  if (n) exit(2);
+}
 
 /* sample.c, linked into development builds only */
 extern void sample_start(void) __attribute__((weak));
@@ -51,58 +76,59 @@ static void finishModule(const char *m, double dt) {
   fflush(outS); fflush(stdout);
   doneCount++;
 }
-/* MLCHECK_OVERLAP: the module's end once its proofs are merged (dt: the main thread's time) */
+/* EXPOUND_OVERLAP: the module's end once its proofs are merged (dt: the main thread's time) */
 typedef struct { char m[4096]; double dt; } ModEnd;
 static void finishCb(void *arg) { ModEnd *e = arg; finishModule(e->m, e->dt); free(e); }
 
 int main(int argc, char **argv) {
+  refuseOldSettings();
   if (sample_start) sample_start();
   char here; g_stack_base = &here;
-  /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
-  if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
-  /* mlcheck --text x.cert [out]: a binary certificate as text */
-  if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int cert_to_text(const char *, const char *); return cert_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
-  /* mlcheck --post outdir list ...: finished certificates reorganized, without checking (cpost.c) */
-  if (argc > 1 && strcmp(argv[1], "--post") == 0) { extern int cert_postMain(int, char **); return cert_postMain(argc - 2, argv + 2); }
+  /* expounder --index x.deriv: the index of a finished derivation (index.c) */
+  if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int derivation_index(const char *); return derivation_index(argv[2]); }
+  /* expounder --text x.deriv [out]: a binary derivation as text */
+  if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int derivation_to_text(const char *, const char *); return derivation_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
+  /* expounder --post outdir list ...: finished derivations reorganized, without checking (post.c) */
+  if (argc > 1 && strcmp(argv[1], "--post") == 0) { extern int derivation_postMain(int, char **); return derivation_postMain(argc - 2, argv + 2); }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
-  const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");
-  cfg.declTime = (double)envl("MLCHECK_DECL_SECONDS", 30);
-  cfg.tempLimit = envl("MLCHECK_TEMP_LIMIT", 1000000);
-  cfg.keepTerms = strcmp(envs("MLCHECK_KEEP_TERMS", "1"), "0") != 0;
-  cfg.verbose = strcmp(envs("MLCHECK_VERBOSE", "0"), "1") == 0;
-  const char *outPath = envs("MLCHECK_OUT", "results.tsv");
-  cfg.instArgsSameFvs = strcmp(envs("MLCHECK_INST_ARGS", "fvs"), "all") != 0;
-  cfg.cheapBeta = strcmp(envs("MLCHECK_CHEAP_BETA", "1"), "0") != 0;
-  /* small closed arithmetic unfolded by definitions in a certificate: from before the replay had
+  const char *list = argc > 1 ? argv[1] : envs("EXPOUND_LIST", "files.txt");
+  cfg.declTime = (double)envl("EXPOUND_DECL_SECONDS", 30);
+  cfg.tempLimit = envl("EXPOUND_TEMP_LIMIT", 1000000);
+  cfg.keepTerms = strcmp(envs("EXPOUND_KEEP_TERMS", "1"), "0") != 0;
+  cfg.verbose = strcmp(envs("EXPOUND_VERBOSE", "0"), "1") == 0;
+  const char *outPath = envs("EXPOUND_OUT", "results.tsv");
+  cfg.instArgsSameFvs = strcmp(envs("EXPOUND_INST_ARGS", "fvs"), "all") != 0;
+  cfg.cheapBeta = strcmp(envs("EXPOUND_CHEAP_BETA", "1"), "0") != 0;
+  /* small closed arithmetic unfolded by definitions in a derivation: from before the replay had
      the literal rule (nat); 0 (the default) computes wherever that rule can be used */
-  cfg.certNatUnfold = envl("MLCHECK_CERT_NAT_UNFOLD", 0);
-  cfg.nodeLimit = envl("MLCHECK_NODE_LIMIT", 6000000);
+  cfg.derivationNatUnfold = envl("EXPOUND_DERIVATION_NAT_UNFOLD", 0);
+  cfg.nodeLimit = envl("EXPOUND_NODE_LIMIT", 6000000);
   /* a worker's: it reads none of the environment tier's caches of reductions (their facts are
      the main thread's), so it makes more nodes for the same proof */
-  cfg.workerNodeLimit = envl("MLCHECK_WORKER_NODE_LIMIT", 2 * cfg.nodeLimit);
+  cfg.workerNodeLimit = envl("EXPOUND_WORKER_NODE_LIMIT", 2 * cfg.nodeLimit);
   /* a worker's proof stopped at the node or the time limit is checked again alone with these (0:
-     it is not): a few proofs take ten times the conversions with a certificate, since every
+     it is not): a few proofs take ten times the conversions with a derivation, since every
      step's arguments are typed in it, and a busy machine makes others late. The limits above
      stay small, so that a search that does not end is seen early */
-  cfg.againTime = (double)envl("MLCHECK_AGAIN_SECONDS", 300);
-  cfg.againNodeLimit = envl("MLCHECK_AGAIN_NODE_LIMIT", getenv("MLCHECK_CERT_DIR") ? 100000000 : 0);
+  cfg.againTime = (double)envl("EXPOUND_AGAIN_SECONDS", 300);
+  cfg.againNodeLimit = envl("EXPOUND_AGAIN_NODE_LIMIT", getenv("EXPOUND_DERIVATION_DIR") ? 100000000 : 0);
   /* a worker frees its facts, caches and nodes after a proof when they take more than this */
-  cfg.workerResetBytes = (size_t)envl("MLCHECK_WORKER_RESET_MB", 512) * 1048576;
-  cfg.envCacheLimit = envl("MLCHECK_ENV_CACHE_LIMIT", 2000000);
-  cfg.errDepth = (int)envl("MLCHECK_ERR_DEPTH", 6);
-  cfg.abbrevArgs = strcmp(envs("MLCHECK_ABBREV_ARGS", ""), "1") == 0;
-  cfg.inheritTypes = strcmp(envs("MLCHECK_INHERIT_TYPES", "1"), "0") != 0;
-  const char *ar = envs("MLCHECK_ARGS_RULE", "near");
+  cfg.workerResetBytes = (size_t)envl("EXPOUND_WORKER_RESET_MB", 512) * 1048576;
+  cfg.envCacheLimit = envl("EXPOUND_ENV_CACHE_LIMIT", 2000000);
+  cfg.errDepth = (int)envl("EXPOUND_ERR_DEPTH", 6);
+  cfg.abbrevArgs = strcmp(envs("EXPOUND_ABBREV_ARGS", ""), "1") == 0;
+  cfg.inheritTypes = strcmp(envs("EXPOUND_INHERIT_TYPES", "1"), "0") != 0;
+  const char *ar = envs("EXPOUND_ARGS_RULE", "near");
   cfg.argsRule = strcmp(ar, "lean") == 0 ? 1 : strcmp(ar, "all") == 0 ? 2 : strcmp(ar, "table") == 0 ? 0 : 3;
-  cfg.stackLimit = (size_t)envl("MLCHECK_STACK_MB", 1536) * 1048576;
-  cfg.heapLimit = (size_t)envl("MLCHECK_HEAP_MB", 12288) * 1048576;
+  cfg.stackLimit = (size_t)envl("EXPOUND_STACK_MB", 1536) * 1048576;
+  cfg.heapLimit = (size_t)envl("EXPOUND_HEAP_MB", 12288) * 1048576;
   /* above this share of the heap limit, a worker frees its own after each proof, and no worker
      starts a proof while another is running */
-  cfg.heapGate = cfg.heapLimit / 100 * (size_t)envl("MLCHECK_HEAP_GATE_PCT", 60);
+  cfg.heapGate = cfg.heapLimit / 100 * (size_t)envl("EXPOUND_HEAP_GATE_PCT", 60);
   level_init(); term_init(); tc_init();
-  mkSort(lv_zero);   /* node 0, as Cert.dummy in the SML version */
-  const char *classes = getenv("MLCHECK_CLASSES");
+  mkSort(lv_zero);   /* node 0, as Derivation.dummy in the SML version */
+  const char *classes = getenv("EXPOUND_CLASSES");
   if (classes) {
     FILE *in = fopen(classes, "rb"); int n = 0; char line[4096];
     if (in) {
@@ -114,12 +140,12 @@ int main(int argc, char **argv) {
     }
     printf("classes: %d from %s\n", n, classes);
   }
-  const char *certPath = getenv("MLCHECK_CERT");
-  { extern bool g_ctrace; g_ctrace = strcmp(envs("MLCHECK_CTRACE", ""), "1") == 0; }
-  if (certPath) cert_open(certPath);
-  /* with MLCHECK_CERT_DIR, certificates are on from the start (trusted modules before the first
-     checked one load as they do in a certified run), the first one nowhere */
-  else if (getenv("MLCHECK_CERT_DIR")) cert_open("NUL");
+  const char *derivationPath = getenv("EXPOUND_DERIVATION");
+  { extern bool g_ctrace; g_ctrace = strcmp(envs("EXPOUND_CTRACE", ""), "1") == 0; }
+  if (derivationPath) derivation_open(derivationPath);
+  /* with EXPOUND_DERIVATION_DIR, derivations are on from the start (trusted modules before the first
+     checked one load as they do in a run that writes derivations), the first one nowhere */
+  else if (getenv("EXPOUND_DERIVATION_DIR")) derivation_open("NUL");
 
   /* the list */
   FILE *lf = fopen(list, "rb");
@@ -137,24 +163,24 @@ int main(int argc, char **argv) {
   outS = fopen(outPath, "w");
   if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return 0; }
   double t0 = now_sec();
-  const char *budgetS = getenv("MLCHECK_BUDGET");
+  const char *budgetS = getenv("EXPOUND_BUDGET");
   double budget = budgetS ? strtod(budgetS, NULL) : -1;
   Handler h;
   if (TRY(h)) {
-    /* MLCHECK_OVERLAP=<n>: the main thread goes on with the next modules while the workers
+    /* EXPOUND_OVERLAP=<n>: the main thread goes on with the next modules while the workers
        check a module's proofs, at most n modules waiting for theirs */
-    int ovDepth = (int)envl("MLCHECK_OVERLAP", 0);
+    int ovDepth = (int)envl("EXPOUND_OVERLAP", 0);
     g_overlap = ovDepth > 0 && par_threads() > 1;
-    /* MLCHECK_OVERLAP_HEAP_MB: no new module while the heap is over it (default half the heap limit) */
-    size_t ovHeap = (size_t)envl("MLCHECK_OVERLAP_HEAP_MB", (long)(cfg.heapLimit / 2 / 1048576)) * 1048576;
+    /* EXPOUND_OVERLAP_HEAP_MB: no new module while the heap is over it (default half the heap limit) */
+    size_t ovHeap = (size_t)envl("EXPOUND_OVERLAP_HEAP_MB", (long)(cfg.heapLimit / 2 / 1048576)) * 1048576;
     for (int li = 0; li < nl; li++) {
       if (g_overlap) { overlap_wait(ovDepth); overlap_waitHeap(ovHeap); }
       if (budget >= 0 && now_sec() - t0 > budget) break;
       const char *line = lines[li];
-      /* MLCHECK_IDS_AGAIN_PCT: past this share of the node ids (or of the fresh variables) the
+      /* EXPOUND_IDS_AGAIN_PCT: past this share of the node ids (or of the fresh variables) the
          numbering starts again, what was not permanent being gone */
       {
-        static double at = -1; if (at < 0) at = atof(envs("MLCHECK_IDS_AGAIN_PCT", "50")) / 100;
+        static double at = -1; if (at < 0) at = atof(envs("EXPOUND_IDS_AGAIN_PCT", "50")) / 100;
         static double last = 0;   /* 1: cannot (the facts are kept over modules) */
         if (term_idsUsed() - last > at) {
           extern bool checker_idsAgain(void);
@@ -162,22 +188,22 @@ int main(int argc, char **argv) {
           if (!checker_idsAgain()) last = 1;
         }
       }
-      /* MLCHECK_HEAP_STOP_MB=<n>: no module to check is begun once the heap is past n MB (past
+      /* EXPOUND_HEAP_STOP_MB=<n>: no module to check is begun once the heap is past n MB (past
          the heap limit every later declaration would time out);
          the run ends, and its caller goes on from that module in a new process */
       {
-        static long stopMB = -2; if (stopMB == -2) { const char *e = getenv("MLCHECK_HEAP_STOP_MB"); stopMB = e ? atol(e) : -1; }
+        static long stopMB = -2; if (stopMB == -2) { const char *e = getenv("EXPOUND_HEAP_STOP_MB"); stopMB = e ? atol(e) : -1; }
         /* with overlap, the heap includes the waiting modules' proofs: measured again once they end */
         if (stopMB > 0 && g_overlap && strncmp(line, "trusted ", 8) != 0 && memMB() > (double)stopMB) overlap_wait(0);
         if (stopMB > 0 && strncmp(line, "trusted ", 8) != 0 && memMB() > (double)stopMB) {
           printf("stopping before %s: heap %.0f MB\n", line, memMB());
           break;
         }
-        /* MLCHECK_HEAP_GROW_MB=<n>: the same, once the modules checked so far have added n MB
+        /* EXPOUND_HEAP_GROW_MB=<n>: the same, once the modules checked so far have added n MB
            (what each checked module adds, not the trusted modules between them: those grow along
            the chain and are the environment, not what a run's checking leaves behind) */
         static long growMB = -2; static double lastMB = -1, grownMB = 0; static bool lastChecked = false;
-        if (growMB == -2) { const char *e = getenv("MLCHECK_HEAP_GROW_MB"); growMB = e ? atol(e) : -1; }
+        if (growMB == -2) { const char *e = getenv("EXPOUND_HEAP_GROW_MB"); growMB = e ? atol(e) : -1; }
         if (growMB > 0) {
           double now = memMB();
           if (lastChecked) grownMB += now - lastMB;
@@ -193,7 +219,7 @@ int main(int argc, char **argv) {
         }
       }
       /* "statements <path>": theorems by their statements; "trusted <path>": every declaration
-         added unchecked, nothing of it in the certificate (a part's earlier parts) */
+         added unchecked, nothing of it in the derivation (a part's earlier parts) */
       extern bool g_trustModule;
       bool skip = strncmp(line, "statements ", 11) == 0;
       bool trust = strncmp(line, "trusted ", 8) == 0;
@@ -205,19 +231,19 @@ int main(int argc, char **argv) {
       char m[4096]; snprintf(m, sizeof m, "%s", b);
       size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
       if (sample_module) sample_module(m);
-      /* MLCHECK_CERT_DIR=<dir>: a certificate for each module checked, <dir>/<module>.cert */
-      const char *certDir = getenv("MLCHECK_CERT_DIR");
-      /* a trusted module is loaded with the certificate off: nothing of it is written, and the
+      /* EXPOUND_DERIVATION_DIR=<dir>: a derivation for each module checked, <dir>/<module>.deriv */
+      const char *derivationDir = getenv("EXPOUND_DERIVATION_DIR");
+      /* a trusted module is loaded with the derivation off: nothing of it is written, and the
          facts its inductive types made would only fill the memory (in a run over a long chain of
          trusted modules, most of it). What a later module needs of it is made then (with
-         MLCHECK_CERT_FORGET, a type known from before gets its fact when one is asked for).
-         MLCHECK_TRUST_CERT=1: certificate on, as before */
-      static int trustCert = -1; if (trustCert < 0) trustCert = getenv("MLCHECK_TRUST_CERT") ? 1 : 0;
-      if (certDir && trust && !trustCert) cert_on = false;
-      if (certDir && !trust) {
-        char cp[4200]; snprintf(cp, sizeof cp, "%s/%s.cert", certDir, m);
-        cert_on = true;
-        cert_switch(cp);
+         EXPOUND_DERIVATION_FORGET, a type known from before gets its fact when one is asked for).
+         EXPOUND_TRUST_DERIVATION=1: derivation on, as before */
+      static int trustDerivation = -1; if (trustDerivation < 0) trustDerivation = getenv("EXPOUND_TRUST_DERIVATION") ? 1 : 0;
+      if (derivationDir && trust && !trustDerivation) derivation_on = false;
+      if (derivationDir && !trust) {
+        char cp[4200]; snprintf(cp, sizeof cp, "%s/%s.deriv", derivationDir, m);
+        derivation_on = true;
+        derivation_switch(cp);
       }
       if (skip) strncat(m, " [statements only]", sizeof m - strlen(m) - 1);
       g_nresults = 0;
@@ -230,14 +256,14 @@ int main(int argc, char **argv) {
         else rethrow();
       }
       double dt = now_sec() - t1;
-      /* a checked module's certificate closed and, with MLCHECK_CERT_FORGET, its facts and nodes
+      /* a checked module's derivation closed and, with EXPOUND_DERIVATION_FORGET, its facts and nodes
          freed now, not at the next checked module: the heap counted below is what it leaves */
-      if (certDir && !trust && getenv("MLCHECK_CERT_FORGET")) cert_switch("NUL");
+      if (derivationDir && !trust && getenv("EXPOUND_DERIVATION_FORGET")) derivation_switch("NUL");
       if (g_overlap) { ModEnd *e = xmalloc(sizeof *e); snprintf(e->m, sizeof e->m, "%s", m); e->dt = dt; overlap_moduleEnd(finishCb, e); }
       else finishModule(m, dt);
     }
     if (g_overlap) overlap_wait(0);
-    const char *prog = getenv("MLCHECK_PROGRESS");
+    const char *prog = getenv("EXPOUND_PROGRESS");
     if (prog) { FILE *p = fopen(prog, "wb"); if (p) { fprintf(p, "%d\n", doneCount); fclose(p); } }
     stage_finish();
     double dt = now_sec() - t0;
@@ -248,10 +274,10 @@ int main(int argc, char **argv) {
     if (eqRuleSteps || eqRuleMisses) printf("equations of implemented recursors: %ld steps, %ld left sides that differed\n", eqRuleSteps, eqRuleMisses);
     stats_report();
     fclose(outS);
-    cert_close();
+    derivation_close();
     try_pop(&h);
   } else {
-    cert_partWait();
+    derivation_partWait();
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
   }

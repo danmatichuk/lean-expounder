@@ -1,9 +1,9 @@
 #!/bin/bash
-# Writes the module lists that run.sh takes (Windows paths, as poly.exe reads them):
+# Writes the module lists that run.sh takes (Windows paths, as expounder.exe reads them):
 #   lists/core.txt             the core (export/mod, order of Modules/Lean_*.thy: core_order.txt)
 #   lists/core_statements.txt  the same, theorems taken by their statements (a base for mod8)
 #   lists/chain.txt            core_statements.txt, then export/mod8 in the order of its modules.txt
-#   lists/all.txt              core.txt, then export/mod8 (all with proofs; for chain_runs.sh)
+#   lists/all.txt              core.txt, then export/mod8 (all with proofs)
 here="$(cd "$(dirname "$0")" && pwd)"
 CORE="${CORE:-C:/Users/user/Documents/Code/CIC/export/mod}"
 MOD8="${MOD8:-CODE/grh-lean/export/mod8}"

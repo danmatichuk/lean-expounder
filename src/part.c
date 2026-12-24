@@ -1,6 +1,6 @@
-/* A module's certificate partitioned for reading in pieces (MLCHECK_SCOPED=3).
+/* A module's derivation partitioned for reading in pieces (EXPOUND_SCOPED=3).
 
-   mlcheck writes a module's certificate in order, with one dedup for the whole file (each term
+   expounder writes a module's derivation in order, with one dedup for the whole file (each term
    and fact once) and the extents of its proof jobs recorded ((s off0 off1 t0 t1 f0 f1), then
    (sx first count) at the end). This pass rewrites it so that a reader can take the kept part
    and any of the blocks without the others:
@@ -18,7 +18,7 @@
    A theorem whose proof's root is in its block has its declaration in the kept part without
    value and roots, and the (dv ...) at its block's end gives them: a proof's value is needed
    by nothing after it (proof irrelevance), only its statement. */
-#include "cpart.h"
+#include "part.h"
 #include <windows.h>
 
 #define UNSET (-2)
@@ -119,10 +119,10 @@ void cpart_declHead(Str *b, const Decl *d, long ty) {
   str_add(b, " "); str_addn(b, d->lps, d->lpsLen); str_addf(b, " %ld", ty);
 }
 
-/* in: the certificate as written; out: where the partitioned one goes (in is removed). A
-   certificate without blocks is moved there as it is. Run on a thread of its own (cert.c): it
+/* in: the derivation as written; out: where the partitioned one goes (in is removed). A
+   derivation without blocks is moved there as it is. Run on a thread of its own (derivation.c): it
    uses only its arguments and what it allocates */
-int cert_partition(const char *in, const char *path) {
+int derivation_partition(const char *in, const char *path) {
   FILE *f = fopen(in, "rb");
   if (!f) fatal("cpart: cannot read %s", in);
   fseeko64(f, 0, SEEK_END); long long size = ftello64(f);
@@ -357,7 +357,7 @@ int cert_partition(const char *in, const char *path) {
   if (!MoveFileExA(pp.s, path, MOVEFILE_REPLACE_EXISTING)) fatal("cpart: cannot replace %s", path);
   remove(in);
   long inB = 0; for (int b = 0; b < nb; b++) inB += cntT[b];
-  if (getenv("MLCHECK_PART_VERBOSE"))
+  if (getenv("EXPOUND_PART_VERBOSE"))
     printf("[part] %s: %d blocks; kept %ld terms %ld facts; in blocks %ld terms %ld facts\n", path, written, K, FK, inB, nf - FK);
   for (int b = 0; b < nb; b++) free(owner[b]);
   free(owner); free(boff0); free(boff1); free(bw); free(bm); free(cntT); free(cntF); free(locT); free(locF);

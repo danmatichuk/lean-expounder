@@ -1,8 +1,8 @@
-/* What the passes over finished certificates share (cpart.c, cpost.c) */
+/* What the passes over finished derivations share (part.c, post.c) */
 #ifndef CPART_H
 #define CPART_H
-#include "mlc.h"
-#include "cfmt.h"
+#include "expounder.h"
+#include "format.h"
 
 /* a growable array of items of one size */
 typedef struct { void *p; size_t n, cap, sz; } Vec;
@@ -27,7 +27,7 @@ bool cpart_parseDecl(const char *s, size_t n, Decl *d);
 /* its text up to its value and roots; those; what follows them */
 void cpart_declHead(Str *b, const Decl *d, long ty);
 void cpart_putRefl(Str *b, bool refl, long x);
-int cert_partition(const char *in, const char *path);
-/* mlcheck --post (cpost.c) */
-int cert_postMain(int argc, char **argv);
+int derivation_partition(const char *in, const char *path);
+/* expounder --post (post.c) */
+int derivation_postMain(int argc, char **argv);
 #endif

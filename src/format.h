@@ -1,7 +1,7 @@
-/* Certificate records, text or binary (cfmt.c) */
+/* Derivation records, text or binary (format.c) */
 #ifndef CFMT_H
 #define CFMT_H
-#include "mlc.h"
+#include "expounder.h"
 
 /* a record. k: 't' term, 'p'/'q' mark, 'e'/'y' fact, 'x' a line kept as text (levels,
    declarations), 'r' a rule definition (only to a reader that asks for them) */
@@ -59,7 +59,7 @@ void cr_seekMem(CR *c, const MBuf *m, uint64_t off);
 void cw_initMem(CW *w, MBuf *m);
 bool cr_next(CR *c, Rec *r);
 uint64_t cr_offset(const CR *c);
-bool cert_is_binary(const char *path);
-int cert_format(const char *path);
-int cert_to_text(const char *path, const char *outPath);
+bool derivation_is_binary(const char *path);
+int derivation_format(const char *path);
+int derivation_to_text(const char *path, const char *outPath);
 #endif

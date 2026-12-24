@@ -1,10 +1,10 @@
 /-
-Lean's kernel on the declarations mlcheck checks, timed per module and per declaration, for the
+Lean's kernel on the declarations expounder checks, timed per module and per declaration, for the
 comparison of ANALYSIS_PLAN.md (step 1).
 
 The environment is the one the `mod8` export was taken from (the imports below, as
 export/ConeMods8.lean has them). Its constants are replayed into an empty kernel environment
-module by module, in the order mlcheck checked them: the core modules (`core_order.txt`, files in
+module by module, in the order expounder checked them: the core modules (`core_order.txt`, files in
 CIC/export/mod), then the modules of `mod8/modules.txt`. A module's constants are the names its
 export file declares (def, thm, opaque, axiom, ind, ctor, rec, quot); names with no Lean constant
 (`Impl.*`, `ImplAux.*`, which the export adds) are counted and left out.
@@ -17,11 +17,11 @@ then fails too).
 Output (TSV, OUT below):
   M  module  names  added  missing  failed  seconds(kernel)  seconds(wall)
   D  module  name  ms          every declaration that took at least THRESH_MS, and the names of
-                               WATCH (mlcheck's timeouts) whatever their time
+                               WATCH (expounder's timeouts) whatever their time
   E  module  name  message     a declaration the kernel did not take
 
 Run (Git Bash), one process, one thread of kernel work:
-  cd CODE/grh-lean/grh-compact && CIC_DIR=<this repository> lake env sh -c 'LEAN_PATH="$LEAN_PATH;CODE\grh-lean\cic-tools3;CODE\grh-lean\reproofs_olean" lean --tstack=400000 $CIC_DIR/mlcheck/lean/KReplay.lean'
+  cd CODE/grh-lean/grh-compact && CIC_DIR=<this repository> lake env sh -c 'LEAN_PATH="$LEAN_PATH;CODE\grh-lean\cic-tools3;CODE\grh-lean\reproofs_olean" lean --tstack=400000 $CIC_DIR/expounder/lean/KReplay.lean'
 -/
 import Main
 import BandLimitsSplit
@@ -44,7 +44,7 @@ namespace KReplay
 
 -- core modules and their order, under this repository (CIC_DIR, "." if unset)
 def CORE_DIR : String := "export/mod"
-def CORE_ORDER : String := "mlcheck/core_order.txt"
+def CORE_ORDER : String := "tools/core_order.txt"
 def MOD8_DIR : String := "CODE/grh-lean/export/mod8"
 def RESULTS_DIR : String := "CODE/mlcheck_states/results"
 def OUT : String := "CODE/mlcheck_states/lean_replay/replay.tsv"
@@ -275,7 +275,7 @@ run_cmd do
   -- the constants by the name the export writes (Name.toString without escapes)
   let byStr : Std.HashMap String Name :=
     env.constants.fold (init := {}) fun m n _ => m.insert (n.toString (escape := false)) n
-  -- mlcheck's timeouts (T lines of its results), to report whatever Lean's time
+  -- expounder's timeouts (T lines of its results), to report whatever Lean's time
   let mut watch : Std.HashSet String := {}
   for e in (← System.FilePath.readDir RESULTS_DIR) do
     if e.path.extension == some "tsv" then

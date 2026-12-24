@@ -1,6 +1,6 @@
 /* Terms: hash-consed nodes with nonces, a type slot, named variables, free variables,
    generations, substitution and level instantiation (term.sml). */
-#include "mlc.h"
+#include "expounder.h"
 
 /* ---------------- variable sets ---------------- */
 /* sets of variable ids are immutable and shared: a node's set is mostly its child's. They live
@@ -10,7 +10,7 @@ static size_t f_bytes = 0;
 /* a worker's blocks, freed when it frees its nodes (all its nodes are of the proof tier) */
 typedef struct FvBlk { struct FvBlk *next; size_t size; } FvBlk;
 static TLS FvBlk *f_blocks = NULL;
-TLS bool g_fvs_scratch = false;   /* temporary sets (certificate hypotheses) in the scratch arena */
+TLS bool g_fvs_scratch = false;   /* temporary sets (derivation hypotheses) in the scratch arena */
 static Fvs *fvs_alloc(int n) {
   if (g_fvs_scratch) { Fvs *r = salloc(sizeof(Fvs) + n * sizeof(int32_t)); r->n = n; return r; }
   size_t sz = (sizeof(Fvs) + n * sizeof(int32_t) + 7) & ~(size_t)7;
@@ -232,7 +232,7 @@ static Term *findNode(uint32_t h, const Term *n) {
   int g = minGen(n);
   Term *r;
   if (g >= 2 && (r = tt_find(&permT, h, n))) return r;
-  /* MLCHECK_OVERLAP: a worker reads none of the environment tier (the main thread frees it at
+  /* EXPOUND_OVERLAP: a worker reads none of the environment tier (the main thread frees it at
      its modules' ends); it makes its own node instead */
   if (g >= 1 && !(g_worker && g_overlap) && (r = tt_find(&envT, h, n))) return r;
   return tt_find(&tempT, h, n);
@@ -363,7 +363,7 @@ void term_threadInit(void) { tt_init(&tempT, 65536); }
 
 /* The nodes below the permanent tier freed. Dropping a tier drops its table and caches but frees
    no node: within a module a dropped node may still be referred to (by facts, by the file's
-   conversions). At a module's end with MLCHECK_CERT_FORGET nothing is left that refers to them:
+   conversions). At a module's end with EXPOUND_DERIVATION_FORGET nothing is left that refers to them:
    the facts, the caches of both tiers and the file are gone, a permanent node's type slot holds
    permanent types only (clearEnvGen), and a permanent node's children are permanent (promote).
    The caller makes sure of that; the nodes made since the last reclaim that are not permanent go
@@ -407,7 +407,7 @@ void clearTemp(void) { if (cfg.keepTerms) return; tt_free(&tempT); tt_init(&temp
 /* the permanent nodes given a type that is not permanent (tc.c, placeTy: the main thread only),
    so that clearEnvGen resets those and does not go through the whole permanent table, which grew
    with the chain and took most of the main thread's time between small modules.
-   MLCHECK_ENVGEN_CHECK=1: the whole table is gone through after all, and one missed is fatal */
+   EXPOUND_ENVGEN_CHECK=1: the whole table is gone through after all, and one missed is fatal */
 static Term **tyLog = NULL; static size_t tyLogN = 0, tyLogCap = 0;
 void term_logPermTy(Term *t) {
   if (tyLogN == tyLogCap) { tyLogCap = tyLogCap ? 2 * tyLogCap : 65536; tyLog = xrealloc(tyLog, tyLogCap * sizeof(Term *)); }
@@ -418,7 +418,7 @@ void clearEnvGen(void) {
   for (size_t k = 0; k < tyLogN; k++) { Term *t = tyLog[k]; if (t->ty && !isPerm(t->ty)) t->ty = NULL; }
   tyLogN = 0;
   if (tyLogCap > (1u << 22)) { tyLogCap = 65536; tyLog = xrealloc(tyLog, tyLogCap * sizeof(Term *)); }
-  static int check = -1; if (check < 0) { const char *e = getenv("MLCHECK_ENVGEN_CHECK"); check = e && strcmp(e, "1") == 0; }
+  static int check = -1; if (check < 0) { const char *e = getenv("EXPOUND_ENVGEN_CHECK"); check = e && strcmp(e, "1") == 0; }
   if (check)
     for (uint32_t i = 0; i < permT.cap; i++) {
       Term *t = permT.a[i];
@@ -442,7 +442,7 @@ void term_idsAgain(void) {
   if (nodeLog.n) fatal("ids started again with %zu nodes left", nodeLog.n);
   if (!idTaken) { idTaken = xmalloc((1u << 20) / 8); freshTaken = xmalloc((1u << 20) / 8); }
   memset(idTaken, 0, (1u << 20) / 8); memset(freshTaken, 0, (1u << 20) / 8);
-  idTaken[0] = 1;   /* node 0, the certificate's dummy */
+  idTaken[0] = 1;   /* node 0, the derivation's dummy */
   for (uint32_t i = 0; i < permT.cap; i++) {
     Term *t = permT.a[i]; if (!t) continue;
     uint32_t k = t->id / ID_BLOCK; idTaken[k >> 3] |= (uint8_t)(1 << (k & 7));
@@ -508,9 +508,9 @@ static Term *subst_go(SubstCtx *c, Term *t) {
   Term *x = subst_go1(c, t);
   im_insert(&c->memo, t->id, (uint64_t)(uintptr_t)x);
   /* a substitution keeps whether a term is a proof: a level instance's reduct keeps its origin */
-  if (cert_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ)
-      && cert_hasOrigin(t))
-    cert_levelOrigin(x, t);
+  if (derivation_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ)
+      && derivation_hasOrigin(t))
+    derivation_levelOrigin(x, t);
   return x;
 }
 Term *substMany(const SigmaE *sig, int n, Term *t) {
@@ -553,8 +553,8 @@ static Term *il_go(InstCtx *c, Term *t) {
   if (im_find(&c->memo, t->id, &r)) return (Term *)(uintptr_t)r;
   Term *x = il_go1(c, t);
   im_insert(&c->memo, t->id, (uint64_t)(uintptr_t)x);
-  if (cert_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ))
-    cert_levelOrigin(x, t);
+  if (derivation_on && x != t && (x->kind == K_APP || x->kind == K_LAM || x->kind == K_LET || x->kind == K_PROJ))
+    derivation_levelOrigin(x, t);
   return x;
 }
 Term *instLevels(const LSubst *s, int n, Term *t) {

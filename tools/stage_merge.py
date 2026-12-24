@@ -1,4 +1,4 @@
-"""stage_merge.py NEED LIST OUTDIR NEWLIST: the theorems of mlcheck's MLCHECK_STAGE_NEED run put into the modules of LIST.
+"""stage_merge.py NEED LIST OUTDIR NEWLIST: the theorems of expounder's EXPOUND_STAGE_NEED run put into the modules of LIST.
 
 Each after the declaration of its constant (a type and its constructors: after the type's recursor), none before
 Eq.refl; several for one constant come in the order of NEED. A module that gets none is not copied: NEWLIST names the old

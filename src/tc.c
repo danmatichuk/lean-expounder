@@ -1,5 +1,5 @@
 /* The environment, whnf, type inference and definitional equality (tc.sml), one to one. */
-#include "mlc.h"
+#include "expounder.h"
 
 static IMap env;              /* name -> CDecl* */
 static IMap inspects;         /* def -> inspected parameter (k >= 0) or ~(k+1) */
@@ -104,13 +104,13 @@ static TLS int ownBusy = 0;
 static void cycReset(void);
 void tc_declReset(void) { extern void tc_hintReset(void); tc_hintReset(); cheapProj = false; ownBusy = 0; cycReset(); }   /* a timeout's longjmp may leave them set */
 /* proj facts from the structure value's non-zeroness, not the constructor arguments' memberships */
-static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
-static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
+static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
+static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static KMap instE; static TLS KMap instC;
 typedef struct { const char *name; uint64_t h, m; } Counter;
 static TLS Counter cWhnf = {"whnf"}, cWhnfCore = {"whnf_core"}, cDefeq = {"defeq"}, cInst = {"instantiate"},
                cUnfold = {"unfold (level instance of a value)"}, cTy = {"type slot (infer)"};
-/* MLCHECK_UNFOLDS: steps per constant (delta, iota), the most frequent reported at the end */
+/* EXPOUND_UNFOLDS: steps per constant (delta, iota), the most frequent reported at the end */
 static int traceOn = -1; static uint64_t traceCount; static IMap traceDelta, traceIota;
 static void ppTerm(Term *t, int d) {
   if (d <= 0) { printf("_"); return; }
@@ -137,10 +137,10 @@ static void ppDiff(Term *t, Term *s, int d) {
 }
 static int traceAt = -2; static Term *traceL, *traceR; static const char *traceWhy;
 static void traceTerm(int c, uint64_t n, Term *t) {
-  if (traceAt == -2) { const char *a = getenv("MLCHECK_UNFOLDS_SHOW"); traceAt = a ? atoi(a) : -1; }
-  static int only = -2; if (only == -2) { const char *o = getenv("MLCHECK_UNFOLDS_OF"); only = o ? name_intern(o) : -1; }
+  if (traceAt == -2) { const char *a = getenv("EXPOUND_UNFOLDS_SHOW"); traceAt = a ? atoi(a) : -1; }
+  static int only = -2; if (only == -2) { const char *o = getenv("EXPOUND_UNFOLDS_OF"); only = o ? name_intern(o) : -1; }
   if (only >= 0 && c == only) {
-    static long stopAt = -2; if (stopAt == -2) { const char *a = getenv("MLCHECK_UNFOLDS_STOP"); stopAt = a ? atol(a) : -1; }
+    static long stopAt = -2; if (stopAt == -2) { const char *a = getenv("EXPOUND_UNFOLDS_STOP"); stopAt = a ? atol(a) : -1; }
     if (stopAt > 0 && n == (uint64_t)stopAt) { fflush(stdout); __builtin_trap(); }   /* for a debugger's backtrace */
     printf("  [trace] %s #%llu id %llu L %llu: ", name_str(c), (unsigned long long)n, (unsigned long long)t->id, (unsigned long long)(traceL ? traceL->id : 0)); ppTerm(t, 6); printf("\n");
     if (traceWhy) { printf("    by %s: ", traceWhy); if (traceL) ppTerm(traceL, 7); printf("\n      =?= "); if (traceR) ppTerm(traceR, 7); printf("\n");
@@ -149,13 +149,13 @@ static void traceTerm(int c, uint64_t n, Term *t) {
   if (traceAt > 0 && n == (uint64_t)traceAt) { printf("  [trace] %s #%llu: ", name_str(c), (unsigned long long)n); ppTerm(t, 14); printf("\n"); }
 }
 static void traceStep(IMap *m, int c) {
-  if (traceOn < 0) { traceOn = getenv("MLCHECK_UNFOLDS") != NULL; if (traceOn) { im_init(&traceDelta, 1024); im_init(&traceIota, 1024); } }
+  if (traceOn < 0) { traceOn = getenv("EXPOUND_UNFOLDS") != NULL; if (traceOn) { im_init(&traceDelta, 1024); im_init(&traceIota, 1024); } }
   if (!traceOn) return;
   uint64_t v = 0; if (im_find(m, (uint64_t)c, &v)) im_update(m, (uint64_t)c, v + 1); else im_insert(m, (uint64_t)c, 1);
   traceCount = v + 1;
 }
 static void traceReport(const char *what, IMap *m) {
-  int top = getenv("MLCHECK_UNFOLDS_ALL") ? 1 << 30 : 25;
+  int top = getenv("EXPOUND_UNFOLDS_ALL") ? 1 << 30 : 25;
   for (int r = 0; r < top; r++) {
     uint64_t best = 0, bk = 0;
     for (uint32_t i = 0; i < m->cap; i++) if (m->k[i] != ~0ULL && m->v[i] > best) { best = m->v[i]; bk = m->k[i]; }
@@ -166,8 +166,8 @@ static void traceReport(const char *what, IMap *m) {
 }
 void stats_report(void) {
   if (traceOn > 0) {
-    /* the constant of MLCHECK_UNFOLDS_OF first, whether or not among the most frequent */
-    const char *o = getenv("MLCHECK_UNFOLDS_OF");
+    /* the constant of EXPOUND_UNFOLDS_OF first, whether or not among the most frequent */
+    const char *o = getenv("EXPOUND_UNFOLDS_OF");
     if (o) {
       uint64_t d = 0, i = 0; int c = name_intern(o);
       im_find(&traceDelta, (uint64_t)c, &d); im_find(&traceIota, (uint64_t)c, &i);
@@ -203,10 +203,10 @@ void clearCaches(void) {
 uint64_t cacheEntries(void) {
   return whnfC.cnt + whnfCoreC.cnt + whnfCoreKC.cnt + defeqC.cnt + unfoldC.cnt + instC.cnt + tyTmp.cnt + ufC.cnt;
 }
-/* MLCHECK_CERT_FORGET: the facts end with the module; what the checker knows by them goes too */
-bool g_cert_forget = false;
+/* EXPOUND_DERIVATION_FORGET: the facts end with the module; what the checker knows by them goes too */
+bool g_derivation_forget = false;
 void tc_forget(void) {
-  g_cert_forget = true;
+  g_derivation_forget = true;
   clearEnvCaches(); clearCaches(); im_clear(&ufE);
 }
 void clearEnvCaches(void) {
@@ -220,7 +220,7 @@ uint64_t envEntries(void) { return whnfE.cnt + whnfCoreE.cnt + whnfCoreKE.cnt + 
 static uint32_t repE(uint32_t x) { uint64_t p; while (im_find(&ufE, x, &p)) x = (uint32_t)p; return x; }
 /* the representative, with path compression in ufC as tc.sml's repAll: on the way back from the
    representative r, a ufC link x -> p whose p now links to r directly is replaced by x -> r, its
-   fact by the composite (cert_compress); innermost links first, as the SML recursion does */
+   fact by the composite (derivation_compress); innermost links first, as the SML recursion does */
 static TLS uint32_t *ra_x, *ra_p; static TLS size_t ra_cap;
 static uint32_t repAll(uint32_t x) {
   uint64_t p; size_t n = 0;
@@ -239,7 +239,7 @@ static uint32_t repAll(uint32_t x) {
   while (n > 0) {
     n--;
     uint32_t cx = ra_x[n], cp = ra_p[n];
-    if (r != cp && im_find(&ufC, cp, &p) && (uint32_t)p == r) { cert_compress(cx, cp); im_update(&ufC, cx, r); }
+    if (r != cp && im_find(&ufC, cp, &p) && (uint32_t)p == r) { derivation_compress(cx, cp); im_update(&ufC, cx, r); }
   }
   return r;
 }
@@ -282,7 +282,7 @@ Term *inst1(Term *b, Term *v, Term *a) {
   int32_t i = varId(v);
   if (!fvs_member(i, b->fvs)) return b;
   uint64_t k1 = pair_key(b->id, (uint32_t)i), k2 = a->id, rv;
-  /* with MLCHECK_OVERLAP a worker reads none of the environment tier: its nodes are freed at
+  /* with EXPOUND_OVERLAP a worker reads none of the environment tier: its nodes are freed at
      the end of the module the main thread is on */
   if ((!(g_worker && g_overlap) && km_find(&instE, k1, k2, &rv)) || km_find(&instC, k1, k2, &rv)) { cInst.h++; return (Term *)(uintptr_t)rv; }
   cInst.m++;
@@ -318,12 +318,12 @@ LSubst *levelSubst(const int *lps, int nlps, LevelList *ls) {
 
 /* the constructors and recursors of implemented types (definitions here, known by the rules
    ImplAux.Iota of the recursors): Lean's do not unfold, so a conversion that Lean accepts does not
-   need it, and unfolding them compares encodings. MLCHECK_CTOR_STUCK=0: unfolded as other definitions.
+   need it, and unfolding them compares encodings. EXPOUND_CTOR_STUCK=0: unfolded as other definitions.
    The implementations themselves (Impl.*, ImplAux.*) are checked with the unfolding. */
 static IMap implCtors; static bool implCtorsInit = false;
 TLS bool tc_implDecl = false;
 static bool implStuck(Term *h) {
-  static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_CTOR_STUCK"); on = e ? atoi(e) != 0 : 1; }
+  static int on = -1; if (on < 0) { const char *e = getenv("EXPOUND_CTOR_STUCK"); on = e ? atoi(e) != 0 : 1; }
   uint64_t v;
   return on && implCtorsInit && !tc_implDecl && h->kind == K_CONST && im_find(&implCtors, (uint64_t)h->x, &v);
 }
@@ -382,9 +382,9 @@ static Term *knownTy(Term *t) {
   uint64_t v;
   /* a worker's types of shared nodes are its own (tyTmp), the slot only read */
   if (g_worker && isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
-  /* with a certificate, not one that the main thread found in this module: it has checked every
+  /* with a derivation, not one that the main thread found in this module: it has checked every
      statement of the module, and the type can name a constant declared after the worker's proof */
-  if (t->ty && g_worker && cert_on && isEnv(t) && !(isPerm(t) && isPerm(t->ty))) return NULL;
+  if (t->ty && g_worker && derivation_on && isEnv(t) && !(isPerm(t) && isPerm(t->ty))) return NULL;
   if (t->ty) return t->ty;
   if (isEnv(t) && im_find(&tyTmp, t->id, &v)) return (Term *)(uintptr_t)v;
   return NULL;
@@ -393,13 +393,13 @@ static void placeTy(Term *r, Term *u) {
   if (g_worker && isEnv(r)) im_update(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
   else if (!isEnv(r)) r->ty = u;
   else if (cfg.inProof && u->gen < r->gen) im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
-  /* MLCHECK_OVERLAP: a permanent node's slot, which workers read, holds permanent types only
+  /* EXPOUND_OVERLAP: a permanent node's slot, which workers read, holds permanent types only
      while they run */
   else if (g_overlap && isPerm(r) && !isPerm(u) && par_active()) { promoteEnv(u); im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u); }
   else { promoteEnv(u); if (isPerm(r) && !isPerm(u)) { extern void term_logPermTy(Term *); term_logPermTy(r); } r->ty = u; }
 }
 /* r was reached from t by reduction: a known type of t is passed on */
-static void tyCert(Term *t, Term *u);
+static void tyDerivation(Term *t, Term *u);
 static void inheritTy(Term *t, Term *r) {
   if (t == r || !cfg.inheritTypes) return;
   if (knownTy(r)) return;
@@ -411,21 +411,21 @@ static void inheritTy(Term *t, Term *r) {
     Term *q = u; while (q->kind == K_PI) q = q->u.c.b;
     if (q->kind == K_SORT && !lv_isZeroL(q->u.l)) return;
   }
-  /* with a certificate, not when the reduction dropped a free variable of t: t's typing would
+  /* with a derivation, not when the reduction dropped a free variable of t: t's typing would
      rest on that variable's assumption, out of its scope where r is used; r's type is
      inferred instead */
-  if (cert_on && !fvs_subset(cert_vars(t), cert_vars(r))) return;
-  if (cert_on) {
+  if (derivation_on && !fvs_subset(derivation_vars(t), derivation_vars(r))) return;
+  if (derivation_on) {
     int p[2], i;
     /* t's type can be known without its fact: from an earlier module whose facts are gone
-       (MLCHECK_CERT_FORGET) */
-    if (!cert_tyKnown(t, &i)) { tyCert(t, u); if (!cert_tyKnown(t, &i)) i = cert_miss("type", t, u); }
+       (EXPOUND_DERIVATION_FORGET) */
+    if (!derivation_tyKnown(t, &i)) { tyDerivation(t, u); if (!derivation_tyKnown(t, &i)) i = derivation_miss("type", t, u); }
     p[0] = i;
-    p[1] = cert_get(t, r);
-    cert_typing("conv", r, u, p, 2);
-    /* a proof reached by reduction is marked, as tyCert marks one */
+    p[1] = derivation_get(t, r);
+    derivation_typing("conv", r, u, p, 2);
+    /* a proof reached by reduction is marked, as tyDerivation marks one */
     if ((r->kind == K_APP || r->kind == K_LAM || r->kind == K_LET || r->kind == K_PROJ) && isProp(u))
-      cert_markProof(r);
+      derivation_markProof(r);
   }
   placeTy(r, u);
 }
@@ -442,8 +442,8 @@ static Term *unfold(Term *t) {
     r = beta(v, s.args, s.n);
     /* the arguments' memberships, and the conversions of their types to the binders', once per
        node: a conversion's unfolding asks for them again, each asking for more (60x the unfolds
-       of the check without a certificate) */
-    if (cert_on && !cert_known(t, r)) { IVec p = betaMems(v, s.args, s.n); cert_eq("delta", t, r, p.v, p.n, NULL, 0, NULL, 0); }
+       of the check without a derivation) */
+    if (derivation_on && !derivation_known(t, r)) { IVec p = betaMems(v, s.args, s.n); derivation_eq("delta", t, r, p.v, p.n, NULL, 0, NULL, 0); }
     inheritTy(t, r);
   }
   srelease(m);
@@ -492,37 +492,37 @@ static Term *cheapBetaReduce0(Term *e) {
 }
 static Term *cheapBetaReduce(Term *e) {
   Term *r = cheapBetaReduce0(e);
-  if (cert_on && r != e) {
+  if (derivation_on && r != e) {
     size_t m = smark();
     Spine s = spine(e);
     IVec p = betaMems(s.h, s.args, s.n);
-    cert_eq("beta", e, r, p.v, p.n, NULL, 0, NULL, 0);
+    derivation_eq("beta", e, r, p.v, p.n, NULL, 0, NULL, 0);
     srelease(m);
   }
   return r;
 }
 
-/* MLCHECK_LAZY_TY: the typing fact of an
+/* EXPOUND_LAZY_TY: the typing fact of an
    inferred type made only when tyFact asks for it. In Mathlib.LinearAlgebra.TensorProduct.Tower
    the eager facts are 99.7% unused (37M made for LinearMap.baseChange_add, 0.1M written). A
    proof is still marked when its type is inferred; a node without a typing fact is a proof if
    its type is a proposition (zeroProof, isProof) */
-static int eagerTy(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_LAZY_TY") || getenv("MLCHECK_CERT_INFER") ? 0 : 1; return e; }
+static int eagerTy(void) { static int e = -1; if (e < 0) e = getenv("EXPOUND_LAZY_TY") || getenv("EXPOUND_DERIVATION_INFER") ? 0 : 1; return e; }
 
 /* ---------------- the type slot ---------------- */
 static Term *infer(Term *t);
-/* MLCHECK_CERT_FORGET: the nodes whose types, kept from an earlier module, were inferred again in
+/* EXPOUND_DERIVATION_FORGET: the nodes whose types, kept from an earlier module, were inferred again in
    this one: each later lookup inferred them again (all of their subterms' with them: 100M type
-   lookups for one declaration, 30x the check without a certificate). For the module */
+   lookups for one declaration, 30x the check without a derivation). For the module */
 static TLS IMap tyAgain; static TLS bool tyAgainInit = false;
 Term *tyOf(Term *t) {
-  /* MLCHECK_CERT_FORGET: a type kept from an earlier module has no typing fact now; it is
+  /* EXPOUND_DERIVATION_FORGET: a type kept from an earlier module has no typing fact now; it is
      inferred again, so that the type and the fact made with it are the same term */
   uint64_t v;
   if (g_worker && isEnv(t)) {
     if (im_find(&tyTmp, t->id, &v)) { cTy.h++; return (Term *)(uintptr_t)v; }
     int i;
-    if (t->ty && (!cert_on || cert_tyKnown(t, &i))) { cTy.h++; return t->ty; }
+    if (t->ty && (!derivation_on || derivation_tyKnown(t, &i))) { cTy.h++; return t->ty; }
     cTy.m++;
     Term *u = infer(t);
     placeTy(t, u);
@@ -530,7 +530,7 @@ Term *tyOf(Term *t) {
   }
   if (t->ty) {
     int i;
-    if (!g_cert_forget || !cert_on || cert_tyKnown(t, &i)) { cTy.h++; return t->ty; }
+    if (!g_derivation_forget || !derivation_on || derivation_tyKnown(t, &i)) { cTy.h++; return t->ty; }
     /* inferred again in this module already: the same type (its fact is made when asked for) */
     if (tyAgainInit && im_find(&tyAgain, t->id, NULL)) { cTy.h++; return t->ty; }
     t->ty = NULL;
@@ -539,7 +539,7 @@ Term *tyOf(Term *t) {
   cTy.m++;
   Term *u = infer(t);
   placeTy(t, u);
-  if (g_cert_forget && cert_on && t->ty == u) {
+  if (g_derivation_forget && derivation_on && t->ty == u) {
     if (!tyAgainInit) { im_init(&tyAgain, 4096); tyAgainInit = true; }
     im_insert(&tyAgain, t->id, 1);
   }
@@ -575,37 +575,37 @@ static int inferFact(Term *x, bool stated);
 static int eqFact(Term *a, Term *b);
 static bool ownStep(Term *t, Term *u);
 static bool hasRedex(Term *t);
-static int inferOn(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_CERT_INFER") ? 1 : 0; return e; }
-/* set while an inductive type's or constructor's statement is certified: its typing facts are
+static int inferOn(void) { static int e = -1; if (e < 0) e = getenv("EXPOUND_DERIVATION_INFER") ? 1 : 0; return e; }
+/* set while an inductive type's or constructor's statement is recorded: its typing facts are
    structural (pi ..), which the replay's ind rule walks, not left to the replay's inference */
 TLS int g_noInfer;
 int tyFact(Term *x) {
   Term *u = tyOf(x);
   int i;
-  if (cert_tyKnown(x, &i)) {
+  if (derivation_tyKnown(x, &i)) {
     /* a typing of x with another (convertible) type than the one its user will name: x's type
        can be passed on by reduction (inheritTy) or kept apart for overlapping modules, while
        tyOf infers it anew; the fact converted to u (tyconv) */
-    Term *r = cert_tyOfFact(i);
+    Term *r = derivation_tyOfFact(i);
     if (r && r != u) {
       int p[2]; p[0] = i; p[1] = eqFact(r, u);
-      cert_typing("tyconv", x, u, p, 2);
-      cert_tyKnown(x, &i);
+      derivation_typing("tyconv", x, u, p, 2);
+      derivation_tyKnown(x, &i);
     }
     return i;
   }
   if (inferOn() && !g_noInfer && !ownStep(x, u)) return inferFact(x, true);
   /* made when asked for (lazy typing facts), or the type is known from an earlier module,
      whose facts are gone */
-  if (g_worker || g_cert_forget || !eagerTy()) { tyCert(x, u); if (cert_tyKnown(x, &i)) return i; }
-  return cert_miss("type", x, x);
+  if (g_worker || g_derivation_forget || !eagerTy()) { tyDerivation(x, u); if (derivation_tyKnown(x, &i)) return i; }
+  return derivation_miss("type", x, x);
 }
-static int whnfFact(Term *x) { Term *w = whnf(x); return cert_get(x, w); }
+static int whnfFact(Term *x) { Term *w = whnf(x); return derivation_get(x, w); }
 static int eqFact(Term *a, Term *b) {
   int i;
-  if (cert_find(a, b, &i)) return i;
+  if (derivation_find(a, b, &i)) return i;
   defeq(a, b);
-  return cert_get(a, b);
+  return derivation_get(a, b);
 }
 /* per argument taken by f's binders: [a : A, dom == A] (the calls in the SML order) */
 static IVec betaMems(Term *f, Term **args, int n) {
@@ -630,13 +630,13 @@ static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b
 static Term *projTypeF(int s, int i, Term *e, IVec *steps);
 Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
 
-/* ---------------- the stage model (MLCHECK_STAGES=1) ----------------
+/* ---------------- the stage model (EXPOUND_STAGES=1) ----------------
    Sort l is a set of the stage l, and a larger one contains the smaller. A function type is in imax m n if its
    codomain does not depend on the variable (occurrences inside proofs, which are 0, do not count), else in
    imax (m+1) n. Where Lean asks for equal types (an argument, a value, a let) a subset is enough: subtypeT;
-   each such use is a fact of the certificate (subFact: subSort, subPi, sub) in the place of the equation. The
+   each such use is a fact of the derivation (subFact: subSort, subPi, sub) in the place of the equation. The
    levels are those of the module read: a level solver has raised them where these rules need it. */
-bool stagesOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("MLCHECK_STAGES"); e = s && strcmp(s, "0") != 0; } return e; }
+bool stagesOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_STAGES"); e = s && strcmp(s, "0") != 0; } return e; }
 static bool occIn(IMap *seen, int32_t x, Term *t) {
   if (!fvs_member(x, t->fvs)) return false;
   if (t->kind == K_VAR) return true;
@@ -708,7 +708,7 @@ static bool structSub(Term *wi, Term *we, int *core) {
     for (int j = 0; j < d->np; j++) { a = inst1(a->u.c.b, a->u.c.a, xs.args[j]); b = inst1(b->u.c.b, b->u.c.a, ys.args[j]); }
     while (r && a->kind == K_PI && b->kind == K_PI) {
       Term *A = varTy(a->u.c.a), *B = varTy(b->u.c.a);
-      if (defeq(A, B)) { if (core) iv_push(&F, cert_get(A, B)); }
+      if (defeq(A, B)) { if (core) iv_push(&F, derivation_get(A, B)); }
       else if (subtypeT(A, B)) { strict = true; if (core) iv_push(&F, subFact(A, B)); }
       else { r = false; break; }
       Term *x = mkVar(freshId(), A, NULL); if (core) tv_push(&aux, x);
@@ -720,7 +720,7 @@ static bool structSub(Term *wi, Term *we, int *core) {
   if (r && core) {
     IVec P = {0};
     iv_cat(&P, constMems(xs.h, xs.args, xs.n)); iv_cat(&P, constMems(ys.h, ys.args, ys.n)); iv_cat(&P, F);
-    *core = cert_sub("subStage", wi, we, P.v, P.n, aux.v, aux.n);
+    *core = derivation_sub("subStage", wi, we, P.v, P.n, aux.v, aux.n);
   }
   if (r || cycCuts == c0) km_insert(&ssubC, wi->id, we->id, r);   /* a failure below a cut is not kept */
   srelease(m);
@@ -748,7 +748,7 @@ bool subtypeT(Term *inf, Term *exp) {
 int subFact(Term *inf, Term *exp) {
   if (!stagesOn()) return eqFact(exp, inf);
   int i;
-  if (cert_find(exp, inf, &i) || cert_findSub(inf, exp, &i)) return i;
+  if (derivation_find(exp, inf, &i) || derivation_findSub(inf, exp, &i)) return i;
   Term *wi = whnfCore(inf), *we = whnfCore(exp);
   if (wi->kind != we->kind && (wi->kind == K_CONST || we->kind == K_CONST)) { Term *ci = cardOf(wi), *ce = cardOf(we); if (stageTySub(ci, ce)) { wi = ci; we = ce; } }
   bool st = stageTySub(wi, we);
@@ -763,12 +763,12 @@ int subFact(Term *inf, Term *exp) {
   }
   if (wi == we) return eqFact(exp, inf);
   int core;
-  if (st) core = cert_sub("subStage", wi, we, NULL, 0, NULL, 0);
+  if (st) core = derivation_sub("subStage", wi, we, NULL, 0, NULL, 0);
   else if (ss) { if (!structSub(wi, we, &sub1)) return eqFact(exp, inf); core = sub1; }
   else if (wi->kind == K_SORT) {
     if (lv_eq(wi->u.l, we->u.l)) return eqFact(exp, inf);
     /* a larger sort under a smaller one: an application made with a wrong level, so no fact (reported) */
-    core = lv_leq(wi->u.l, we->u.l) ? cert_sub("subSort", wi, we, NULL, 0, NULL, 0) : cert_miss("subset", wi, we);
+    core = lv_leq(wi->u.l, we->u.l) ? derivation_sub("subSort", wi, we, NULL, 0, NULL, 0) : derivation_miss("subset", wi, we);
   } else {
     int p[2];
     p[0] = eqFact(varTy(we->u.c.a), varTy(wi->u.c.a));
@@ -778,16 +778,16 @@ int subFact(Term *inf, Term *exp) {
     if (we->u.c.a != x) be = inst1(be, we->u.c.a, x);
     if (defeq(be, bi)) return eqFact(exp, inf);
     p[1] = subFact(bi, be);
-    core = cert_sub("subPi", wi, we, p, 2, &x, 1);
+    core = derivation_sub("subPi", wi, we, p, 2, &x, 1);
   }
-  int q[3]; q[0] = cert_get(inf, wi); q[1] = core; q[2] = cert_get(exp, we);
-  return cert_sub("sub", inf, exp, q, 3, NULL, 0);
+  int q[3]; q[0] = derivation_get(inf, wi); q[1] = core; q[2] = derivation_get(exp, we);
+  return derivation_sub("sub", inf, exp, q, 3, NULL, 0);
 }
 
 /* the same, an equation from the type found to the one expected (a declaration's value, a variable's) */
 int subFactUp(Term *inf, Term *exp) {
   int i = subFact(inf, exp);
-  return cert_isSub(i) ? i : eqFact(inf, exp);
+  return derivation_isSub(i) ? i : eqFact(inf, exp);
 }
 
 static Term *infer0(Term *t) {
@@ -815,12 +815,12 @@ static Term *infer0(Term *t) {
   }
   return NULL;
 }
-/* MLCHECK_CERT_INFER: the typings the replay infers itself, from the term's structure (most of a
-   certificate's typing facts and the inferred types they state). A node's own step needs a
-   certificate fact when it takes a conversion (a function type not a Pi as inferred, a domain
+/* EXPOUND_DERIVATION_INFER: the typings the replay infers itself, from the term's structure (most of a
+   derivation's typing facts and the inferred types they state). A node's own step needs a
+   derivation fact when it takes a conversion (a function type not a Pi as inferred, a domain
    that differs from the argument's type, a body type reduced, a sort not visible), and for the
    rules the replay does not infer (let, projections). A proof applied or abstracted that the
-   certificate reads as 0 is inferred as 0 (zero_app, alam_zero): its proposition's sort is not
+   derivation reads as 0 is inferred as 0 (zero_app, alam_zero): its proposition's sort is not
    needed, so the propositions inside a proof's spine are not stated; other proofs are not */
 /* the type that t's structure gives with its parts' types as they are now; NULL: not told here.
    t's own type can be another, convertible, one: passed on by a reduction (inheritTy), or inferred
@@ -847,17 +847,17 @@ static bool ownStep(Term *t, Term *u) {
   if (otherTy(t, u)) return true;
   bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
   if (proofKind && isProp(u)) {
-    if (!((t->kind == K_APP || t->kind == K_LAM) && cert_isZeroProof(t))) return true;
+    if (!((t->kind == K_APP || t->kind == K_LAM) && derivation_isZeroProof(t))) return true;
     /* applied: the function a proof too (a proof that is 0, a hypothesis, a theorem); a function
        into propositions that is not one (a recursor with a motive into Prop) leaves the result's
-       sort to the certificate */
+       sort to the derivation */
     if (t->kind == K_APP) {
       Term *f = t->u.c.a;
       if (!isProp(tyOf(f))) return true;
-      if ((f->kind == K_APP || f->kind == K_LAM) && !cert_isZeroProof(f)) return true;
-      /* a hypothesis: its type's sort would be the replay's to infer, and the certificate has no
+      if ((f->kind == K_APP || f->kind == K_LAM) && !derivation_isZeroProof(f)) return true;
+      /* a hypothesis: its type's sort would be the replay's to infer, and the derivation has no
          facts for its type (a binder's type is checked where it is bound); the first step is a
-         certificate fact, which carries the result type's sort */
+         derivation fact, which carries the result type's sort */
       if (f->kind == K_LET || f->kind == K_PROJ || f->kind == K_VAR) return true;
       /* a constant whose declaration is not a proposition (a recursor at a level that makes its
          instance one): the model's value is not 0 */
@@ -890,7 +890,7 @@ static bool ownStep(Term *t, Term *u) {
   }
 }
 /* whether a type has a beta redex: the replay's translation of a redex and the type it infers
-   by substitution need not agree, so such a domain is left to a certificate fact. By node, for
+   by substitution need not agree, so such a domain is left to a derivation fact. By node, for
    the module (cleared with the inferred typings) */
 static TLS IMap redexM; static TLS bool redexInit = false;
 static bool hasRedex(Term *t) {
@@ -918,17 +918,17 @@ static TLS IMap trivM; static TLS bool trivInit = false;
 void tc_propForget(void);
 static TLS int nHint;
 void tc_inferForget(void) { nHint = 0; if (trivInit) im_clear(&trivM); if (redexInit) im_clear(&redexM); if (tyAgainInit) im_clear(&tyAgain); tc_propForget(); }
-/* MLCHECK_CERT_TYOF: the types of applications that the replay would make by a substitution,
-   written out (cert_tyOfHint): those met since the last inferred typing was made, its premises */
+/* EXPOUND_DERIVATION_TYOF: the types of applications that the replay would make by a substitution,
+   written out (derivation_tyOfHint): those met since the last inferred typing was made, its premises */
 static TLS int *hintV = NULL; static TLS int capHint = 0;
 void tc_hintReset(void) { nHint = 0; }
-static int hintsOn(void) { static int e = -1; if (e < 0) e = getenv("MLCHECK_CERT_TYOF") ? 1 : 0; return e; }
+static int hintsOn(void) { static int e = -1; if (e < 0) e = getenv("EXPOUND_DERIVATION_TYOF") ? 1 : 0; return e; }
 static void tyHint(Term *t) {
   if (t->kind != K_APP || !hintsOn()) return;
   Term *w = whnf(tyOf(t->u.c.a)), *u = tyOf(t);
   if (w->kind != K_PI || w->u.c.b == u) return;
   if (nHint == capHint) { capHint = capHint ? 2 * capHint : 256; hintV = xrealloc(hintV, capHint * sizeof(int)); }
-  hintV[nHint++] = cert_tyOfHint(t, u);
+  hintV[nHint++] = derivation_tyOfHint(t, u);
 }
 static bool allInferred(Term *t) {
   if (!trivInit) { im_init(&trivM, 4096); trivInit = true; }
@@ -944,7 +944,7 @@ static bool allInferred(Term *t) {
 static int inferFact(Term *x, bool stated) {
   /* asked for first, so that a shared subterm is gone through once */
   int known;
-  if (!stated && cert_inferKnown(x, &known)) return known;
+  if (!stated && derivation_inferKnown(x, &known)) return known;
   size_t m = smark();
   IVec P = {0};
   Term *cs[2]; int n = tyChildren(x, cs);
@@ -952,14 +952,14 @@ static int inferFact(Term *x, bool stated) {
     if (!allInferred(cs[k])) iv_push(&P, ownStep(cs[k], tyOf(cs[k])) ? tyFact(cs[k]) : inferFact(cs[k], false));
   for (int k = 0; k < nHint; k++) iv_push(&P, hintV[k]);
   nHint = 0;
-  int i = cert_infer(x, stated ? tyOf(x) : NULL, P.v, P.n);
+  int i = derivation_infer(x, stated ? tyOf(x) : NULL, P.v, P.n);
   srelease(m);
   return i;
 }
 static TLS long ownArgTy = 0;
 int tc_cycDepth(void);
 static Term *infer0(Term *t);
-static void tyCert(Term *t, Term *u) {
+static void tyDerivation(Term *t, Term *u) {
   size_t m = smark();
   /* the structure's type first, then converted */
   Term *stated = u, *su = structTy(t);
@@ -978,19 +978,19 @@ static void tyCert(Term *t, Term *u) {
       Term *f = t->u.c.a, *a = t->u.c.b;
       Term *tf = tyOf(f), *w = whnf(tf);
       rule = "app";
-      iv_push(&P, tyFact(f)); iv_push(&P, cert_get(tf, w));
+      iv_push(&P, tyFact(f)); iv_push(&P, derivation_get(tf, w));
       if (w->kind == K_PI) {
         /* the argument's type can be one passed on by a reduction (inheritTy), and its conversion
            to the domain the one under way around this typing (the unfolding being made asks for
            it): no fact to be had here. The argument's own inferred type then, with its typing */
         int ia = tyFact(a), ie = -1; Term *dom = varTy(w->u.c.a), *ta = tyOf(a);
         if (stagesOn()) ie = subFact(ta, dom);
-        else if (dom != ta && !cert_find(dom, ta, &ie) && tc_cycDepth() > 0 && ownBusy < 8 && !(defeq(dom, ta) && cert_find(dom, ta, &ie))) {
+        else if (dom != ta && !derivation_find(dom, ta, &ie) && tc_cycDepth() > 0 && ownBusy < 8 && !(defeq(dom, ta) && derivation_find(dom, ta, &ie))) {
           ownBusy++;
           Term *own = infer0(a); int io = -1, e2 = -1;
-          if (own != ta && (own == dom || cert_find(dom, own, &e2) || (defeq(dom, own) && cert_find(dom, own, &e2)))) {
-            tyCert(a, own);
-            if (cert_tyKnown(a, &io) && io != ia) { ownArgTy++; ie = own == dom ? cert_refl(dom) : e2; cert_tySet(a, ia); ia = io; }
+          if (own != ta && (own == dom || derivation_find(dom, own, &e2) || (defeq(dom, own) && derivation_find(dom, own, &e2)))) {
+            tyDerivation(a, own);
+            if (derivation_tyKnown(a, &io) && io != ia) { ownArgTy++; ie = own == dom ? derivation_refl(dom) : e2; derivation_tySet(a, ia); ia = io; }
           }
           ownBusy--;
           if (io < 0 || ie < 0) ie = eqFact(dom, ta);
@@ -1003,7 +1003,7 @@ static void tyCert(Term *t, Term *u) {
       Term *tb = tyOf(t->u.c.b);
       Term *cb = cfg.cheapBeta ? cheapBetaReduce(tb) : tb;
       rule = "lam";
-      iv_push(&P, tyFact(t->u.c.b)); iv_push(&P, cert_get(tb, cb));
+      iv_push(&P, tyFact(t->u.c.b)); iv_push(&P, derivation_get(tb, cb));
       break;
     }
     case K_PI: {
@@ -1026,34 +1026,34 @@ static void tyCert(Term *t, Term *u) {
     }
   }
   /* a proof (an application, abstraction, let or projection whose type is a proposition): the
-     certificate marks it, and its typing carries the type's typing and sort, which the model's
+     derivation marks it, and its typing carries the type's typing and sort, which the model's
      reading of a proof as 0 needs */
   if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ) && isProp(u)) {
     iv_push(&P, tyFact(u)); iv_push(&P, whnfFact(tyOf(u)));
-    cert_markProof(t);
+    derivation_markProof(t);
   }
-  cert_typing(rule, t, u, P.v, P.n);
+  derivation_typing(rule, t, u, P.v, P.n);
   if (stated != u) {
     int p[2];
-    if (cert_tyKnown(t, &p[0])) { p[1] = eqFact(u, stated); cert_typing("tyconv", t, stated, p, 2); }
+    if (derivation_tyKnown(t, &p[0])) { p[1] = eqFact(u, stated); derivation_typing("tyconv", t, stated, p, 2); }
   }
   srelease(m);
 }
-/* With a certificate, the typing fact of an inferred type is made when tyFact asks for it: made
+/* With a derivation, the typing fact of an inferred type is made when tyFact asks for it: made
    at every inference, the facts of the types of types and of terms only compared were almost all
    (99.7% in Mathlib.LinearAlgebra.TensorProduct.Tower) never written. A proof is still marked
-   here, as tyCert marks one. MLCHECK_EAGER_TY: a fact at every inference, as before. */
+   here, as tyDerivation marks one. EXPOUND_EAGER_TY: a fact at every inference, as before. */
 static Term *infer(Term *t) {
   Term *u = infer0(t);
-  if (cert_on) {
-    if (eagerTy()) tyCert(t, u);
+  if (derivation_on) {
+    if (eagerTy()) tyDerivation(t, u);
     else if ((t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ) && isProp(u))
-      cert_markProof(t);
+      derivation_markProof(t);
   }
   return u;
 }
 
-/* the type of field i of e, a structure s; with the whnf facts of the walk (certificates) */
+/* the type of field i of e, a structure s; with the whnf facts of the walk (derivations) */
 static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
   size_t m = smark();
   Term *ety = whnf(tyOf(e));
@@ -1072,7 +1072,7 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
   int k = 0, ai = 0;
   Term *r;
   for (;;) {
-    if (cert_on) {
+    if (derivation_on) {
       if (nn == cn) { cn = cn ? 2 * cn : 16; Term **x = salloc(cn * sizeof(Term *)); if (nn) memcpy(x, notes, nn * sizeof(Term *)); notes = x; }
       notes[nn++] = t;
     }
@@ -1083,8 +1083,8 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
     else if (k == i) { r = varTy(v); break; }
     else { t = inst1(b, v, mkProj(s, k, e)); k++; }
   }
-  if (cert_on) {
-    /* the whnf facts of the walk (made in certificate mode even when not asked for, as in SML) */
+  if (derivation_on) {
+    /* the whnf facts of the walk (made in derivation mode even when not asked for, as in SML) */
     int *fs = xmalloc((nn ? nn : 1) * sizeof(int));
     for (int j = 0; j < nn; j++) fs[j] = whnfFact(notes[j]);
     srelease(m);
@@ -1097,7 +1097,7 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
 }
 
 /* the type of t inferred (a proof marked), if t has one */
-void cert_typeOf(Term *t) {
+void derivation_typeOf(Term *t) {
   Handler h;
   if (TRY(h)) { tyOf(t); try_pop(&h); }
   else if (g_ex != EX_TYPE) rethrow();   /* a stop at a limit is the proof's, not "no type" */
@@ -1142,19 +1142,19 @@ Term *whnfCore(Term *t) {
   cWhnfCore.m++;
   size_t m = smark();
   TVec trail = {0};
-  if (cert_on) tv_push(&trail, t);
+  if (derivation_on) tv_push(&trail, t);
   Term *u = t;
   for (;;) {
     if (whnfCoreFinal(u)) { r = u; break; }
     Term *c;
-    if (u != t && tfind(cE, cC, u->id, &c)) { inheritTy(u, c); r = c; if (cert_on) tv_push(&trail, c); break; }
+    if (u != t && tfind(cE, cC, u->id, &c)) { inheritTy(u, c); r = c; if (derivation_on) tv_push(&trail, c); break; }
     Term *u2 = whnfStep(u);
     if (!u2) { r = u; break; }
     inheritTy(u, u2);
-    if (cert_on) tv_push(&trail, u2);
+    if (derivation_on) tv_push(&trail, u2);
     u = u2;
   }
-  if (cert_on) cert_chain(trail.v, trail.n);
+  if (derivation_on) derivation_chain(trail.v, trail.n);
   srelease(m);
   tstore(cE, cC, isEnv(t), t->id, r);
   return r;
@@ -1180,19 +1180,19 @@ static Term *projOfCtor(int i, Term *c) {
 static Term *reduceProj(Term *t, int i, Term *e) {
   Term *w = cheapProj ? whnfCore(e) : whnf(e);
   Term *r = projOfCtor(i, w);
-  if (r && cert_on) {
+  if (r && derivation_on) {
     size_t m = smark();
     IVec P = {0};
-    iv_push(&P, cert_get(e, w));
+    iv_push(&P, derivation_get(e, w));
     if (projNzOn()) {
       /* the arguments' memberships follow in the model from c ps fs \<noteq> 0, as e is in its
          structure type: e's type and its whnf S ps */
       iv_push(&P, tyFact(e)); iv_push(&P, whnfFact(tyOf(e)));
-      cert_eq("projT", t, r, P.v, P.n, NULL, 0, NULL, 0);
+      derivation_eq("projT", t, r, P.v, P.n, NULL, 0, NULL, 0);
     } else {
       Spine s = spine(w);
       iv_cat(&P, constMems(s.h, s.args, s.n));
-      cert_eq("proj", t, r, P.v, P.n, NULL, 0, NULL, 0);
+      derivation_eq("proj", t, r, P.v, P.n, NULL, 0, NULL, 0);
     }
     srelease(m);
   }
@@ -1200,11 +1200,11 @@ static Term *reduceProj(Term *t, int i, Term *e) {
 }
 /* stages: the constructor's application with the levels of the recursor's type (ls from off on) for
    its own, if those differ: the model's equations of a recursor are at one list of levels. By the
-   constructor's theorem at two levels, so for the certificate only. pars: the recursor's np parameters. They take
+   constructor's theorem at two levels, so for the derivation only. pars: the recursor's np parameters. They take
    the place of the constructor's own where one of those has a type too large for the levels ls (List.{1} F, for
    F small, under Quot.mk at the level of List.{0} F) */
 static Term *ctorAt(Term *m, LevelList *ls, int off, Term **pars, int np) {
-  if (!stagesOn() || !(cert_on || stage_need())) return m;
+  if (!stagesOn() || !(derivation_on || stage_need())) return m;
   size_t mk_ = smark();
   Spine s = spine(m);
   Term *r = m;
@@ -1229,7 +1229,7 @@ static Term *ctorAt(Term *m, LevelList *ls, int off, Term **pars, int np) {
 static Term *cardAt(Term *m, Term *A, TVec *tr) {
   static int nMk = -1; if (nMk < 0) nMk = name_intern("Cardinal.mk");
   CDecl *d = lookup(nMk);
-  if (!stagesOn() || !(cert_on || stage_need()) || !d || d->nlps != 1) return m;
+  if (!stagesOn() || !(derivation_on || stage_need()) || !d || d->nlps != 1) return m;
   size_t mk_ = smark();
   Spine s = spine(m); Term *r = m, *A1 = whnf(s.args[0]), *A2 = whnf(A), *c1 = NULL, *c2 = NULL;
   if (A1->kind == K_SORT && A2->kind == K_SORT && !lv_eq(A1->u.l, A2->u.l)) {
@@ -1250,27 +1250,27 @@ static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
   size_t mk_ = smark();
   Spine s = spine(m0);
   if (qi >= 2 && s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) {
-    if ((cert_on || stage_need()) && !defeq(args[0], s.args[0])) { m0 = cardAt(m1, args[0], &ca); if (m0 != m1) s = spine(m0); }
+    if ((derivation_on || stage_need()) && !defeq(args[0], s.args[0])) { m0 = cardAt(m1, args[0], &ca); if (m0 != m1) s = spine(m0); }
     if (m0 == m1) { m0 = ctorAt(m1, f->u.ls, 0, args, 2); s = spine(m0); }
   }
   Term *r = NULL;
-  /* for the certificate, Quot.mk's type and relation are the eliminator's up to conversion: the
+  /* for the derivation, Quot.mk's type and relation are the eliminator's up to conversion: the
      model's quotient takes its relation through a choice, so the equations are part of the fact */
   if (s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3 &&
-      (!cert_on || qi < 2 || (defeq(args[0], s.args[0]) && defeq(args[1], s.args[1])))) {
+      (!derivation_on || qi < 2 || (defeq(args[0], s.args[0]) && defeq(args[1], s.args[1])))) {
     r = mkApps(mkApp(args[fi], s.args[2]), args + qi + 1, n - qi - 1);
-    if (cert_on) {
+    if (derivation_on) {
       /* the major's chain, the memberships of the arguments up to the function's, then of
          Quot.mk's, then the equations of its type and relation to the eliminator's: the model's
          lemma (quotlift_iota) takes them */
       IVec P = {0};
       TVec ch = {0}; tv_push(&ch, args[qi]); tv_push(&ch, m1);
       if (ca.n) for (int j = 0; j < ca.n; j++) tv_push(&ch, ca.v[j]); else tv_push(&ch, m0);
-      iv_push(&P, cert_chain(ch.v, ch.n));
+      iv_push(&P, derivation_chain(ch.v, ch.n));
       iv_cat(&P, constMems(f, args, qi));
       iv_cat(&P, constMems(s.h, s.args, s.n));
-      if (qi >= 2) { iv_push(&P, cert_get(args[0], s.args[0])); iv_push(&P, cert_get(args[1], s.args[1])); }
-      cert_eq("quot", mkApps(f, args, n), r, P.v, P.n, NULL, 0, NULL, 0);
+      if (qi >= 2) { iv_push(&P, derivation_get(args[0], s.args[0])); iv_push(&P, derivation_get(args[1], s.args[1])); }
+      derivation_eq("quot", mkApps(f, args, n), r, P.v, P.n, NULL, 0, NULL, 0);
     }
   }
   srelease(mk_);
@@ -1294,12 +1294,12 @@ static Term *toCtorWhenK(CDecl *rec, Term *major) {
     if (!(s.h->x != I || s.n < di->np)) {
       Term *mm = mkApps(mkConst(ctor, s.h->u.ls), s.args, di->np);
       if (defeq(ty, tyOf(mm))) {
-        if (cert_on) {
+        if (derivation_on) {
           IVec P = {0};
-          int l[2]; l[0] = cert_get(tyOf(major), ty); l[1] = cert_get(ty, tyOf(mm));
-          iv_push(&P, cert_trans(l, 2)); iv_push(&P, tyFact(major)); iv_push(&P, tyFact(mm));
+          int l[2]; l[0] = derivation_get(tyOf(major), ty); l[1] = derivation_get(ty, tyOf(mm));
+          iv_push(&P, derivation_trans(l, 2)); iv_push(&P, tyFact(major)); iv_push(&P, tyFact(mm));
           iv_push(&P, tyFact(tyOf(major))); iv_push(&P, whnfFact(tyOf(tyOf(major))));
-          cert_eq("pirr", major, mm, P.v, P.n, NULL, 0, NULL, 0);
+          derivation_eq("pirr", major, mm, P.v, P.n, NULL, 0, NULL, 0);
         }
         res = mm;
       }
@@ -1322,7 +1322,7 @@ static Term *toCtorWhenStruct(int I, Term *major) {
       for (int j = 0; j < s.n; j++) as[j] = s.args[j];
       for (int j = 0; j < nf; j++) as[s.n + j] = mkProj(I, j, major);
       Term *mm = mkApps(mkConst(ctor, s.h->u.ls), as, s.n + nf);
-      if (cert_on) { int p[2]; p[0] = tyFact(major); p[1] = whnfFact(tyOf(major)); cert_eq("etaCtor", major, mm, p, 2, NULL, 0, NULL, 0); }
+      if (derivation_on) { int p[2]; p[0] = tyFact(major); p[1] = whnfFact(tyOf(major)); derivation_eq("etaCtor", major, mm, p, 2, NULL, 0, NULL, 0); }
       inheritTy(major, mm);
       res = mm;
     }
@@ -1337,7 +1337,7 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
   Term *major1 = rec->k ? toCtorWhenK(rec, major0) : major0;
   Term *major2 = whnf(major1);
   Term *major3 = major2->kind == K_LIT ? natLitToCtor(major2) : major2;
-  if (cert_on) cert_eq("natLit", major2, major3, NULL, 0, NULL, 0, NULL, 0);
+  if (derivation_on) derivation_eq("natLit", major2, major3, NULL, 0, NULL, 0, NULL, 0);
   Term *major = rec->recInd >= 0 ? (isCtorApp(major3) ? major3 : toCtorWhenStruct(rec->recInd, major3)) : major3;
   Term *major4 = major;
   if (rec->recInd >= 0 && !rec->k && isCtorApp(major)) {
@@ -1363,16 +1363,16 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
       for (int j = 0; j < npre; j++) pa[j] = args[j];
       for (int j = 0; j < rule->nf; j++) pa[npre + j] = ms.args[ms.n - rule->nf + j];
       r = mkApps(beta(rhs2, pa, npre + rule->nf), args + majorIdx + 1, n - majorIdx - 1);
-      if (cert_on) {
+      if (derivation_on) {
         Term *t = mkApps(f, args, n);
         IVec P = {0};
         Term *ch[6] = {major0, major1, major2, major3, major4, major};
-        iv_push(&P, cert_chain(ch, 6));
+        iv_push(&P, derivation_chain(ch, 6));
         iv_push(&P, tyFact(t));
         iv_cat(&P, constMems(f, args, majorIdx + 1));   /* the major's too: Eq.rec's value takes it */
         iv_cat(&P, constMems(ms.h, ms.args, ms.n));
         int nums[2] = {rule->nf, majorIdx};
-        cert_eq("iota", t, r, P.v, P.n, NULL, 0, nums, 2);
+        derivation_eq("iota", t, r, P.v, P.n, NULL, 0, nums, 2);
       }
     }
   }
@@ -1385,7 +1385,7 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
    constructor, which its implementation does only up to proof. As the deep chain (lean_module.ML,
    s_rule), the checked theorem becomes a rule of whnf: R as' t' with t' reducing to c bs' is
    rewritten to rhs, the theorem instantiated, instead of unfolding R. Each xs is one of the as
-   or a field among the bs; the instantiated left side must be the term itself (certificate:
+   or a field among the bs; the instantiated left side must be the term itself (derivation:
    "eqn", from the theorem's membership). */
 typedef struct EqRule {
   int thm, ctor;      /* the theorem, the constructor */
@@ -1445,27 +1445,27 @@ static EqRule *ruleAt(EqRule *rs, Term *t) {
   return NULL;
 }
 /* t reduced until a constructor of the rules shows (whnfCore, then unfolding), or NULL; *fact:
-   t == that, in the certificate */
+   t == that, in the derivation */
 static Term *reduceNat(Term *t);
 static Term *toRuleCtor(Term *t, EqRule *rs, int *fact) {
   size_t m = smark();
   TVec trail = {0};
-  if (cert_on) tv_push(&trail, t);
+  if (derivation_on) tv_push(&trail, t);
   Term *u = t, *r = NULL;
   for (;;) {
     Term *c = whnfCoreF(u);
     inheritTy(u, c);
-    if (cert_on) tv_push(&trail, c);
+    if (derivation_on) tv_push(&trail, c);
     if (ruleAt(rs, c)) { r = c; break; }
     /* as whnf: operations on literals computed first, never unfolded (Nat.beq of large numbers) */
     Term *x = reduceNat(c);
     if (traceOn > 0) { traceL = t; traceR = NULL; traceWhy = "toRuleCtor"; }
     if (x) inheritTy(c, x); else x = unfold(c);
     if (!x) break;
-    if (cert_on) tv_push(&trail, x);
+    if (derivation_on) tv_push(&trail, x);
     u = x;
   }
-  if (r && cert_on) *fact = cert_chain(trail.v, trail.n);
+  if (r && derivation_on) *fact = derivation_chain(trail.v, trail.n);
   srelease(m);
   return r;
 }
@@ -1506,14 +1506,14 @@ static Term *eqnRed(Term *f, Term **args, int n) {
     if (T && e.n == 3 && e.args[1] == lhs) {
       res = mkApps(e.args[2], args + na + 1, n - na - 1);
       eqRuleSteps++;
-      if (cert_on) {
+      if (derivation_on) {
         Term *t = mkApps(f, args, n);
         IVec P = {0};
         iv_push(&P, chain);
         iv_push(&P, tyFact(thmC));
         iv_cat(&P, constMems(thmC, vals, rule->nx));
         int nums[2] = {na, rule->nx};
-        cert_eq("eqn", t, res, P.v, P.n, &thmC, 1, nums, 2);
+        derivation_eq("eqn", t, res, P.v, P.n, &thmC, 1, nums, 2);
       }
     } else if (T && e.n == 3 && eqnConv(f, args, n, na, e.args[1])) {
       /* the left side up to conversion: an index of the recursor that is the major's only so (the
@@ -1523,16 +1523,16 @@ static Term *eqnRed(Term *f, Term **args, int n) {
       Term *t = mkApps(f, args, n), *t1 = mkApps(e.args[1], args + na + 1, n - na - 1);
       res = mkApps(e.args[2], args + na + 1, n - na - 1);
       eqRuleSteps++;
-      if (cert_on) {
+      if (derivation_on) {
         Spine l1 = spine(e.args[1]);
         IVec P = {0};
-        iv_push(&P, cert_refl(l1.args[na]));
+        iv_push(&P, derivation_refl(l1.args[na]));
         iv_push(&P, tyFact(thmC));
         iv_cat(&P, constMems(thmC, vals, rule->nx));
         int nums[2] = {na, rule->nx}, q[2];
-        q[0] = cert_get(t, t1);
-        q[1] = cert_eq("eqn", t1, res, P.v, P.n, &thmC, 1, nums, 2);
-        cert_trans(q, 2);
+        q[0] = derivation_get(t, t1);
+        q[1] = derivation_eq("eqn", t1, res, P.v, P.n, &thmC, 1, nums, 2);
+        derivation_trans(q, 2);
       }
     } else {
       eqRuleMisses++;
@@ -1564,11 +1564,11 @@ static Term *whnfStep(Term *t) {
   tick();
   switch (t->kind) {
     case K_VAR:
-      if (t->u.c.b) { if (cert_on) cert_eq("zeta", t, t->u.c.b, NULL, 0, NULL, 0, NULL, 0); return t->u.c.b; }
+      if (t->u.c.b) { if (derivation_on) derivation_eq("zeta", t, t->u.c.b, NULL, 0, NULL, 0, NULL, 0); return t->u.c.b; }
       return NULL;
     case K_LET: {
       Term *r = inst1(t->u.c.b, t->u.c.a, varVal(t->u.c.a));
-      if (cert_on) cert_eq("zeta", t, r, NULL, 0, NULL, 0, NULL, 0);
+      if (derivation_on) derivation_eq("zeta", t, r, NULL, 0, NULL, 0, NULL, 0);
       return r;
     }
     case K_PROJ: return reduceProj(t, t->x, t->u.pj.e);
@@ -1578,19 +1578,19 @@ static Term *whnfStep(Term *t) {
       Term *f0 = s.h, *f = whnfCore(f0), *r;
       if (f->kind == K_LAM) {
         r = beta(f, s.args, s.n);
-        if (cert_on) {
+        if (derivation_on) {
           Term *t2 = mkApps(f, s.args, s.n);
-          int p = cert_get(f0, f), nums = s.n;
-          cert_eq("congFun", t, t2, &p, 1, NULL, 0, &nums, 1);
+          int p = derivation_get(f0, f), nums = s.n;
+          derivation_eq("congFun", t, t2, &p, 1, NULL, 0, &nums, 1);
           IVec bm = betaMems(f, s.args, s.n);
-          cert_eq("beta", t2, r, bm.v, bm.n, NULL, 0, NULL, 0);
+          derivation_eq("beta", t2, r, bm.v, bm.n, NULL, 0, NULL, 0);
           Term *ch[3] = {t, t2, r};
-          cert_chain(ch, 3);
+          derivation_chain(ch, 3);
         }
       } else if (f == f0) r = reduceRec(f, s.args, s.n);
       else {
         r = mkApps(f, s.args, s.n);
-        if (cert_on) { int p = cert_get(f0, f), nums = s.n; cert_eq("congFun", t, r, &p, 1, NULL, 0, &nums, 1); }
+        if (derivation_on) { int p = derivation_get(f0, f), nums = s.n; derivation_eq("congFun", t, r, &p, 1, NULL, 0, &nums, 1); }
       }
       srelease(m);
       return r;
@@ -1607,9 +1607,9 @@ static bool natValue(Term *t, mpz_t out) {
   return false;
 }
 static long log2z(const mpz_t x) { return mpz_sgn(x) <= 0 ? 0 : (long)mpz_sizeinbase(x, 2) - 1; }
-/* in certificate mode, an operation is computed on literals only once the theorems of
+/* in derivation mode, an operation is computed on literals only once the theorems of
    ImplAux.NatOp that determine it (and the operations it is made of) are checked: the
-   certificate's fact is proved from them (Sem_Cert natop_*); the others go by definitions */
+   derivation's fact is proved from them (Sem_Cert natop_*); the others go by definitions */
 static bool natOpReady(int c) {
   static const char *add[] = {"add_zero", "add_succ", NULL};
   static const char *mul[] = {"add_zero", "add_succ", "mul_zero", "mul_succ", NULL};
@@ -1665,7 +1665,7 @@ static bool natArgsClosed(Term *t) {
 }
 static Term *reduceNat0(Term *t) {
   if (!natArgsClosed(t)) return NULL;
-  if (cert_on) {
+  if (derivation_on) {
     Term *h0 = t; while (h0->kind == K_APP) h0 = h0->u.c.a;
     if (h0->kind == K_CONST && !natOpReady(h0->x)) return NULL;
   }
@@ -1736,8 +1736,8 @@ static Term *reduceNat0(Term *t) {
   srelease(m);
   return r;
 }
-/* in certificate mode: small arithmetic of structural definitions goes by the definitions */
-static bool certUnfoldsNat(Term *t) {
+/* in derivation mode: small arithmetic of structural definitions goes by the definitions */
+static bool derivationUnfoldsNat(Term *t) {
   size_t m = smark();
   Spine s = spine(t);
   bool r = false;
@@ -1747,18 +1747,18 @@ static bool certUnfoldsNat(Term *t) {
     if ((c == nAdd || c == nSub || c == nMul || c == nPow || c == nBeq || c == nBle) && s.n == 2 && natArgsClosed(t)) {
       mpz_t x; mpz_init(x);
       bool small = true;
-      for (int j = 0; j < 2 && small; j++) small = natValue(s.args[j], x) && mpz_cmp_si(x, cfg.certNatUnfold) <= 0;
+      for (int j = 0; j < 2 && small; j++) small = natValue(s.args[j], x) && mpz_cmp_si(x, cfg.derivationNatUnfold) <= 0;
       mpz_clear(x);
       if (small) {
         Term *q = reduceNat0(t);
-        if (q) r = q->kind == K_LIT ? mpz_cmp_si(q->u.n, cfg.certNatUnfold) <= 0 : true;
+        if (q) r = q->kind == K_LIT ? mpz_cmp_si(q->u.n, cfg.derivationNatUnfold) <= 0 : true;
       }
     }
   }
   srelease(m);
   return r;
 }
-/* in certificate mode: Nat.ble a b = toBool (ImplAux.NatOp.ble a b) on literals, by the theorem
+/* in derivation mode: Nat.ble a b = toBool (ImplAux.NatOp.ble a b) on literals, by the theorem
    ImplAux.NatOp.ble_eq once it is checked (Nat.beq alike); the operation then on the literals */
 static Term *boolOpByEq(Term *t) {
   if (!natArgsClosed(t)) return NULL;
@@ -1781,7 +1781,7 @@ static Term *boolOpByEq(Term *t) {
         iv_push(&P, tyFact(thmC));
         iv_cat(&P, constMems(thmC, s.args, 2));
         int nums[1] = {2};
-        cert_eq("thmEq", t, r, P.v, P.n, &thmC, 1, nums, 1);
+        derivation_eq("thmEq", t, r, P.v, P.n, &thmC, 1, nums, 1);
       }
     }
   }
@@ -1789,22 +1789,22 @@ static Term *boolOpByEq(Term *t) {
   return r;
 }
 static Term *reduceNat(Term *t) {
-  if (cert_on && cfg.certNatUnfold > 0 && certUnfoldsNat(t)) return NULL;
-  if (cert_on) { Term *q = boolOpByEq(t); if (q) return q; }
+  if (derivation_on && cfg.derivationNatUnfold > 0 && derivationUnfoldsNat(t)) return NULL;
+  if (derivation_on) { Term *q = boolOpByEq(t); if (q) return q; }
   Term *r = reduceNat0(t);
-  if (r && cert_on) {
+  if (r && derivation_on) {
     size_t m = smark();
     Spine s = spine(t);
     int *p = salloc((s.n ? s.n : 1) * sizeof(int));
     for (int j = 0; j < s.n; j++) p[j] = whnfFact(s.args[j]);
-    cert_eq("nat", t, r, p, s.n, NULL, 0, NULL, 0);
+    derivation_eq("nat", t, r, p, s.n, NULL, 0, NULL, 0);
     srelease(m);
   }
   return r;
 }
 
-/* MLCHECK_WHNF_MID=0 turns off the lookup of whnf's cache on its intermediate terms */
-static int whnfMid(void) { static int e = -1; if (e < 0) { const char *s = getenv("MLCHECK_WHNF_MID"); e = s ? atoi(s) != 0 : 1; } return e; }
+/* EXPOUND_WHNF_MID=0 turns off the lookup of whnf's cache on its intermediate terms */
+static int whnfMid(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_WHNF_MID"); e = s ? atoi(s) != 0 : 1; } return e; }
 Term *whnf(Term *t) {
   switch (t->kind) {
     case K_SORT: case K_PI: case K_LAM: case K_LIT: return t;
@@ -1817,7 +1817,7 @@ Term *whnf(Term *t) {
   bool cheap0 = cheapProj; cheapProj = false;
   size_t m = smark();
   TVec trail = {0};
-  if (cert_on) tv_push(&trail, t);
+  if (derivation_on) tv_push(&trail, t);
   Term *u = t;
   for (;;) {
     Term *t1 = whnfCore(u);
@@ -1825,18 +1825,18 @@ Term *whnf(Term *t) {
     /* a step reached a term whose whnf is known: its result (and fact) are reused */
     if (t1 != t && whnfMid() && tfind(&whnfE, &whnfC, t1->id, &r)) {
       cWhnf.h++;
-      if (cert_on) { tv_push(&trail, t1); if (r != t1) tv_push(&trail, r); }
+      if (derivation_on) { tv_push(&trail, t1); if (r != t1) tv_push(&trail, r); }
       break;
     }
     Term *x = reduceNat(t1);
-    if (x) { inheritTy(t1, x); if (cert_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
+    if (x) { inheritTy(t1, x); if (derivation_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
     if (traceOn > 0) { traceL = t; traceR = NULL; traceWhy = "whnf"; }
     x = unfold(t1);
-    if (x) { if (cert_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
-    if (cert_on) tv_push(&trail, t1);
+    if (x) { if (derivation_on) { tv_push(&trail, t1); tv_push(&trail, x); } u = x; continue; }
+    if (derivation_on) tv_push(&trail, t1);
     r = t1; break;
   }
-  if (cert_on) cert_chain(trail.v, trail.n);
+  if (derivation_on) derivation_chain(trail.v, trail.n);
   srelease(m);
   tstore(&whnfE, &whnfC, isEnv(t), t->id, r);
   cheapProj = cheap0;
@@ -1848,12 +1848,12 @@ static bool defeqCore(Term *t, Term *s);
 static bool defeqCore1(Term *t, Term *s);
 static int stepCached(Term *t, Term *s);
 static Term *unfoldProjApp(Term *t);
-static bool ok0(const char *rule, Term *t, Term *s) { if (cert_on) cert_eq(rule, t, s, NULL, 0, NULL, 0, NULL, 0); return true; }
-static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert_eq(rule, t, s, P->v, P->n, NULL, 0, NULL, 0); return true; }
-static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
+static bool ok0(const char *rule, Term *t, Term *s) { if (derivation_on) derivation_eq(rule, t, s, NULL, 0, NULL, 0, NULL, 0); return true; }
+static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (derivation_on) derivation_eq(rule, t, s, P->v, P->n, NULL, 0, NULL, 0); return true; }
+static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { derivation_via(a, b, a1, b1); return true; }
 
 extern bool g_ctrace;
-/* conversions under way, with a certificate or MLCHECK_STAGE_NEED (MLCHECK_CERT_CYCLE=0: off): unfolding asks for
+/* conversions under way, with a derivation or EXPOUND_STAGE_NEED (EXPOUND_DERIVATION_CYCLE=0: off): unfolding asks for
    the typing facts of the arguments, and an argument's typing can rest on a conversion between
    its inferred type and the domain that unfolds the same definition again, the argument inside
    it (a class instance in its own type's parameters): the conversion would come back to itself
@@ -1864,7 +1864,7 @@ static TLS IMap cycM; static TLS bool cycInit = false;
 typedef struct { IMap m; uint64_t cuts; } CycScope;
 static TLS struct { uint64_t key; char *sp; } cycS[1 << 16];
 static TLS int nCyc;
-static int cycleOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CERT_CYCLE"); e = c ? atoi(c) != 0 : 1; } return e; }
+static int cycleOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_DERIVATION_CYCLE"); e = c ? atoi(c) != 0 : 1; } return e; }
 static void cycPop(char *here) {
   while (nCyc > 0 && cycS[nCyc - 1].sp <= here) {
     uint64_t v = 0; nCyc--;
@@ -1886,7 +1886,7 @@ void tc_cycClose(CycScope *c) { im_free(&cycM); cycM = c->m; cycCuts = c->cuts; 
 static bool defeqCore(Term *t, Term *s);
 /* defeqCore, the pair marked as under way; false at once if it is already */
 static bool defeqCycle(Term *t, Term *s, bool *cut) {
-  if (!(cert_on || stage_need()) || !cycleOn()) return defeqCore(t, s);
+  if (!(derivation_on || stage_need()) || !cycleOn()) return defeqCore(t, s);
   if (!cycInit) { im_init(&cycM, 4096); cycInit = true; }
   char here;
   cycPop(&here);
@@ -1906,16 +1906,16 @@ static bool defeq0(Term *t, Term *s) {
   if (t->kind == K_SORT && s->kind == K_SORT) return lv_eq(t->u.l, s->u.l) && ok0("sort", t, s);
   if (t->kind == K_LIT && s->kind == K_LIT) return mpz_cmp(t->u.n, s->u.n) == 0;
   uint32_t rt = repAll(t->id), rs = repAll(s->id);
-  if (rt == rs && cert_sameClass(t, s, ufParent)) { cDefeq.h++; return true; }
+  if (rt == rs && derivation_sameClass(t, s, ufParent)) { cDefeq.h++; return true; }
   bool cut = false;
   if (rt == rs) return defeqCycle(t, s, &cut);
   uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
   if ((!g_worker && im_find(&defeqE, key, &v)) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
   cDefeq.m++;
-  /* MLCHECK_DEFEQ_COST=<n> (development): each conversion whose check made more than n nodes,
+  /* EXPOUND_DEFEQ_COST=<n> (development): each conversion whose check made more than n nodes,
      with its depth among such checks, printed when it ends */
   static long costMin = -2; static TLS int costDepth = 0;
-  if (costMin == -2) { const char *c = getenv("MLCHECK_DEFEQ_COST"); costMin = c ? atol(c) : -1; }
+  if (costMin == -2) { const char *c = getenv("EXPOUND_DEFEQ_COST"); costMin = c ? atol(c) : -1; }
   long n0 = cfg.declNodes; costDepth++;
   bool b = defeqCycle(t, s, &cut);
   costDepth--;
@@ -1926,10 +1926,10 @@ static bool defeq0(Term *t, Term *s) {
   if (b) {
     if (envMode(isEnv(t) && isEnv(s)) && ufC.cnt == 0) {
       uint32_t a = repE(t->id), c = repE(s->id);
-      if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufE, a, c); }
+      if (a != c) { derivation_link(a, t, s, ufParent); im_insert(&ufE, a, c); }
     } else {
       uint32_t a = repAll(t->id), c = repAll(s->id);
-      if (a != c) { cert_link(a, t, s, ufParent); im_insert(&ufC, a, c); }
+      if (a != c) { derivation_link(a, t, s, ufParent); im_insert(&ufC, a, c); }
     }
   } else if (!cut) {
     if (envMode(isEnv(t) && isEnv(s))) im_insert(&defeqE, key, 0); else im_insert(&defeqC, key, 0);
@@ -1945,9 +1945,9 @@ static bool binderEq(Term *t, Term *v1, Term *b1, Term *s, Term *v2, Term *b2) {
   else if (!fvs_member(varId(v1), s->fvs)) { x = v1; c1 = b1; c2 = inst1(b2, v2, v1); }
   else { x = mkVar(freshId(), varTy(v1), NULL); c1 = inst1(b1, v1, x); c2 = inst1(b2, v2, x); }
   if (!defeq(c1, c2)) return false;
-  if (cert_on) {
-    int p[2]; p[0] = cert_get(varTy(v1), varTy(v2)); p[1] = cert_get(c1, c2);
-    cert_eq("binder", t, s, p, 2, &x, 1, NULL, 0);
+  if (derivation_on) {
+    int p[2]; p[0] = derivation_get(varTy(v1), varTy(v2)); p[1] = derivation_get(c1, c2);
+    derivation_eq("binder", t, s, p, 2, &x, 1, NULL, 0);
   }
   return true;
 }
@@ -1972,18 +1972,18 @@ static bool defeqCore(Term *t, Term *s) {
 static bool defeqCore1(Term *t, Term *s) {
   Term *ty = tyOf(t);
   if (isProp(ty)) {
-    /* two proofs that the certificate reads as 0: the same value whatever they prove, and a
+    /* two proofs that the derivation reads as 0: the same value whatever they prove, and a
        replay takes an equation between two such nodes without premises. Their types are not
-       compared (the terms were checked by Lean; a certificate needs only what holds of the
+       compared (the terms were checked by Lean; a derivation needs only what holds of the
        values), nor typed: for a structure's proof fields that was most of a conversion's cost
-       (20x the nodes of the check without a certificate). MLCHECK_PIRR_FULL=1: as before */
-    static int full = -1; if (full < 0) full = getenv("MLCHECK_PIRR_FULL") ? 1 : 0;
-    if (cert_on && !full && cert_isZeroProof(t) && cert_isZeroProof(s)) return ok0("pirr", t, s);
+       (20x the nodes of the check without a derivation). EXPOUND_PIRR_FULL=1: as before */
+    static int full = -1; if (full < 0) full = getenv("EXPOUND_PIRR_FULL") ? 1 : 0;
+    if (derivation_on && !full && derivation_isZeroProof(t) && derivation_isZeroProof(s)) return ok0("pirr", t, s);
     Term *ts = tyOf(s);
     if (!defeq(ty, ts)) return false;
-    if (cert_on) {
+    if (derivation_on) {
       size_t m = smark(); IVec P = {0};
-      iv_push(&P, cert_get(ty, tyOf(s))); iv_push(&P, tyFact(t)); iv_push(&P, tyFact(s));
+      iv_push(&P, derivation_get(ty, tyOf(s))); iv_push(&P, tyFact(t)); iv_push(&P, tyFact(s));
       iv_push(&P, tyFact(ty)); iv_push(&P, whnfFact(tyOf(ty)));
       okP("pirr", t, s, &P); srelease(m);
     }
@@ -1999,12 +1999,12 @@ static bool defeqCore1(Term *t, Term *s) {
   return lazyDelta(t1, s1);
 }
 /* as Lean's quick_is_def_eq after a lazy delta step: the pair looked up among the conversions
-   known (the union-find of equal terms, the failures); -1 unknown. MLCHECK_STEP_CACHE=0: off */
+   known (the union-find of equal terms, the failures); -1 unknown. EXPOUND_STEP_CACHE=0: off */
 static int stepCached(Term *t, Term *s) {
-  static int on = -1; if (on < 0) { const char *e = getenv("MLCHECK_STEP_CACHE"); on = e ? atoi(e) != 0 : 1; }
+  static int on = -1; if (on < 0) { const char *e = getenv("EXPOUND_STEP_CACHE"); on = e ? atoi(e) != 0 : 1; }
   if (!on) return -1;
   uint32_t rt = repAll(t->id), rs = repAll(s->id);
-  if (rt == rs) { if (cert_sameClass(t, s, ufParent)) { cDefeq.h++; return 1; } return -1; }
+  if (rt == rs) { if (derivation_sameClass(t, s, ufParent)) { cDefeq.h++; return 1; } return -1; }
   uint64_t key = pair_key(rt < rs ? rt : rs, rt < rs ? rs : rt), v;
   if ((!g_worker && im_find(&defeqE, key, &v)) || im_find(&defeqC, key, &v)) { cDefeq.h++; return v != 0; }
   return -1;
@@ -2018,7 +2018,7 @@ static bool step(Term *t, Term *s) {
 }
 /* the inspected arguments of two applications of one abbreviation look alike: the same head and the same free
    variables, as when only the path to an instance differs. Then all arguments are compared before both sides are
-   unfolded; Lean's kernel unfolds abbreviations at once. MLCHECK_ARGS_RULE=near (the default); table: only if
+   unfolded; Lean's kernel unfolds abbreviations at once. EXPOUND_ARGS_RULE=near (the default); table: only if
    the two are the same or known equal; all: always; lean: never */
 static bool argsNear(Term *a, Term *b) {
   Term *f = headOf(a), *g = headOf(b);
@@ -2073,17 +2073,17 @@ static bool stageBase(Term *t, Term *s, Spine xs, Spine ys) {
     while (a->kind == K_PI && b->kind == K_PI) {
       Term *A = varTy(a->u.c.a), *B = varTy(b->u.c.a);
       if (!defeq(A, B)) return false;
-      if (cert_on) iv_push(&F, cert_get(A, B));
-      Term *x = mkVar(freshId(), A, NULL); if (cert_on) tv_push(&aux, x);
+      if (derivation_on) iv_push(&F, derivation_get(A, B));
+      Term *x = mkVar(freshId(), A, NULL); if (derivation_on) tv_push(&aux, x);
       a = inst1(a->u.c.b, a->u.c.a, x); b = inst1(b->u.c.b, b->u.c.a, x);
     }
     if (a->kind == K_PI || b->kind == K_PI) return false;
   }
-  if (cert_on) {
+  if (derivation_on) {
     IVec P = {0};
     iv_cat(&P, constMems(xs.h, xs.args, xs.n)); iv_cat(&P, constMems(ys.h, ys.args, ys.n)); iv_cat(&P, F);
     int nums[1] = { xs.n };
-    cert_eq("stageEq", t, s, P.v, P.n, aux.v, aux.n, nums, 1);
+    derivation_eq("stageEq", t, s, P.v, P.n, aux.v, aux.n, nums, 1);
   }
   return true;
 }
@@ -2103,26 +2103,26 @@ static Term *stageLift(Term *t, Spine xs, LevelList *vs) {
   IVec P = {0}; iv_push(&P, tyFact(thm)); iv_cat(&P, constMems(thm, xs.args, a));
   int nums[1] = { a };
   Term *r = e.args[2];
-  cert_eq("thmEq", e.args[1], r, P.v, P.n, &thm, 1, nums, 1);
-  if (a == xs.n) { if (e.args[1] != t) cert_via(t, r, e.args[1], r); return r; }
-  IVec Q = {0}; iv_push(&Q, cert_get(e.args[1], r));
-  for (int j = a; j < xs.n; j++) { r = mkApp(r, xs.args[j]); iv_push(&Q, cert_refl(xs.args[j])); }
+  derivation_eq("thmEq", e.args[1], r, P.v, P.n, &thm, 1, nums, 1);
+  if (a == xs.n) { if (e.args[1] != t) derivation_via(t, r, e.args[1], r); return r; }
+  IVec Q = {0}; iv_push(&Q, derivation_get(e.args[1], r));
+  for (int j = a; j < xs.n; j++) { r = mkApp(r, xs.args[j]); iv_push(&Q, derivation_refl(xs.args[j])); }
   okP("congApp", t, r, &Q);
   return r;
 }
 /* the arguments are equal; lev as stage_levels gives it */
 static bool stageEqual(int lev, Term *t, Term *s, Spine xs, Spine ys) {
   if (lev == 2) return stageBase(t, s, xs, ys);
-  if (!cert_on || stage_need()) return true;
+  if (!derivation_on || stage_need()) return true;
   Term *t1 = stageLift(t, xs, ys.h->u.ls), *s1 = stageLift(s, ys, xs.h->u.ls);
   Term *h = headOf(t1), *g = headOf(s1);
   if (t1 != s1) {
     if (h != g) ok0("levels", h, g);
-    IVec P = {0}; iv_push(&P, cert_get(h, g));
-    for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+    IVec P = {0}; iv_push(&P, derivation_get(h, g));
+    for (int j = 0; j < xs.n; j++) iv_push(&P, derivation_get(xs.args[j], ys.args[j]));
     okP("congApp", t1, s1, &P);
   }
-  if (t1 != t || s1 != s) cert_via(t, s, t1, s1);
+  if (t1 != t || s1 != s) derivation_via(t, s, t1, s1);
   return true;
 }
 /* a structure's type at two lists of levels, without a theorem for them (its arguments are of a type that grows with the
@@ -2262,21 +2262,21 @@ static bool stageRecEq(Term *t, Term *s) {
         if (!p) { p = stageRec(ys, xs, k); back = true; }
         recDepth--;
         r = p != NULL;
-        if (r && cert_on) {
+        if (r && derivation_on) {
           Spine e = spine(tyOf(p)); int q = tyFact(p), nums[1] = { 0 };
           Term *l = e.args[1], *g = e.args[2];   /* rec1 .. is x, rec2 .. is x */
-          cert_eq("thmEq", l, g, &q, 1, &p, 1, nums, 1);
+          derivation_eq("thmEq", l, g, &q, 1, &p, 1, nums, 1);
           /* the sides as they are: the other one has its own indices and major premise */
           Spine zs = back ? xs : ys; Term *o = back ? t : s, *mine = back ? s : t; (void)mine;
           for (int j = k; j < xs.n; j++) { l = mkApp(l, (back ? ys : xs).args[j]); }
-          IVec P = {0}; Spine gs = spine(g); iv_push(&P, cert_refl(gs.h));
-          for (int j = 0; j < k; j++) { if (gs.args[j] != zs.args[j] && !defeq(gs.args[j], zs.args[j])) { srelease(m); return false; } iv_push(&P, cert_get(gs.args[j], zs.args[j])); }
+          IVec P = {0}; Spine gs = spine(g); iv_push(&P, derivation_refl(gs.h));
+          for (int j = 0; j < k; j++) { if (gs.args[j] != zs.args[j] && !defeq(gs.args[j], zs.args[j])) { srelease(m); return false; } iv_push(&P, derivation_get(gs.args[j], zs.args[j])); }
           Term *ok = zs.h; for (int j = 0; j < k; j++) ok = mkApp(ok, zs.args[j]);
           if (g != ok) okP("congApp", g, ok, &P);
-          Term *lk = e.args[1]; if (g != ok) cert_via(lk, ok, lk, g);
+          Term *lk = e.args[1]; if (g != ok) derivation_via(lk, ok, lk, g);
           if (xs.n > k) {
-            IVec Q = {0}; iv_push(&Q, cert_get(lk, ok));
-            for (int j = k; j < xs.n; j++) iv_push(&Q, cert_get((back ? ys : xs).args[j], zs.args[j]));
+            IVec Q = {0}; iv_push(&Q, derivation_get(lk, ok));
+            for (int j = k; j < xs.n; j++) iv_push(&Q, derivation_get((back ? ys : xs).args[j], zs.args[j]));
             okP("congApp", l, o, &Q);
           }
         }
@@ -2294,11 +2294,11 @@ static bool sameHeadArgs(Term *t, Term *s) {
     r = st || (xs.h->x == ys.h->x && xs.n == ys.n && levelsEq(xs.h->u.ls, ys.h->u.ls));
     for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
     if (r && st) r = stageEqual(lev, t, s, xs, ys);
-    else if (r && cert_on) {
+    else if (r && derivation_on) {
       ok0("levels", xs.h, ys.h);
       IVec P = {0};
-      iv_push(&P, cert_get(xs.h, ys.h));
-      for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+      iv_push(&P, derivation_get(xs.h, ys.h));
+      for (int j = 0; j < xs.n; j++) iv_push(&P, derivation_get(xs.args[j], ys.args[j]));
       okP("congApp", t, s, &P);
     }
   }
@@ -2338,8 +2338,8 @@ static bool lazyDelta(Term *t, Term *s) {
   return false;
 }
 /* Lean's try_unfold_proj_app: a projection application (its head a projection) reduced with
-   whnfCore, projections by whnf; NULL if that changes nothing. MLCHECK_PROJ_FIRST=0: off */
-static int projFirstOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_FIRST"); e = c ? atoi(c) != 0 : 1; } return e; }
+   whnfCore, projections by whnf; NULL if that changes nothing. EXPOUND_PROJ_FIRST=0: off */
+static int projFirstOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_PROJ_FIRST"); e = c ? atoi(c) != 0 : 1; } return e; }
 static Term *unfoldProjApp(Term *t) {
   if (!projFirstOn() || headOf(t)->kind != K_PROJ) return NULL;
   Term *r = whnfCoreF(t);
@@ -2347,14 +2347,14 @@ static Term *unfoldProjApp(Term *t) {
 }
 /* Lean's lazy_delta_proj_reduction for c.i =?= d.i: c and d unfolded lazily, step by step, until
    they are known equal, or neither unfolds; then, when both are constructor applications, their
-   fields i compared, else c and d. MLCHECK_PROJ_LAZY=0: c =?= d at once */
-static int projLazyOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_PROJ_LAZY"); e = c ? atoi(c) != 0 : 1; } return e; }
+   fields i compared, else c and d. EXPOUND_PROJ_LAZY=0: c =?= d at once */
+static int projLazyOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_PROJ_LAZY"); e = c ? atoi(c) != 0 : 1; } return e; }
 static bool projLazy(Term *t, Term *s) {
   int sn = t->u.pj.s, i = t->x;
   Term *c0 = t->u.pj.e, *d0 = s->u.pj.e, *c = c0, *d = d0;
   size_t m = smark();
   TVec ct = {0}, dt_ = {0};
-  if (cert_on) { tv_push(&ct, c); tv_push(&dt_, d); }
+  if (derivation_on) { tv_push(&ct, c); tv_push(&dt_, d); }
   int known = -1;
   for (;;) {
     if (c == d) { known = 1; break; }
@@ -2365,35 +2365,35 @@ static bool projLazy(Term *t, Term *s) {
     Term *x;
     if (!dc && !dd) break;
     if (dc && !dd) {
-      if ((x = unfoldProjApp(d))) { d = x; if (cert_on) tv_push(&dt_, d); continue; }
-      c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); }
+      if ((x = unfoldProjApp(d))) { d = x; if (derivation_on) tv_push(&dt_, d); continue; }
+      c = unfold(c); if (derivation_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (derivation_on) tv_push(&ct, c); }
     } else if (!dc && dd) {
-      if ((x = unfoldProjApp(c))) { c = x; if (cert_on) tv_push(&ct, c); continue; }
-      d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); }
+      if ((x = unfoldProjApp(c))) { c = x; if (derivation_on) tv_push(&ct, c); continue; }
+      d = unfold(d); if (derivation_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (derivation_on) tv_push(&dt_, d); }
     } else if (hc != hd) {
-      if (hc > hd) { c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); } }
-      else { d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); } }
+      if (hc > hd) { c = unfold(c); if (derivation_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (derivation_on) tv_push(&ct, c); } }
+      else { d = unfold(d); if (derivation_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (derivation_on) tv_push(&dt_, d); } }
     } else {
       if (argsFirst(hc, c, d) && sameHeadArgs(c, d)) { known = 1; break; }
-      c = unfold(c); if (cert_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (cert_on) tv_push(&ct, c); }
-      d = unfold(d); if (cert_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (cert_on) tv_push(&dt_, d); }
+      c = unfold(c); if (derivation_on) tv_push(&ct, c); x = whnfCoreK(c); if (x != c) { c = x; if (derivation_on) tv_push(&ct, c); }
+      d = unfold(d); if (derivation_on) tv_push(&dt_, d); x = whnfCoreK(d); if (x != d) { d = x; if (derivation_on) tv_push(&dt_, d); }
     }
   }
-  if (cert_on) { cert_chain(ct.v, ct.n); cert_chain(dt_.v, dt_.n); }
+  if (derivation_on) { derivation_chain(ct.v, ct.n); derivation_chain(dt_.v, dt_.n); }
   bool r;
   if (known == 0) r = false;
   else if (known < 0 && projOfCtor(i, c) && projOfCtor(i, d)) {
     Term *p1 = mkProj(sn, i, c), *p2 = mkProj(sn, i, d);
-    if (cert_on) {
-      int a = cert_get(c0, c); cert_eq("congProj", t, p1, &a, 1, NULL, 0, NULL, 0);
-      int b = cert_get(d0, d); cert_eq("congProj", s, p2, &b, 1, NULL, 0, NULL, 0);
+    if (derivation_on) {
+      int a = derivation_get(c0, c); derivation_eq("congProj", t, p1, &a, 1, NULL, 0, NULL, 0);
+      int b = derivation_get(d0, d); derivation_eq("congProj", s, p2, &b, 1, NULL, 0, NULL, 0);
     }
     r = defeq(p1, p2) && okVia(t, s, p1, p2);
   } else {
     r = known == 1 || defeq(c, d);
-    if (r && cert_on) {
-      cert_via(c0, d0, c, d);
-      int p = cert_get(c0, d0); cert_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0);
+    if (r && derivation_on) {
+      derivation_via(c0, d0, c, d);
+      int p = derivation_get(c0, d0); derivation_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0);
     }
   }
   srelease(m);
@@ -2409,7 +2409,7 @@ static bool stuck(Term *t, Term *s) {
     if (projLazy(t, s)) return true;
   } else if (t->kind == K_PROJ && s->kind == K_PROJ) {
     if (t->x == s->x && defeq(t->u.pj.e, s->u.pj.e)) {
-      if (cert_on) { int p = cert_get(t->u.pj.e, s->u.pj.e); cert_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0); }
+      if (derivation_on) { int p = derivation_get(t->u.pj.e, s->u.pj.e); derivation_eq("congProj", t, s, &p, 1, NULL, 0, NULL, 0); }
       return true;
     }
   }
@@ -2426,10 +2426,10 @@ static bool appEq(Term *t, Term *s) {
   bool r = xs.n == ys.n && (st || defeq(xs.h, ys.h));
   for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
   if (r && st) r = stageEqual(lev, t, s, xs, ys);
-  else if (r && cert_on) {
+  else if (r && derivation_on) {
     IVec P = {0};
-    iv_push(&P, cert_get(xs.h, ys.h));
-    for (int j = 0; j < xs.n; j++) iv_push(&P, cert_get(xs.args[j], ys.args[j]));
+    iv_push(&P, derivation_get(xs.h, ys.h));
+    for (int j = 0; j < xs.n; j++) iv_push(&P, derivation_get(xs.args[j], ys.args[j]));
     okP("congApp", t, s, &P);
   }
   srelease(m);
@@ -2446,10 +2446,10 @@ static bool etaExp(Term *t, Term *s) {
   if (!fvs_member(varId(v), s->fvs)) { x = v; c = b; sx = mkApp(s, v); }
   else { x = mkVar(freshId(), varTy(v), NULL); c = inst1(b, v, x); sx = mkApp(s, x); }
   if (!defeq(c, sx)) return false;
-  if (cert_on) {
-    int p[4]; p[0] = cert_get(ts, w0); p[1] = cert_get(varTy(v), varTy(w)); p[2] = cert_get(c, sx);
+  if (derivation_on) {
+    int p[4]; p[0] = derivation_get(ts, w0); p[1] = derivation_get(varTy(v), varTy(w)); p[2] = derivation_get(c, sx);
     p[3] = tyFact(s);
-    cert_eq("eta", t, s, p, 4, &x, 1, NULL, 0);
+    derivation_eq("eta", t, s, p, 4, &x, 1, NULL, 0);
   }
   return true;
 }
@@ -2484,10 +2484,10 @@ static bool etaStruct(Term *t, Term *s) {
         Term *tt = tyOf(t), *ts = tyOf(s);
         r = defeq(tt, ts);
         for (int j = 0; r && j < nf; j++) r = defeq(mkProj(ind, j, t), sp.args[np + j]);
-        if (r && cert_on) {
+        if (r && derivation_on) {
           IVec P = {0};
-          iv_push(&P, cert_get(tyOf(t), tyOf(s)));
-          for (int j = 0; j < nf; j++) iv_push(&P, cert_get(mkProj(ind, j, t), sp.args[np + j]));
+          iv_push(&P, derivation_get(tyOf(t), tyOf(s)));
+          for (int j = 0; j < nf; j++) iv_push(&P, derivation_get(mkProj(ind, j, t), sp.args[np + j]));
           /* for the model, where t is the tuple of its projections as a member of the structure:
              t's type, its whnf S ps, the memberships of ps and of the constructor's arguments */
           iv_push(&P, tyFact(t)); iv_push(&P, whnfFact(tyOf(t)));
@@ -2495,7 +2495,7 @@ static bool etaStruct(Term *t, Term *s) {
           IVec sm = constMems(ts.h, ts.args, ts.n), cm = constMems(sp.h, sp.args, sp.n);
           iv_cat(&P, sm); iv_cat(&P, cm);
           int nums[3] = {nf, ts.n, sp.n};
-          cert_eq("etaStruct", t, s, P.v, P.n, NULL, 0, nums, 3);
+          derivation_eq("etaStruct", t, s, P.v, P.n, NULL, 0, nums, 3);
         }
       }
     }
@@ -2513,10 +2513,10 @@ static bool natSucc(Term *t, Term *s) {
       if (sp.h->x == nSucc && mpz_sgn(t->u.n) > 0) {
         mpz_t k; mpz_init(k); mpz_sub_ui(k, t->u.n, 1); Term *l = mkLit(k); mpz_clear(k);
         if (defeq(l, sp.args[0])) {
-          if (cert_on) {
+          if (derivation_on) {
             /* the literal made again, as the SML premise does */
             mpz_t k2; mpz_init(k2); mpz_sub_ui(k2, t->u.n, 1); Term *l2 = mkLit(k2); mpz_clear(k2);
-            int p = cert_get(l2, sp.args[0]); cert_eq("natSucc", t, s, &p, 1, NULL, 0, NULL, 0);
+            int p = derivation_get(l2, sp.args[0]); derivation_eq("natSucc", t, s, &p, 1, NULL, 0, NULL, 0);
           }
           r = true;
         }
@@ -2533,16 +2533,16 @@ static bool unitLike(Term *t, Term *s) {
   int ctor, nf;
   if (!structLike(h->x, &ctor, &nf) || nf != 0) return false;
   if (!defeq(ty, tyOf(s))) return false;
-  if (cert_on) {
+  if (derivation_on) {
     /* for the model, where the structure's type is 1: t's type, its whnf S ps, the memberships of ps */
     size_t m = smark();
     IVec P = {0};
-    iv_push(&P, whnfFact(tyOf(t))); iv_push(&P, cert_get(ty, tyOf(s))); iv_push(&P, tyFact(t)); iv_push(&P, tyFact(s));
+    iv_push(&P, whnfFact(tyOf(t))); iv_push(&P, derivation_get(ty, tyOf(s))); iv_push(&P, tyFact(t)); iv_push(&P, tyFact(s));
     Spine ts = spine(ty);
     IVec sm = constMems(ts.h, ts.args, ts.n);
     iv_cat(&P, sm);
     int nums[1] = {ts.n};
-    cert_eq("unit", t, s, P.v, P.n, NULL, 0, nums, 1);
+    derivation_eq("unit", t, s, P.v, P.n, NULL, 0, nums, 1);
     srelease(m);
   }
   return true;
@@ -2552,7 +2552,7 @@ static bool stuckWhnf(Term *t, Term *s) {
          natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
 }
 
-/* MLCHECK_WHY: where two terms that should be equal differ: the first argument that does, or the two sides unfolded */
+/* EXPOUND_WHY: where two terms that should be equal differ: the first argument that does, or the two sides unfolded */
 void tc_why(Term *a, Term *b, int d) {
   if (d > 60 || a == b || defeq(a, b)) return;
   char *x = term_str(5, a), *y = term_str(5, b); printf("[why %d] %.600s\n     /= %.600s\n", d, x, y); free(x); free(y);

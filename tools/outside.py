@@ -1,4 +1,4 @@
-"""outside_uses.tsv from the scan of the certificates (outside.sh): python3 outside.py OUT [FINAL ..]"""
+"""outside_uses.tsv from the scan of the derivations (outside.sh): python3 outside.py OUT [FINAL ..]"""
 import collections
 import glob
 import re
@@ -13,14 +13,14 @@ for l in open("all.decl.tsv", encoding="utf-8"):
         raise SystemExit("two declarations " + p[1])
     home[p[1]] = p[0]
     prop[p[1]] = p[3] == "1"
-imported = set()          # declarations that another module's certificate names
+imported = set()          # declarations that another module's derivation names
 below = collections.defaultdict(set)   # declaration -> theorems its type or (not a proof) value names
 defs = collections.defaultdict(set)    # the same, the definitions
 users = collections.defaultdict(set)
 for f in sorted(glob.glob("usea0*.use.tsv") + glob.glob("used0*.use.tsv")):
     for l in open(f, encoding="utf-8"):
         p = l.rstrip("\n").split("\t")
-        if p[0] == "cert":
+        if p[0] == "derivation":
             if p[1] not in home:
                 raise SystemExit("no declaration " + p[1])
             if p[2] != home[p[1]]:
@@ -109,15 +109,15 @@ print("definitions: all", sum(1 for c in prop if not prop[c]), "not named outsid
 kernel = [c for c in reasons if not set(reasons[c]) <= {"unfolded", "reached", "reachable"}]
 with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as o:
     o.write("# theorems used outside their own modules: module, Lean name, reasons\n")
-    o.write("# from the 5882 certificates of .../scratchpad/lin12rb/certs; make it again when they change (WORK/kernel-sample/outside.sh, outside.py)\n")
-    o.write("# named: another module's certificate names it (any node, proofs too); code: the checker's ML does (Sem_Cert.natops); final: no declaration uses it, a result;\n")
+    o.write("# from the 5882 derivations of .../scratchpad/lin12rb/certs; make it again when they change (WORK/kernel-sample/outside.sh, outside.py)\n")
+    o.write("# named: another module's derivation names it (any node, proofs too); code: the checker's ML does (Sem_Cert.natops); final: no declaration uses it, a result;\n")
     o.write("# unfolded: named below the type or value of something imported, or below the statement of a theorem listed here\n")
     o.write("# reached: only through definitions named there (types, and values of definitions, to any depth)\n")
     o.write("# reachable: not used outside today, but a module added later could name it, or reach it that way; a theorem not listed at all can't be\n")
     for c in sorted(reasons, key=lambda c: (home[c], c)):
         o.write("%s\t%s\t%s\n" % (home[c], c, ",".join(sorted(reasons[c]))))
 with open(sys.argv[1].replace(".tsv", "_defs.tsv"), "w", encoding="utf-8", newline="\n") as o:
-    o.write("# the declarations that are not proofs, the same way: module, Lean name, named (another module's certificate names it) or reachable;\n")
+    o.write("# the declarations that are not proofs, the same way: module, Lean name, named (another module's derivation names it) or reachable;\n")
     o.write("# one not listed at all can't be reached from another module\n")
     for c in sorted((c for c in prop if not prop[c] and (c in imported or c in seen)), key=lambda c: (home[c], c)):
         o.write("%s\t%s\t%s\n" % (home[c], c, "named" if c in imported else "reachable"))
@@ -137,7 +137,7 @@ if d != "/dev/null":
         with open(d + "/" + m + ".tsv", "w", encoding="utf-8", newline="\n") as o:
             o.write("".join(lines[m]))
 print("theorems", n, "listed", len(reasons), "named/code/final", len(kernel), "imported declarations", len(imported))
-print("code names", len(set(code)), "not in the certificates:", missing)
+print("code names", len(set(code)), "not in the derivations:", missing)
 print("used by nothing:", sum(1 for c in prop if prop[c] and c not in users))
 big = {l.split("\t")[2].strip() for l in open("pr.tsv", encoding="utf-8")}
 print("of the 406: kernel", len(big & set(kernel)), "all", len(big & set(reasons)))

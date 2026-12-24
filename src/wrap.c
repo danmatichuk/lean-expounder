@@ -1,8 +1,8 @@
-/* MLCHECK_WRAP=FILE: for each definition checked, its value with every proof argument whose type is not literally the expected one
+/* EXPOUND_WRAP=FILE: for each definition checked, its value with every proof argument whose type is not literally the expected one
    replaced by a theorem <def>._wp_<k> of its own, over the free variables, stated with exactly the expected type. The conversion
    between the two types is then made once, in that theorem, and not at every unfolding of the definition. Written as patches of the
    export (wrap.py puts them in):  D name / lines with node numbers %E<k>, %L<k> / V value */
-#include "mlc.h"
+#include "expounder.h"
 typedef struct WCtx { Term *v; struct WCtx *up; } WCtx;
 static FILE *out; static int on = -1;
 static long nE, nL, total;
@@ -128,7 +128,7 @@ static void start(void) {
   nE = 0;
 }
 void wrap_def(const char *name, int *lps, int nlps, Term *value) {
-  if (on < 0) { const char *p = getenv("MLCHECK_WRAP"); on = p != NULL; if (on) { out = fopen(p, "wb"); km_init(&memo, 4096); im_init(&lmemo, 256); txtCap = 1 << 22; txt = xcalloc(txtCap, sizeof *txt); txtN = xcalloc(txtCap, sizeof *txtN); txU = xcalloc(txtCap, sizeof *txU); } }
+  if (on < 0) { const char *p = getenv("EXPOUND_WRAP"); on = p != NULL; if (on) { out = fopen(p, "wb"); km_init(&memo, 4096); im_init(&lmemo, 256); txtCap = 1 << 22; txt = xcalloc(txtCap, sizeof *txt); txtN = xcalloc(txtCap, sizeof *txtN); txU = xcalloc(txtCap, sizeof *txU); } }
   if (!on || !strncmp(name, "Impl", 4)) return;
   dn = name; dl = lps; dnl = nlps;
   /* a further round: the numbers after those of the theorems it has */

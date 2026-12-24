@@ -1,10 +1,10 @@
-/* Threads (MLCHECK_THREADS=n): n workers, made at the first use and kept. Jobs come in batches
+/* Threads (EXPOUND_THREADS=n): n workers, made at the first use and kept. Jobs come in batches
    (a module's proofs), queued in the order submitted; a worker takes the first job not started
    of the first batch that has one. The main thread calls a batch's done(b, k) for each k in
    order, as soon as jobs 0..k are finished (par_pollBatch, par_waitBatch): with
-   MLCHECK_OVERLAP it goes on with the next modules meanwhile, polling between declarations.
+   EXPOUND_OVERLAP it goes on with the next modules meanwhile, polling between declarations.
    par_run: a batch submitted and waited for, the workers then idle (as before overlap). */
-#include "mlc.h"
+#include "expounder.h"
 #include <windows.h>
 
 void worker_init(void);   /* loader.c: a worker's own tables */
@@ -12,7 +12,7 @@ void worker_idle(void);   /* loader.c: a worker's own freed when no job is left 
 
 static int nThreads = -1;
 int par_threads(void) {
-  if (nThreads < 0) { const char *e = getenv("MLCHECK_THREADS"); nThreads = e ? atoi(e) : 0; if (nThreads < 0) nThreads = 0; if (nThreads >= MAX_WORKERS) nThreads = MAX_WORKERS - 1; }
+  if (nThreads < 0) { const char *e = getenv("EXPOUND_THREADS"); nThreads = e ? atoi(e) : 0; if (nThreads < 0) nThreads = 0; if (nThreads >= MAX_WORKERS) nThreads = MAX_WORKERS - 1; }
   return nThreads;
 }
 static TLS int myW = 0;

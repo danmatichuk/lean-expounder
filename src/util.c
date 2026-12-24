@@ -1,5 +1,5 @@
 /* Utilities: exceptions, arenas, hash maps, names, time (util.sml, config.sml). */
-#include "mlc.h"
+#include "expounder.h"
 #include <stdarg.h>
 #include <time.h>
 
@@ -285,10 +285,10 @@ TLS uint64_t g_ticks = 0;
 TLS char *g_stack_base = NULL;
 size_t term_bytes(void);
 extern size_t g_scratch_bytes;
-extern size_t g_cert_bytes;
+extern size_t g_derivation_bytes;
 extern size_t g_map_bytes;
 double now_sec(void) { struct timespec ts; timespec_get(&ts, TIME_UTC); return ts.tv_sec + ts.tv_nsec * 1e-9; }
-size_t heap_used(void) { return term_bytes() + g_palloc_bytes + g_scratch_bytes + g_cert_bytes + g_map_bytes + g_mbuf_bytes; }
+size_t heap_used(void) { return term_bytes() + g_palloc_bytes + g_scratch_bytes + g_derivation_bytes + g_map_bytes + g_mbuf_bytes; }
 volatile size_t g_wBytes[MAX_WORKERS];
 void tick_check(void) {
   if (!g_has_deadline) return;
@@ -297,7 +297,7 @@ void tick_check(void) {
   size_t used = heap_used();
   if (g_worker || g_overlap) {
     /* a worker publishes its own bytes; over the limit only the largest proof stops (the others go
-       on), every one past a quarter more. With MLCHECK_OVERLAP the main thread (w 0, not
+       on), every one past a quarter more. With EXPOUND_OVERLAP the main thread (w 0, not
        published) stops only if it has more than every worker */
     int w = par_worker();
     size_t mine = worker_bytes();
@@ -309,9 +309,9 @@ void tick_check(void) {
   if (used > cfg.heapLimit) {
     cfg.heapStops++;
     { size_t mx = 0; for (int k = 1; k < MAX_WORKERS; k++) if (k != par_worker() && g_wBytes[k] > mx) mx = g_wBytes[k];
-      printf("    [heap limit] declaration stopped (heap %zu MB; %s %zu MB; largest other proof %zu MB; terms %zu, maps %zu, cert %zu MB)\n",
+      printf("    [heap limit] declaration stopped (heap %zu MB; %s %zu MB; largest other proof %zu MB; terms %zu, maps %zu, derivation %zu MB)\n",
              used >> 20, g_worker ? "this proof" : "main thread", g_worker ? worker_bytes() >> 20 : 0, mx >> 20,
-             term_bytes() >> 20, g_map_bytes >> 20, g_cert_bytes >> 20); }
+             term_bytes() >> 20, g_map_bytes >> 20, g_derivation_bytes >> 20); }
     raise_timeout();
   }
 }

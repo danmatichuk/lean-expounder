@@ -1,10 +1,10 @@
-/* certscan: what the kernel replay (Semantic/sem_cert.ML) will meet in mlcheck's ordered binary
-   certificates (MLCB3, mlcheck/c/cfmt.c), read without Isabelle.
+/* scan: what the kernel replay (Semantic/sem_cert.ML) will meet in expounder's ordered binary
+   derivations (MLCB3, format.c), read without Isabelle.
 
-     certscan OUTPREFIX LIST        LIST: one certificate path a line
-     certscan OUTPREFIX LIST NAMES  only where the constants of NAMES (one a line) are used, OUTPREFIX.use.tsv:
+     scan OUTPREFIX LIST        LIST: one derivation path a line
+     scan OUTPREFIX LIST NAMES  only where the constants of NAMES (one a line) are used, OUTPREFIX.use.tsv:
        'term' lines: by which declaration, in its type or value (proofs entered too), in how many nodes;
-       'cert' lines: a certificate's nodes naming the constant, and its facts typing it (rule const)
+       'derivation' lines: a derivation's nodes naming the constant, and its facts typing it (rule const)
 
    OUTPREFIX.mod.tsv   per module: terms, facts, counts of what the replay has no own rule for
    OUTPREFIX.decl.tsv  per declaration: the size of its type and value as HOL terms (trees, as
@@ -193,7 +193,7 @@ int main(int argc, char **argv) {
     fclose(f); qsort(tgt, ntgt, sizeof *tgt, cmps); tcnt = calloc(2 * ntgt, sizeof *tcnt); hit = calloc(ntgt, sizeof *hit);
     snprintf(l, sizeof l, "%s.use.tsv", argv[1]); uo = fopen(l, "wb"); if (!uo) { perror(l); return 1; } argc = 3;
   }
-  if (argc != 3) { fprintf(stderr, "certscan OUTPREFIX LIST\n"); return 2; }
+  if (argc != 3) { fprintf(stderr, "scan OUTPREFIX LIST\n"); return 2; }
   char path[4096], fn[4200]; FILE *o[4]; const char *sfx[4] = {"mod", "decl", "rule", "gap"};
   for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
   fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\n");
@@ -207,7 +207,7 @@ int main(int argc, char **argv) {
     fseeko(f, 0, SEEK_END); N = ftello(f); fseeko(f, 0, SEEK_SET);
     B = xr(B, N + 16); if (fread(B, 1, N, f) != N) { fprintf(stderr, "short read %s\n", path); fclose(f); continue; } fclose(f);
     char mod[2048]; const char *b = strrchr(path, '/'); snprintf(mod, sizeof mod, "%s", b ? b + 1 : path);
-    char *x = strstr(mod, ".cert"); if (x) *x = 0; x = strstr(mod, ".impl"); if (x && !x[5]) *x = 0;
+    char *x = strstr(mod, ".deriv"); if (x) *x = 0; x = strstr(mod, ".impl"); if (x && !x[5]) *x = 0;
     if (N < 6 || memcmp(B, "\xFFMLCB3", 6)) { fprintf(stderr, "not MLCB3: %s\n", path); fprintf(o[0], "%s\tnot MLCB3\n", mod); continue; }
     nt = nf = npool = 0; for (size_t k = 0; k < ncname; k++) free(cname[k]); ncname = 0; nrules = 0; memset(rules, 0, sizeof rules); rinfer = rinferu = rconv = rtyconv = -1;
     Line *dl = NULL; size_t nd = 0, cd = 0; int bad = 0;
@@ -249,9 +249,9 @@ int main(int argc, char **argv) {
         for (size_t t = 1; t <= nt; t++) if (tk[t] == CONST && tof[ta[t]] >= 0) count(tof[ta[t]]);
         for (size_t i = 1; i <= nf; i++) if (!fk[i] && fr[i] == rc && tk[fl[i]] == CONST && tof[ta[fl[i]]] >= 0) tcnt[ntgt + tof[ta[fl[i]]]]++;
         qsort(hit, nhit, sizeof *hit, cmpi);
-        for (int h = 0; h < nhit; h++) { int k = hit[h]; fprintf(uo, "cert\t%s\t%s\t%d\t%d\n", tgt[k], mod, tcnt[k], tcnt[ntgt + k]); tcnt[k] = tcnt[ntgt + k] = 0; } nhit = 0;
+        for (int h = 0; h < nhit; h++) { int k = hit[h]; fprintf(uo, "derivation\t%s\t%s\t%d\t%d\n", tgt[k], mod, tcnt[k], tcnt[ntgt + k]); tcnt[k] = tcnt[ntgt + k] = 0; } nhit = 0;
       }
-      if (getenv("CERTONLY")) any = 0;   /* the certificates' lines only */
+      if (getenv("DERIVATIONS_ONLY")) any = 0;   /* the derivations' lines only */
       for (size_t k = 0; k < nd; k++) {
         char *s = strchr(dl[k].s, '"'), *e = s ? s + 1 : NULL; if (!s || !any) { free(dl[k].s); continue; }
         while (*e && *e != '"') { if (*e == '\\') e++; e++; }

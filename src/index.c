@@ -1,12 +1,12 @@
-/* The index of a certificate (mlcheck --index x.cert writes x.cert.idx): where each term and
+/* The index of a derivation (expounder --index x.deriv writes x.deriv.idx): where each term and
    fact line starts, so that a reader (Semantic/sem_cert.ML) reads only the lines it needs, and
    what the reader needs of every fact without reading it (premises, rule, kind). Made from the
    finished file, after any appending: the offsets are those of the bytes as they are.
 
-   Little-endian n32 numbers (a certificate is below 4 GB); v a variable-length number (7 bits a
+   Little-endian n32 numbers (a derivation is below 4 GB); v a variable-length number (7 bits a
    byte, low first, the high bit set on all bytes but the last), z one with its sign in bit 0:
      "MLCIDX04"                      magic, the format's version
-     n32 size                        of the certificate, to tell a stale index
+     n32 size                        of the derivation, to tell a stale index
      n32 nT, nT x n32, nT x n32      the term ids in ascending order, then the offsets of their
                                      lines in the same order (a reader searches the ids)
      n32 nF, nF x n32, nF x n32      the same for the facts
@@ -21,14 +21,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
-#include "cfmt.h"
+#include "format.h"
 
 typedef struct { uint64_t *a; size_t n, cap; } V64;
 typedef struct { uint32_t *a; size_t n, cap; } V32;
 
 static void *xre(void *p, size_t n) {
   void *q = realloc(p, n);
-  if (!q && n) { fprintf(stderr, "mlcheck --index: out of memory\n"); exit(2); }
+  if (!q && n) { fprintf(stderr, "expounder --index: out of memory\n"); exit(2); }
   return q;
 }
 typedef struct { unsigned char *a; size_t n, cap; } V8;
@@ -53,7 +53,7 @@ static void v32_push(V32 *v, uint32_t x) {
 
 static const char *idxPath;
 static void bad(const char *msg, uint64_t off) {
-  fprintf(stderr, "mlcheck --index %s: %s at byte %llu\n", idxPath, msg, (unsigned long long)off);
+  fprintf(stderr, "expounder --index %s: %s at byte %llu\n", idxPath, msg, (unsigned long long)off);
   exit(2);
 }
 
@@ -133,11 +133,11 @@ static void wsparse64(const V64 *v) {
   for (size_t i = 0; i < v->n; i++) if (v->a[i]) { if (i > UINT32_MAX) bad("an id too large", 0); w32((uint32_t)i); }
   for (size_t i = 0; i < v->n; i++) if (v->a[i]) w64(v->a[i] - 1);
 }
-/* a binary certificate's index, "MLCIDX05": as above, but the size and offsets n64 (low word
+/* a binary derivation's index, "MLCIDX05": as above, but the size and offsets n64 (low word
    first), and the rule names those of the codes in the file (name i: code i) */
-static int index_binary(const char *cert, const char *out, size_t plen) {
-  FILE *in = fopen(cert, "rb");
-  if (!in) { fprintf(stderr, "mlcheck --index: cannot read %s\n", cert); return 2; }
+static int index_binary(const char *derivation, const char *out, size_t plen) {
+  FILE *in = fopen(derivation, "rb");
+  if (!in) { fprintf(stderr, "expounder --index: cannot read %s\n", derivation); return 2; }
   static CR c; cr_init(&c, in); c.wantRules = true;
   Rec r;
   while (cr_next(&c, &r)) {
@@ -171,7 +171,7 @@ static int index_binary(const char *cert, const char *out, size_t plen) {
   fclose(in);
   char *tmp = xre(NULL, plen + 9); memcpy(tmp, out, plen + 4); memcpy(tmp + plen + 4, ".tmp", 5);
   o = fopen(tmp, "wb");
-  if (!o) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  if (!o) { fprintf(stderr, "expounder --index: cannot write %s\n", tmp); return 2; }
   setvbuf(o, NULL, _IOFBF, 1 << 20);
   fwrite("MLCIDX05", 1, 8, o);
   w64(size);
@@ -181,23 +181,23 @@ static int index_binary(const char *cert, const char *out, size_t plen) {
   w32((uint32_t)nRules);
   for (size_t i = 0; i < nRules; i++) { const char *s = rules[i] ? rules[i] : ""; size_t n = strlen(s); w32((uint32_t)n); fwrite(s, 1, n, o); }
   w32((uint32_t)nFs); w32((uint32_t)fs.n); fwrite(fs.a, 1, fs.n, o);
-  if (fclose(o) != 0) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  if (fclose(o) != 0) { fprintf(stderr, "expounder --index: cannot write %s\n", tmp); return 2; }
   remove(out);
-  if (rename(tmp, out) != 0) { fprintf(stderr, "mlcheck --index: cannot rename %s\n", tmp); return 2; }
+  if (rename(tmp, out) != 0) { fprintf(stderr, "expounder --index: cannot rename %s\n", tmp); return 2; }
   printf("index: %s, %zu terms, %zu facts, %zu levels and declarations, %zu p, %zu q, %zu rules (binary)\n",
          out, terms.n, nFs, small.n, pm.n, qm.n, nRules);
   return 0;
 }
 
-int cert_index(const char *cert) {
-  size_t plen = strlen(cert);
-  char *out = xre(NULL, plen + 5); memcpy(out, cert, plen); memcpy(out + plen, ".idx", 5);
+int derivation_index(const char *derivation) {
+  size_t plen = strlen(derivation);
+  char *out = xre(NULL, plen + 5); memcpy(out, derivation, plen); memcpy(out + plen, ".idx", 5);
   idxPath = out;
   /* in order: a reader finds records by one pass, no index (one left from before is removed) */
-  if (cert_format(cert) == 2) { remove(out); printf("index: %s needs none (binary, in order)\n", cert); return 0; }
-  if (cert_is_binary(cert)) return index_binary(cert, out, plen);
-  FILE *in = fopen(cert, "rb");
-  if (!in) { fprintf(stderr, "mlcheck --index: cannot read %s\n", cert); return 2; }
+  if (derivation_format(derivation) == 2) { remove(out); printf("index: %s needs none (binary, in order)\n", derivation); return 0; }
+  if (derivation_is_binary(derivation)) return index_binary(derivation, out, plen);
+  FILE *in = fopen(derivation, "rb");
+  if (!in) { fprintf(stderr, "expounder --index: cannot read %s\n", derivation); return 2; }
   size_t cap = 1 << 24, have = 0; char *buf = xre(NULL, cap + 1);
   uint64_t base = 0;   /* offset of buf[0] in the file */
   for (;;) {
@@ -221,18 +221,18 @@ int cert_index(const char *cert) {
   fclose(in); free(buf);
   char *tmp = xre(NULL, plen + 9); memcpy(tmp, out, plen + 4); memcpy(tmp + plen + 4, ".tmp", 5);
   o = fopen(tmp, "wb");
-  if (!o) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  if (!o) { fprintf(stderr, "expounder --index: cannot write %s\n", tmp); return 2; }
   setvbuf(o, NULL, _IOFBF, 1 << 20);
-  if (base >= UINT32_MAX) bad("a certificate of 4 GB or more", base);
+  if (base >= UINT32_MAX) bad("a derivation of 4 GB or more", base);
   fwrite("MLCIDX04", 1, 8, o);
   w32((uint32_t)base);
   wsparse(&terms); wsparse(&facts); wv64(&small); wv32(&pm); wv32(&qm);
   w32((uint32_t)nRules);
   for (size_t i = 0; i < nRules; i++) { size_t n = strlen(rules[i]); w32((uint32_t)n); fwrite(rules[i], 1, n, o); }
   w32((uint32_t)nFs); w32((uint32_t)fs.n); fwrite(fs.a, 1, fs.n, o);
-  if (fclose(o) != 0) { fprintf(stderr, "mlcheck --index: cannot write %s\n", tmp); return 2; }
+  if (fclose(o) != 0) { fprintf(stderr, "expounder --index: cannot write %s\n", tmp); return 2; }
   remove(out);
-  if (rename(tmp, out) != 0) { fprintf(stderr, "mlcheck --index: cannot rename %s\n", tmp); return 2; }
+  if (rename(tmp, out) != 0) { fprintf(stderr, "expounder --index: cannot rename %s\n", tmp); return 2; }
   printf("index: %s, %zu terms, %zu facts, %zu levels and declarations, %zu p, %zu q, %zu rules\n",
          out, terms.n, nFs, small.n, pm.n, qm.n, nRules);
   return 0;

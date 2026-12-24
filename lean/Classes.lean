@@ -17,7 +17,7 @@ import Lean
 /-
 The names of all classes (structures declared with `class`, Lean.isClass) in the environment the
 exports were taken from (the imports of KReplay.lean / export/ConeMods8.lean), one per line, to
-CLASSES_OUT. mlcheck reads the list (MLCHECK_CLASSES) to decide how a projection function is
+CLASSES_OUT. expounder reads the list (EXPOUND_CLASSES) to decide how a projection function is
 compared with itself applied to other arguments: under a class projection the arguments first,
 under the projection of a data structure both sides unfolded (tc.sml, the table `inspects`).
 Names are global, so one list serves the core, mod8 and the cone exports.

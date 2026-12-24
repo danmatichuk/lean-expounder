@@ -1,5 +1,5 @@
 # Are the two sides of a traced defeq call ("[slow defeq ...] t  =?=  s") alpha-equivalent? Parses
-# mlcheck's printed terms (Term.toString) and compares them with bound variables matched by scope;
+# expounder's printed terms (Term.toString) and compares them with bound variables matched by scope;
 # free variables must be the same. Prints the first place where they differ.
 #   python -I alpha_diff.py FILE [line number of the trace line, 1-based within FILE]
 import sys, re

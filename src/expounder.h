@@ -1,8 +1,8 @@
-/* mlcheck in C: shared declarations. A port of the Standard ML sources in ../ (util.sml,
+/* The expounder: shared declarations. A port of the original mlcheck in Standard ML (in this repository's first commits: util.sml,
    config.sml, level.sml, term.sml, cert.sml, tc.sml, inductive.sml, loader.sml, main.sml); the
    comments there describe the algorithms, which are kept one to one. */
-#ifndef MLC_H
-#define MLC_H
+#ifndef EXPOUNDER_H
+#define EXPOUNDER_H
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -11,7 +11,7 @@
 #include <string.h>
 #include <gmp.h>
 
-/* threads (MLCHECK_THREADS, par.c): the proofs of a module's theorems checked by workers at its
+/* threads (EXPOUND_THREADS, par.c): the proofs of a module's theorems checked by workers at its
    end, the environment then read-only. What a check builds and caches is the thread's own */
 #define TLS __thread
 extern TLS bool g_worker;         /* this thread is a worker */
@@ -70,7 +70,7 @@ void str_free(Str *b);
 /* integer keys (as IHT): insert overwrites (SML: shadows; find returns the newest) and counts,
    update replaces */
 typedef struct { uint64_t *k; uint64_t *v; uint32_t cap, used; uint64_t cnt; bool scratch, shared; } IMap;
-/* MLCHECK_OVERLAP: the main thread goes on with the next modules while workers check proofs. A
+/* EXPOUND_OVERLAP: the main thread goes on with the next modules while workers check proofs. A
    table the workers read (shared) is then grown or freed only while they are paused */
 extern bool g_overlap;
 bool ov_pause(void);                 /* the workers paused if they may be reading (main thread, overlap) */
@@ -106,11 +106,11 @@ typedef struct {
   double declTime, againTime;
   long tempLimit, envCacheLimit, nodeLimit, workerNodeLimit, againNodeLimit;
   size_t workerResetBytes, heapGate;
-  bool keepTerms;   /* MLCHECK_KEEP_TERMS: clearing the proof tier keeps its terms findable */
+  bool keepTerms;   /* EXPOUND_KEEP_TERMS: clearing the proof tier keeps its terms findable */
   bool verbose, inProof, cheapBeta, instArgsSameFvs, abbrevArgs, inheritTypes, skipProofs;
   int argsRule;            /* 0 table, 1 lean, 2 all, 3 near */
   int errDepth;
-  long certNatUnfold;
+  long derivationNatUnfold;
   long clears, envClears, retried, retryFail, stackStops, nodeStops, bigNatStops, heapStops;
   long declNodes;
   size_t stackLimit, heapLimit;
@@ -302,57 +302,57 @@ void stats_report(void);
 void checkRec(const int *block, int nblock, int name, const int *recLps, int nrecLps, Term *ty,
               int np, int ni, int nmot, int nmin, bool k, Rule *rules, int nrules);
 
-/* ---------------- certificates (cert.c) ---------------- */
-extern TLS bool cert_on;
+/* ---------------- derivations (derivation.c) ---------------- */
+extern TLS bool derivation_on;
 typedef struct { int *v; int n, cap; } IVec;
 void iv_push(IVec *v, int x);   /* scratch-backed growth */
-void cert_open(const char *path);
-void cert_close(void);
-void cert_partWait(void);   /* the certificates closed so far partitioned (MLCHECK_SCOPED=3) */
-void cert_switch(const char *path);
-bool cert_isDone(const char *name);
-extern long cert_skipped;
-int cert_refl(Term *t);
-int cert_sym(int i);
-int cert_miss(const char *rule, Term *a, Term *b);
-int cert_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);
-bool cert_findSub(Term *a, Term *b, int *res);
-/* the stage model (MLCHECK_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
+void derivation_open(const char *path);
+void derivation_close(void);
+void derivation_partWait(void);   /* the derivations closed so far partitioned (EXPOUND_SCOPED=3) */
+void derivation_switch(const char *path);
+bool derivation_isDone(const char *name);
+extern long derivation_skipped;
+int derivation_refl(Term *t);
+int derivation_sym(int i);
+int derivation_miss(const char *rule, Term *a, Term *b);
+int derivation_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);
+bool derivation_findSub(Term *a, Term *b, int *res);
+/* the stage model (EXPOUND_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
 bool stagesOn(void);
 bool subtypeT(Term *inf, Term *exp);
 int subFact(Term *inf, Term *exp);
 bool tc_occurs(Term *v, Term *t);
-bool cert_find(Term *a, Term *b, int *out);
-int cert_get(Term *a, Term *b);
-int cert_trans(const int *l, int n);
-void cert_compress(uint32_t x, uint32_t p);
-int cert_chain(Term **l, int n);
-Fvs *cert_vars(Term *t);
-int cert_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
-void cert_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
-Term *cert_tyOfFact(int i);
-bool cert_isConv(int i);
-bool cert_isSub(int i);
+bool derivation_find(Term *a, Term *b, int *out);
+int derivation_get(Term *a, Term *b);
+int derivation_trans(const int *l, int n);
+void derivation_compress(uint32_t x, uint32_t p);
+int derivation_chain(Term **l, int n);
+Fvs *derivation_vars(Term *t);
+int derivation_eq(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux, const int *nums, int nnums);
+void derivation_typing(const char *rule, Term *t, Term *ty, const int *prem, int np);
+Term *derivation_tyOfFact(int i);
+bool derivation_isConv(int i);
+bool derivation_isSub(int i);
 int subFactUp(Term *inf, Term *exp);
-int cert_infer(Term *t, Term *ty, const int *prem, int np);
-bool cert_inferKnown(Term *t, int *i);
-int cert_tyOfHint(Term *t, Term *ty);
-bool cert_isZeroProof(Term *t);
-void cert_markProof(Term *t);
-void cert_levelOrigin(Term *inst, Term *generic);
-bool cert_hasOrigin(Term *t);
-void cert_typeOf(Term *t);
-bool cert_tyKnown(Term *t, int *out);
-void cert_tySet(Term *t, int i);
-void cert_scopeBegin(void);
-void cert_scopeEnd(void);
-void cert_keepTerm(Term *t);
-void cert_via(Term *a, Term *b, Term *a1, Term *b1);
+int derivation_infer(Term *t, Term *ty, const int *prem, int np);
+bool derivation_inferKnown(Term *t, int *i);
+int derivation_tyOfHint(Term *t, Term *ty);
+bool derivation_isZeroProof(Term *t);
+void derivation_markProof(Term *t);
+void derivation_levelOrigin(Term *inst, Term *generic);
+bool derivation_hasOrigin(Term *t);
+void derivation_typeOf(Term *t);
+bool derivation_tyKnown(Term *t, int *out);
+void derivation_tySet(Term *t, int i);
+void derivation_scopeBegin(void);
+void derivation_scopeEnd(void);
+void derivation_keepTerm(Term *t);
+void derivation_via(Term *a, Term *b, Term *a1, Term *b1);
 typedef bool (*ParentFn)(uint32_t x, uint32_t *p);
-void cert_link(uint32_t a, Term *t, Term *s, ParentFn parentOf);
-bool cert_sameClass(Term *t, Term *s, ParentFn parentOf);
-bool cert_known(Term *t, Term *s);
-void cert_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots);
+void derivation_link(uint32_t a, Term *t, Term *s, ParentFn parentOf);
+bool derivation_sameClass(Term *t, Term *s, ParentFn parentOf);
+bool derivation_known(Term *t, Term *s);
+void derivation_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots);
 
 /* ---------------- loader / driver ---------------- */
 void load_module(const char *path, const char *modName);
@@ -361,7 +361,7 @@ typedef struct { char *name; OutKind kind; char *msg; double secs; } Result;
 extern Result *g_results; extern int g_nresults, g_capresults;
 
 /* threads (par.c, and the parts of each file a worker needs) */
-int par_threads(void);                       /* MLCHECK_THREADS: workers, 0 or 1 for none */
+int par_threads(void);                       /* EXPOUND_THREADS: workers, 0 or 1 for none */
 typedef void (*ParJobFn)(int job);
 void par_run(int njobs, ParJobFn fn, void (*done)(int job));   /* done(k) on the main thread, k in order */
 void par_runAlone(int njobs, ParJobFn fn, void (*done)(int job));   /* each job with no other beside it */
@@ -381,7 +381,7 @@ bool par_active(void);                       /* jobs queued or running */
 extern volatile long g_parDoneCount;
 extern long g_parPauses;
 typedef void (*ModFinish)(void *arg);
-bool overlap_poll(void);                     /* MLCHECK_OVERLAP: the modules whose proofs are done, ended */
+bool overlap_poll(void);                     /* EXPOUND_OVERLAP: the modules whose proofs are done, ended */
 void overlap_waitHeap(size_t limit);          /* modules finished, oldest first, until the heap is under limit */
 extern long g_ovHeapWaits;
 void overlap_wait(int maxLeft);              /* until at most maxLeft modules wait for their proofs */
@@ -392,18 +392,18 @@ void level_threadInit(void);
 void tc_threadInit(void);
 void tc_workerReset(void);
 void tc_mainPrepare(void);
-void cert_jobStart(void);                   /* a worker's job: its records a part of their own */
+void derivation_jobStart(void);                   /* a worker's job: its records a part of their own */
 struct MBuf_;
-void cert_workerPhase(struct MBuf_ *o, bool shOn, long shLOff, long shTOff);   /* a worker: fresh facts, its records to o */
-void cert_mergeBegin(bool *shOn, long *shLOff, long *shTOff);   /* what the workers start from */
-typedef struct Writer CertW;
-CertW *cert_detach(void);                    /* MLCHECK_OVERLAP: the module's certificate kept for its merge */
-void cert_mergeInto(CertW *w);               /* the merge writes to w (NULL: the thread's own) */
-void cert_finishDetached(CertW *w);
-void cert_mergeRange(FILE *in, long long off0, long long off1, int worker);
-void cert_mergeRangeMem(const struct MBuf_ *m, long long off0, long long off1, int worker);
-void cert_deferSeg(int after); void cert_deferStop(void); void cert_deferMerge(int upto); void cert_deferFinish(void);
+void derivation_workerPhase(struct MBuf_ *o, bool shOn, long shLOff, long shTOff);   /* a worker: fresh facts, its records to o */
+void derivation_mergeBegin(bool *shOn, long *shLOff, long *shTOff);   /* what the workers start from */
+typedef struct Writer DerivationW;
+DerivationW *derivation_detach(void);                    /* EXPOUND_OVERLAP: the module's derivation kept for its merge */
+void derivation_mergeInto(DerivationW *w);               /* the merge writes to w (NULL: the thread's own) */
+void derivation_finishDetached(DerivationW *w);
+void derivation_mergeRange(FILE *in, long long off0, long long off1, int worker);
+void derivation_mergeRangeMem(const struct MBuf_ *m, long long off0, long long off1, int worker);
+void derivation_deferSeg(int after); void derivation_deferStop(void); void derivation_deferMerge(int upto); void derivation_deferFinish(void);
 extern size_t g_mbuf_bytes;
-void cert_mergeEnd(void);
+void derivation_mergeEnd(void);
 
 #endif

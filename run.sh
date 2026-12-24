@@ -1,24 +1,24 @@
 #!/bin/bash
-# Checks module files in order, in one environment, with the C mlcheck (same interface as ../run.sh).
-#   run.sh <list file> [heap: ignored, accepted for ../run.sh compatibility] [time limit of the run in seconds]
+# Checks module files in order, in one environment.
+#   run.sh <list file> [ignored] [time limit of the run in seconds]
 # The list file names one module file per line (absolute paths), dependencies first.
-# Environment: as ../run.sh (MLCHECK_OUT, MLCHECK_CERT, MLCHECK_CERT_REUSE, MLCHECK_DECL_SECONDS, ...).
-# Builds mlcheck.exe first if it is missing (build.sh).
+# Environment: README.md (EXPOUND_OUT, EXPOUND_DERIVATION, EXPOUND_DERIVATION_REUSE, EXPOUND_DECL_SECONDS, ...).
+# Builds expounder.exe first if it is missing (build.sh).
 here="$(cd "$(dirname "$0")" && pwd)"
 list="$1"
 limit="${3:-600}"
-export MLCHECK_OUT="${MLCHECK_OUT:-$here/results.tsv}"
+export EXPOUND_OUT="${EXPOUND_OUT:-$here/results.tsv}"
 cd "$here"
-if [ ! -x ./mlcheck.exe ]; then ./build.sh || { echo "exit 2"; exit 2; }; fi
-# MLCHECK_CERT_REUSE=1 with an existing certificate: the run checks what it lacks and writes its
-# records to <cert>.part, appended to the certificate afterwards if the run succeeds
+if [ ! -x ./expounder.exe ]; then ./build.sh || { echo "exit 2"; exit 2; }; fi
+# EXPOUND_DERIVATION_REUSE=1 with an existing derivation: the run checks what it lacks and writes its
+# records to <derivation>.part, appended to the derivation afterwards if the run succeeds
 base=""
-if [ "$MLCHECK_CERT_REUSE" = 1 ] && [ -n "$MLCHECK_CERT" ] && [ -f "$MLCHECK_CERT" ]; then
-  base="$MLCHECK_CERT"
-  export MLCHECK_CERT_BASE="$base"
-  export MLCHECK_CERT="$base.part"
+if [ "$EXPOUND_DERIVATION_REUSE" = 1 ] && [ -n "$EXPOUND_DERIVATION" ] && [ -f "$EXPOUND_DERIVATION" ]; then
+  base="$EXPOUND_DERIVATION"
+  export EXPOUND_DERIVATION_BASE="$base"
+  export EXPOUND_DERIVATION="$base.part"
 fi
-timeout "$limit" ./mlcheck.exe "$list" </dev/null
+timeout "$limit" ./expounder.exe "$list" </dev/null
 rc=$?
 if [ -n "$base" ]; then
   if [ "$rc" = 0 ] && [ -f "$base.part" ]; then cat "$base.part" >> "$base"; fi

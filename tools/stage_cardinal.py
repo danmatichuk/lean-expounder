@@ -1,6 +1,6 @@
 """stage_cardinal.py NEED OUT LIST: proofs for the theorems 'the same value at every stage' of the operations on cardinals.
 
-The stage runs of mlcheck (MLCHECK_STAGE_NEED) take these theorems as axioms: Cardinal.{u} at a larger stage is a
+The stage runs of expounder (EXPOUND_STAGE_NEED) take these theorems as axioms: Cardinal.{u} at a larger stage is a
 quotient of a larger type, so they do not hold by unfolding. One of them is about the model, Cardinal.mk._stage
 (representatives of least rank; proved in Isabelle, Sem_Stage). The others follow from it and Mathlib's theorems on
 Cardinal.lift, since the cumulative stages make the lift of a cardinal that cardinal itself:
@@ -8,7 +8,7 @@ Cardinal.lift, since the cumulative stages make the lift of a cardinal that card
     Cardinal.lift_self._stage' : (lift.{v,u} c : Cardinal.{max u v}) = c,
 
 by mk_congr Equiv.ulift. NEED's axioms are replaced by theorems with these proofs, each put after the last theorem it
-uses. The terms mix stages as no term of Lean does; mlcheck checks them.
+uses. The terms mix stages as no term of Lean does; expounder checks them.
 
 Any other constant X with an equation X_def in the exports of LIST (Mathlib's irreducible definitions, opaque
 constants): both sides by it, the right sides then being equal by unfolding."""

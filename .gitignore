@@ -1,1 +1,4 @@
-mlcheck.exe
+*.exe
+results.tsv
+/tools/lists/
+*.bundle

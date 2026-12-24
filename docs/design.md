@@ -1,3 +1,8 @@
+> **About this document.** It describes the original mlcheck in Standard ML, which the C program was
+> ported from, and is kept as it was for the design notes and measurements. The names in it are the old
+> ones: mlcheck is now the expounder, its certificates are derivations, `MLCHECK_...` settings are
+> `EXPOUND_...`. The `.sml` files and scripts it mentions are in this repository's history.
+
 # mlcheck: an experimental Lean kernel checker in Standard ML, on SAWCore-style terms
 
 > **Deprecated.** The C port in [`c/`](c/README.md) replaces this version: the same interface,
