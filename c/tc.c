@@ -767,7 +767,8 @@ int subFact(Term *inf, Term *exp) {
   else if (ss) { if (!structSub(wi, we, &sub1)) return eqFact(exp, inf); core = sub1; }
   else if (wi->kind == K_SORT) {
     if (lv_eq(wi->u.l, we->u.l)) return eqFact(exp, inf);
-    core = cert_sub("subSort", wi, we, NULL, 0, NULL, 0);
+    /* a larger sort under a smaller one: an application made with a wrong level, so no fact (reported) */
+    core = lv_leq(wi->u.l, we->u.l) ? cert_sub("subSort", wi, we, NULL, 0, NULL, 0) : cert_miss("subset", wi, we);
   } else {
     int p[2];
     p[0] = eqFact(varTy(we->u.c.a), varTy(wi->u.c.a));
@@ -1199,8 +1200,10 @@ static Term *reduceProj(Term *t, int i, Term *e) {
 }
 /* stages: the constructor's application with the levels of the recursor's type (ls from off on) for
    its own, if those differ: the model's equations of a recursor are at one list of levels. By the
-   constructor's theorem at two levels, so for the certificate only */
-static Term *ctorAt(Term *m, LevelList *ls, int off) {
+   constructor's theorem at two levels, so for the certificate only. pars: the recursor's np parameters. They take
+   the place of the constructor's own where one of those has a type too large for the levels ls (List.{1} F, for
+   F small, under Quot.mk at the level of List.{0} F) */
+static Term *ctorAt(Term *m, LevelList *ls, int off, Term **pars, int np) {
   if (!stagesOn() || !(cert_on || stage_need())) return m;
   size_t mk_ = smark();
   Spine s = spine(m);
@@ -1210,7 +1213,11 @@ static Term *ctorAt(Term *m, LevelList *ls, int off) {
     bool same = true;
     for (int i = 0; i < k; i++) if (!lv_eq(s.h->u.ls->l[i], ls->l[off + i])) same = false;
     if (!same) {
-      Term *m2 = mkApps(mkConst(s.h->x, ll_intern(ls->l + off, k)), s.args, s.n);
+      Term *c2 = mkConst(s.h->x, ll_intern(ls->l + off, k)); bool fits = true;
+      Term *T = whnf(tyOf(c2));
+      for (int j = 0; fits && j < np && j < s.n && T->kind == K_PI; j++) { fits = subtypeT(tyOf(s.args[j]), varTy(T->u.c.a)); T = whnf(inst1(T->u.c.b, T->u.c.a, s.args[j])); }
+      if (!fits && s.n >= np) for (int j = 0; j < np; j++) s.args[j] = pars[j];
+      Term *m2 = mkApps(c2, s.args, s.n);
       if (defeq(m, m2)) r = m2;
     }
   }
@@ -1244,7 +1251,7 @@ static Term *quotRed(Term *f, Term **args, int n, int qi, int fi) {
   Spine s = spine(m0);
   if (qi >= 2 && s.h->kind == K_CONST && s.h->x == nQuotMk && s.n == 3) {
     if ((cert_on || stage_need()) && !defeq(args[0], s.args[0])) { m0 = cardAt(m1, args[0], &ca); if (m0 != m1) s = spine(m0); }
-    if (m0 == m1) { m0 = ctorAt(m1, f->u.ls, 0); s = spine(m0); }
+    if (m0 == m1) { m0 = ctorAt(m1, f->u.ls, 0, args, 2); s = spine(m0); }
   }
   Term *r = NULL;
   /* for the certificate, Quot.mk's type and relation are the eliminator's up to conversion: the
@@ -1335,7 +1342,7 @@ static Term *iota(CDecl *rec, Term *f, LevelList *ls, Term **args, int n) {
   Term *major4 = major;
   if (rec->recInd >= 0 && !rec->k && isCtorApp(major)) {
     CDecl *di = lookup(rec->recInd);
-    if (di) major = ctorAt(major, ls, rec->nlps - di->nlps);
+    if (di) major = ctorAt(major, ls, rec->nlps - di->nlps, args, rec->np);
   }
   size_t m = smark();
   Spine ms = spine(major);
