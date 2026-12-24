@@ -406,6 +406,12 @@ static uint32_t usedId(const int *ks, int nks, const Ctx *vars) {
 }
 
 static Term *conv1(File *f, int i, const Ctx *ctx);
+/* relevelling: a constant with level arguments: Lean's, or only the seed parameters that were added to it */
+static bool rl_levelled(const Expr *e) {
+  if (e->b > 0) return true;
+  if (g_given) return false;
+  CDecl *d = lookup(e->a); return d && d->nseeds > 0;
+}
 /* relevelling: is node i a constant with levels applied to fewer arguments than its type has
    binders?  Its later arguments can ask for other heights, so such a node is not shared. */
 static bool rl_partial(File *f, int i) {
@@ -420,7 +426,7 @@ static bool rl_partial(File *f, int i) {
     uint64_t iv;
     if (im_find(&monoInfos, (uint64_t)h->a, &iv) && ((MonoInfo *)(uintptr_t)iv)->arity) r = n < ((MonoInfo *)(uintptr_t)iv)->arity - 1;
     else return false;   /* not loaded yet: asked again later */
-  } else if (h->r == RC && h->b > 0) {
+  } else if (h->r == RC && rl_levelled(h)) {
     CDecl *d = lookup(h->a);
     if (d) {
       if (!d->rlArity) { int k = 0; for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b) k++; d->rlArity = k + 1; }
@@ -444,7 +450,7 @@ static int monoClass(Level *l) { int k = lv_closedNat(lv_lean(l)); return k >= 0
 static Term *conv(File *f, int i, const Ctx *ctx) {
   Expr *e = exprAt(f, i);
   /* relevelling: a sort or a constant with levels gets its unknowns per reference, not per node */
-  if (rl_on && (e->r == RS || (e->r == RC && e->b > 0) || (e->r == RA && rl_partial(f, i)))) return conv1(f, i, ctx);
+  if (rl_on && (e->r == RS || (e->r == RC && rl_levelled(e)) || (e->r == RA && rl_partial(f, i)))) return conv1(f, i, ctx);
   if (e->loose == 0) {
     if (e->closed && (!(rl_on || mono_on) || e->cgen == rl_gen)) { if (!cfg.inProof) promote(e->closed); return e->closed; }
     Term *t = conv1(f, i, NULL);
@@ -1249,8 +1255,8 @@ static void rl_close(void) {
     if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
     if (ok) {
       nseedSeen = 0; seedConsts = named;
-      { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : 2; }
-        seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)); }   /* def: of definitions and types only; a theorem's parameters are chosen at each use */
+      { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : strncmp(e, "def:", 4) == 0 ? 3 : 2; }
+        seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)) || (canon == 3 && (defFor || indFor) && inList(getenv("MLCHECK_RL_POLYCANON") + 4, rlFirst, false)); }   /* def[:<prefix>,..]: of definitions and types only; a theorem's parameters are chosen at each use */
       for (int i = 0; i < nrlAdded; i++) {
         /* not the sort a type former ends in: that one follows from the rest */
         IMap seen; im_init(&seen, 256);

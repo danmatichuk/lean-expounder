@@ -1,12 +1,13 @@
 # own.py TAG [EXP]: what is not accepted in a round, and which of it has only accepted dependencies.
 # accepted: exported (exp_TAG, else exp_gy) and not failing in mlcheck (TAGq.tsv)
-import re,sys,os
+import re,sys,os; from functools import lru_cache
 T=sys.argv[1]; D=re.compile(r'^\((?:axiom|def|thm|opaque|ind|ctor|rec|quot) (?:"([^"]*)"|\(u((?: \d+)+)\))')
 sh=lambda n:n.replace('OAI.NumberTheory.ExtendedRiemannHypothesis','E').replace('OAI.NumberTheory.Transcendence.Tensor','T')
 def names(p):
     for l in open(p,encoding='utf8'):
         m=D.match(l)
         if m: yield m[1] if m[1] is not None else bytes(int(x) for x in m[2].split()).decode('utf8')
+@lru_cache(None)
 def main(T):
     ex=set(); solved=set()
     for l in open(T+'q.list',encoding='utf8'):
