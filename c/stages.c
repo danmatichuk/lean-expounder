@@ -287,7 +287,9 @@ int stage_self(void) { return curSelf; }
 void stage_setSelf(int c) { curSelf = c; }
 int stage_thmName(int c) { char b[4200]; snprintf(b, sizeof b, "%s._stage", name_str(c)); return name_intern(b); }
 int stage_thm(int c) { CDecl *d = lookup(c); return d ? d->stageThm - 1 : -1; }
-int stage_arity(int c) { CDecl *d = info(c); return d ? d->cumArity : 0; }
+/* the arguments c's theorem takes: as many as its statement has. An export changed after its theorems were made (proofs moved out
+   of definitions) can have theorems for more arguments than the count here */
+int stage_arity(int c) { CDecl *d = info(c); return !d ? 0 : d->stageAr ? d->stageAr - 1 : d->cumArity; }
 /* c at a and b with n arguments, too few for its theorem but enough for equal functions */
 bool stage_partial(int c, int n, LevelList *a, LevelList *b) {
   CDecl *d = stagesOn() ? info(c) : NULL;
@@ -337,10 +339,14 @@ int stage_levels(int c, int n, LevelList *a, LevelList *b) {
   if (!d || n < d->cumArity || d->kind == C_THM || (d->kind == C_AX && strcmp(name_str(c), "Classical.choice") != 0)) return 0;
   for (int i = 0; i < a->n; i++) if (!(i < d->cumN && d->cum[i]) && !lv_eq(a->l[i], b->l[i])) return 0;
   if (c == curSelf) return d->kind == C_DEF || d->kind == C_OPQ ? 0 : 2;
+  if (d->stageAr) {   /* its theorem is there: it must fit, else the constant is compared by its value */
+    int m = 0; for (int i = 0; i < d->nlps; i++) if (i < d->cumN && d->cum[i]) m++;
+    return n >= d->stageAr - 1 && lookup(d->stageThm - 1)->nlps == d->nlps + m;
+  }
   if (stage_need()) return wantOk(c, d) ? 1 : 0;
   return d->stageThm ? 1 : 0;
 }
-void stage_setThm(int c, int thm) { CDecl *d = lookup(c); if (d) d->stageThm = thm + 1; }
+void stage_setThm(int c, int thm) { CDecl *d = lookup(c); if (d) { d->stageThm = thm + 1; d->stageAr = piLen(lookup(thm)->ty) + 1; } }
 /* the theorem for c: its level parameters (those of c, then a new one for each cumulative place), its
    statement and proof. NULL: no such place */
 Term *stage_theorem(int c, int **lps, int *nlps, Term **value) {
