@@ -17,3 +17,4 @@ export MLCHECK_RL_WIDESKIP=${WIDESKIP-OAI.NumberTheory.ExtendedRiemannHypothesis
 export MLCHECK_RL_WIDEIDX=OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Obj:1,OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw:1,OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Price:1,OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.Point:1,OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.Rates:1,OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.TensorClass:1
 export MLCHECK_RL_WIDEONE=OAI.NumberTheory.Transcendence.Tensor.Tropical.wireFamily._proof_4,OAI.NumberTheory.Transcendence.Tensor.Tropical.wireFamily._proof_5,OAI.NumberTheory.Transcendence.Tensor.Tropical.pin._proof_4,_private.OAI.NumberTheory.Transcendence.Schanuel.Cube.Amplification.0.OAI.NumberTheory.Transcendence.Schanuel.Cube.Challenge.upper_of_fin
 
+export MLCHECK_RL_MONO1=${MONO1-0}

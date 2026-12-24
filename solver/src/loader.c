@@ -1992,7 +1992,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   g_deadline = t0 + cfg.declTime; g_has_deadline = true;
   cfg.declNodes = 0;
   /* MLCHECK_RL_MONO1=1: structures as subsets of themselves at a higher stage in the first attempt already */
-  extern bool rl_mono; static int mono1 = -1; if (mono1 < 0) mono1 = getenv("MLCHECK_RL_MONO1") ? 1 : 0;
+  extern bool rl_mono; static int mono1 = -1; if (mono1 < 0) { const char *e = getenv("MLCHECK_RL_MONO1"); mono1 = e && *e == (char)49; }
   rl_mono = mono1;
   OutKind out = attempt(c, idxs, nidx);
   if (out == O_FAILED) {
@@ -2012,15 +2012,15 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   if (alt && rl_on && !rlGroup && out == O_OK && nrlAdded == 1 && rlAdded[0]->kind != C_QUOT) {
     extern bool rl_alt, rl_mono;
     /* definitions first; structures as subsets of themselves at a higher stage; both */
-    static const struct { bool alt, mono; const char *nm; } ways[] = { {true, false, "definitions first"}, {true, true, "definitions first, structures grow"}, {false, true, "structures grow"} };
-    for (int w = 0; w < 3; w++) {
+    static const struct { bool alt, mono; const char *nm; } ways[] = { {true, false, "definitions first"}, {true, true, "definitions first, structures grow"}, {false, true, "structures grow"}, {false, false, "structures equal"} };
+    for (int w = 0; w < 4; w++) {
       Str q; str_init(&q); int bad = rl_solve(&q); str_free(&q);
       if (!bad) { if (w > 0) printf("    %s: fits, comparing %s (%.2f s)\n", c->name, ways[w - 1].nm, now_sec() - t0); break; }
       nrlAdded = 0; rlStmtMark = -1; rlFile = f;
       certFlush(false); expFlush(false);
       clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f); rl_begin();
       g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0;
-      rl_alt = ways[w].alt; rl_mono = ways[w].mono || mono1; out = attempt(c, idxs, nidx); rl_alt = false; rl_mono = mono1;
+      rl_alt = ways[w].alt; rl_mono = ways[w].mono; out = attempt(c, idxs, nidx); rl_alt = false; rl_mono = mono1;
       if (out != O_OK || nrlAdded != 1) {
         /* the first attempt once more: its declaration went with the terms */
         printf("    %s: attempt with %s: not checked\n", c->name, ways[w].nm);
