@@ -2212,6 +2212,8 @@ static Term *stageRec(Spine xs, Spine ys, int k) {
       }
     }
     Spine ms = spine(B); if (ms.h != mv) return NULL;
+    /* the second motive takes the equation at its own type (as v2 above) */
+    if (K && ms.n == 2 && (xs.args[0] != ys.args[0] || !lv_eq(xs.h->u.ls->l[1], ys.h->u.ls->l[1]))) ms.args[1] = mkEqRefl(ys.h->u.ls->l[1], ys.args[0], xs.args[1]);
     Term *cc = mkApps(C2, ms.args, ms.n), *l = mkApps(xs.args[np + 1 + q], r1.v, r1.n), *r = mkApps(ys.args[np + 1 + q], r1.v, r1.n);
     if (!defeq(l, r)) return NULL;
     /* from r at R1's values to r at R2's, one recursive argument after the other */
