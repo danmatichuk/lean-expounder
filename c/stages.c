@@ -319,12 +319,13 @@ bool stage_check(int c, bool native) {
   bool ok = appsTyped(&seen, t) && (native || (appsTyped(&seen, v) && defeq(t, tyOf(v))));
   curSelf = old; im_free(&seen); return ok;
 }
+typedef struct { IMap m; uint64_t cuts; } CycScope; extern void tc_cycOpen(CycScope *c), tc_cycClose(CycScope *c);   /* tc.c */
 static bool wantOk(int c, CDecl *d) {
   if (d->stageThm == 0) {
     d->stageThm = -1;   /* under way: a request from below is refused; a stop leaves it so */
-    int old = curSelf; Handler h;
-    if (TRY(h)) { if (stage_check(c, stage_native(c))) { d->stageThm = 1; want(c); } try_pop(&h); }
-    else { d->stageThm = 0; curSelf = old; rethrow(); }
+    int old = curSelf; Handler h; CycScope cs; tc_cycOpen(&cs);
+    if (TRY(h)) { if (stage_check(c, stage_native(c))) { d->stageThm = 1; want(c); } try_pop(&h); tc_cycClose(&cs); }
+    else { d->stageThm = 0; curSelf = old; tc_cycClose(&cs); rethrow(); }
     if (d->stageThm == -1) printf("    %s: no theorem for its levels\n", name_str(c));
   }
   return d->stageThm > 0;

@@ -682,6 +682,7 @@ static void tv_push(TVec *v, Term *x) {
    Rule subStage with premises: the memberships of the arguments on either side, then the fields' facts, one
    variable each (aux). The value itself is the same tuple at both */
 static TLS KMap ssubC; static TLS bool ssubInit = false;
+static TLS uint64_t cycCuts;   /* conversions cut short so far (defeqCycle) */
 static void structSubForget(void) { if (ssubInit) km_clear(&ssubC); }
 static bool levelsEq(LevelList *a, LevelList *b);
 static CDecl *structHead(Term *a, Term *b, Spine *xs, Spine *ys) {
@@ -698,7 +699,7 @@ static bool structSub(Term *wi, Term *we, int *core) {
   CDecl *d = structHead(wi, we, &xs, &ys);
   if (!d) { srelease(m); return false; }
   if (!ssubInit) { km_init(&ssubC, 256); ssubInit = true; }
-  uint64_t v; bool r = true, strict = false;
+  uint64_t v, c0 = cycCuts; bool r = true, strict = false;
   if (km_find(&ssubC, wi->id, we->id, &v) && (!v || !core)) { srelease(m); return v != 0; }
   for (int j = 0; r && j < d->np; j++) r = defeq(xs.args[j], ys.args[j]);
   IVec F = {0}; TVec aux = {0};
@@ -721,7 +722,7 @@ static bool structSub(Term *wi, Term *we, int *core) {
     iv_cat(&P, constMems(xs.h, xs.args, xs.n)); iv_cat(&P, constMems(ys.h, ys.args, ys.n)); iv_cat(&P, F);
     *core = cert_sub("subStage", wi, we, P.v, P.n, aux.v, aux.n);
   }
-  km_insert(&ssubC, wi->id, we->id, r);
+  if (r || cycCuts == c0) km_insert(&ssubC, wi->id, we->id, r);   /* a failure below a cut is not kept */
   srelease(m);
   return r;
 }
@@ -1845,7 +1846,7 @@ static bool okP(const char *rule, Term *t, Term *s, IVec *P) { if (cert_on) cert
 static bool okVia(Term *a, Term *b, Term *a1, Term *b1) { cert_via(a, b, a1, b1); return true; }
 
 extern bool g_ctrace;
-/* conversions under way, with a certificate (MLCHECK_CERT_CYCLE=0: off): unfolding asks for
+/* conversions under way, with a certificate or MLCHECK_STAGE_NEED (MLCHECK_CERT_CYCLE=0: off): unfolding asks for
    the typing facts of the arguments, and an argument's typing can rest on a conversion between
    its inferred type and the domain that unfolds the same definition again, the argument inside
    it (a class instance in its own type's parameters): the conversion would come back to itself
@@ -1853,8 +1854,9 @@ extern bool g_ctrace;
    (unfolding instead of comparing arguments) can take; a failure below such a cut is not kept.
    By pair of nodes; the frames a longjmp left are dropped when met, all at a declaration */
 static TLS IMap cycM; static TLS bool cycInit = false;
+typedef struct { IMap m; uint64_t cuts; } CycScope;
 static TLS struct { uint64_t key; char *sp; } cycS[1 << 16];
-static TLS int nCyc; static TLS uint64_t cycCuts;
+static TLS int nCyc;
 static int cycleOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("MLCHECK_CERT_CYCLE"); e = c ? atoi(c) != 0 : 1; } return e; }
 static void cycPop(char *here) {
   while (nCyc > 0 && cycS[nCyc - 1].sp <= here) {
@@ -1870,10 +1872,14 @@ void tc_cycRestore(int k) {
     if (im_find(&cycM, cycS[nCyc].key, &v) && v > 0) im_update(&cycM, cycS[nCyc].key, v - 1);
   }
 }
+/* a question of its own, whose answer is kept for all (a constant's level theorem, stages.c): the conversions under way
+   outside do not count in it, nor its cuts outside. A constant is asked for once, so this ends too */
+void tc_cycOpen(CycScope *c) { if (!cycInit) { im_init(&cycM, 4096); cycInit = true; } c->m = cycM; c->cuts = cycCuts; im_init(&cycM, 256); }
+void tc_cycClose(CycScope *c) { im_free(&cycM); cycM = c->m; cycCuts = c->cuts; }
 static bool defeqCore(Term *t, Term *s);
 /* defeqCore, the pair marked as under way; false at once if it is already */
 static bool defeqCycle(Term *t, Term *s, bool *cut) {
-  if (!cert_on || !cycleOn()) return defeqCore(t, s);
+  if (!(cert_on || stage_need()) || !cycleOn()) return defeqCore(t, s);
   if (!cycInit) { im_init(&cycM, 4096); cycInit = true; }
   char here;
   cycPop(&here);
