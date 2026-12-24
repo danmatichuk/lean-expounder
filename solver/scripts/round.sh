@@ -22,6 +22,7 @@ miss=[p for p in [l.split(' ')[-1] for l in O]+[q[15:] and q.split(' ')[1] for q
 print(len(S),'modules to solve,',len(B),'to check;','missing: '+' '.join(miss[:5]) if miss else 'all files there'); sys.exit(bool(miss))
 P
 [ $? = 0 ] || exit 1
+if [ -e ckw.py ] && [ -e decls.tsv ]; then grep -v "^given " $T.list > $T.solved; echo "widen-name check:"; python ckw.py r_$T/conf.sh decls.tsv $T.solved || exit 1; fi
 . r_$T/conf.sh; NEED=nr14.txt; [ -e r_$T/need.txt ] && NEED=r_$T/need.txt; date
 env MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/$NEED MLCHECK_RL_LIFT=$PWD/r_$T/lift.txt MLCHECK_RL_OUT=$(pwd -W)/exp_$T MLCHECK_HEAP_MB=6000 MLCHECK_OUT=$T.tsv timeout ${SECS:-3000} r_$T/mlcheck.exe $T.list > $T.out 2>$T.err; echo "solver: exit $?"; date
 grep -a TOTAL $T.out | cut -c1-160
