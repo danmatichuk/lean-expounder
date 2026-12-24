@@ -17,6 +17,13 @@ open(T+'.list','w',encoding='utf8',newline='\n').write('\n'.join(O)+'\n')
 S={os.path.basename(l) for l in O if not l.startswith('given ')}
 B=[os.path.basename(l.strip()) for l in open('er13.list',encoding='utf8') if l.strip()]
 Q=[('exp_%s/%s'%(T,b) if b in S else 'trusted exp_gy/%s'%b) for b in B]
+# addq.txt: modules to add to the check list, each 'name.sexp<TAB>after:anchor.sexp'
+A=[l.split('\t') for l in open(R+'/addq.txt',encoding='utf8').read().splitlines() if l.strip()] if os.path.exists(R+'/addq.txt') else []
+for nm,spec in A:
+    ent='exp_%s/%s'%(T,nm) if nm in S else 'trusted exp_gy/%s'%nm
+    anc=spec.split(':',1)[1]
+    pos=next((i for i,q in enumerate(Q) if q.split('/')[-1]==anc),len(Q)-1)
+    Q.insert(pos+1,ent)
 open(T+'q.list','w',encoding='utf8',newline='\n').write('\n'.join(Q)+'\n')
 miss=[p for p in [l.split(' ')[-1] for l in O]+[q[15:] and q.split(' ')[1] for q in Q if q.startswith('trusted ')] if not os.path.exists(p)]
 print(len(S),'modules to solve,',len(B),'to check;','missing: '+' '.join(miss[:5]) if miss else 'all files there'); sys.exit(bool(miss))
