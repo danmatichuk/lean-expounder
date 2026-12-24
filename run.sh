@@ -1,18 +1,15 @@
 #!/bin/bash
-# Checks module files in order, in one environment, with plain Poly/ML (no Isabelle).
-# Deprecated: c/run.sh (the C port) takes the same arguments and environment.
-#   run.sh <list file> [heap, e.g. 4G] [time limit of the run in seconds]
+# Checks module files in order, in one environment, with the C mlcheck (same interface as ../run.sh).
+#   run.sh <list file> [heap: ignored, accepted for ../run.sh compatibility] [time limit of the run in seconds]
 # The list file names one module file per line (absolute paths), dependencies first.
-# One GC thread: with parallel GC threads the run failed at random with "Run out of store".
-# Environment: MLCHECK_DECL_SECONDS (per declaration, default 30), MLCHECK_TEMP_LIMIT (temporary
-# nodes before they are dropped, default 3000000), MLCHECK_VERBOSE=1, MLCHECK_OUT (results file).
+# Environment: as ../run.sh (MLCHECK_OUT, MLCHECK_CERT, MLCHECK_CERT_REUSE, MLCHECK_DECL_SECONDS, ...).
+# Builds mlcheck.exe first if it is missing (build.sh).
 here="$(cd "$(dirname "$0")" && pwd)"
-POLY="${POLY:-/c/Users/user/.isabelle/contrib/polyml-5.9.2-6/x86_64-windows/poly.exe}"
-export MLCHECK_LIST="$1"
-heap="${2:-4G}"
+list="$1"
 limit="${3:-600}"
 export MLCHECK_OUT="${MLCHECK_OUT:-$here/results.tsv}"
 cd "$here"
+if [ ! -x ./mlcheck.exe ]; then ./build.sh || { echo "exit 2"; exit 2; }; fi
 # MLCHECK_CERT_REUSE=1 with an existing certificate: the run checks what it lacks and writes its
 # records to <cert>.part, appended to the certificate afterwards if the run succeeds
 base=""
@@ -21,14 +18,7 @@ if [ "$MLCHECK_CERT_REUSE" = 1 ] && [ -n "$MLCHECK_CERT" ] && [ -f "$MLCHECK_CER
   export MLCHECK_CERT_BASE="$base"
   export MLCHECK_CERT="$base.part"
 fi
-# MLCHECK_SAVE=<file>: save the checked environment at the end (Poly/ML saved state);
-# MLCHECK_LOAD=<file>: start from such a state instead of an empty environment.
-if [ -n "$MLCHECK_LOAD" ]; then
-  timeout "$limit" "$POLY" -q --minheap "${MINHEAP:-2G}" --maxheap "$heap" --gcthreads 1 \
-    --eval "PolyML.SaveState.loadState \"$MLCHECK_LOAD\";" --eval 'Main.main ();' </dev/null
-else
-  timeout "$limit" "$POLY" -q --minheap "${MINHEAP:-2G}" --maxheap "$heap" --gcthreads 1 --eval 'use "load.sml"; Main.main ();' </dev/null
-fi
+timeout "$limit" ./mlcheck.exe "$list" </dev/null
 rc=$?
 if [ -n "$base" ]; then
   if [ "$rc" = 0 ] && [ -f "$base.part" ]; then cat "$base.part" >> "$base"; fi

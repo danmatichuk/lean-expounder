@@ -1,3 +1,0 @@
-C:/Users/user/Documents/Code/CIC/export/mod/Init.Prelude.sexp
-C:/Users/user/Documents/Code/CIC/mlcheck/tests/sanity.sexp
-C:/Users/user/Documents/Code/CIC/mlcheck/tests/recs.sexp
