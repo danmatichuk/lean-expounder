@@ -123,6 +123,16 @@ def same_lift(name, thm):
         return trans(cl(w), Card(w), a, la, C(name, w), symm(cl(w), Card(w), la, a, lself(v, u, a)), C(thm, v, u))
     return f
 
+def same_lift1(name, thm, dom):
+    """same_lift for a function of an argument of the type dom, which has no levels"""
+    def f():
+        u, v = P('u_1'), P('u_1_s'); w = M(u, v); T, l = Card(w), cl(w)
+        def pf(x):
+            a = App(C(name, u), x); la = lift(v, u, a)
+            return trans(l, T, a, la, App(C(name, w), x), symm(l, T, la, a, lself(v, u, a)), App(C(thm, v, u), x))
+        return Lam(C(dom), pf)
+    return f
+
 def family(name, thm, up_, vp):
     """sum, prod: the values' stage by the theorem on lift, the index type's by unfolding"""
     def f():
@@ -320,6 +330,7 @@ def about_mk():
 # the constant: its proof, the theorem it is put after
 T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (same_lift('Cardinal.aleph0', 'Cardinal.lift_aleph0'), 'Cardinal.lift_aleph0'),
      'Cardinal.continuum': (same_lift('Cardinal.continuum', 'Cardinal.lift_continuum'), 'Cardinal.lift_continuum'),
+     'Cardinal.ofENat': (same_lift1('Cardinal.ofENat', 'Cardinal.lift_ofENat', 'ENat'), 'Cardinal.lift_ofENat'),
      'Cardinal.instMul.mul_op': (op2('Cardinal.instMul.mul_op', 'Cardinal.lift_mul'), 'Cardinal.lift_mul'),
      'Cardinal.instAdd.add_op': (op2('Cardinal.instAdd.add_op', 'Cardinal.lift_add'), 'Cardinal.lift_add'),
      'Cardinal.instPowCardinal.pow_op': (op2('Cardinal.instPowCardinal.pow_op', 'Cardinal.lift_power'), 'Cardinal.lift_power'),

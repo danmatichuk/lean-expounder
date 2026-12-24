@@ -668,7 +668,8 @@ static bool stageNative1(const char *n) {
   for (int i = 0; pre[i]; i++) { size_t l = strlen(pre[i]); if (strncmp(n, pre[i], l) == 0) for (int k = 0; suf[k]; k++) if (strcmp(n + l, suf[k]) == 0) return true; }
   return false;
 }
-bool stage_native(int c) { return stageNative1(name_str(c)) || stage_isVal(c); }
+/* a definition among them (Quot.rec) is none of the model: its theorem has a proof */
+bool stage_native(int c) { CDecl *d = lookup(c); return (stageNative1(name_str(c)) && !(d && d->kind == C_DEF)) || stage_isVal(c); }
 /* c's theorem made, checked and written */
 static bool stageThm(int c) {
   const char *why = NULL; volatile bool ok = false;
