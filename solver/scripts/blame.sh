@@ -1,0 +1,2 @@
+# blame.sh TAG NAME [N]: the causes the solver printed for a declaration, short
+grep -a "$2: \(PROOF-\)\?HEIGHTS" -A${3:-40} $1.out | awk 'NR==1||/fails @|raised by/{print;next}{if(NR>1)exit}' | sed 's/OAI.NumberTheory.ExtendedRiemannHypothesis/E/g; s/OAI.NumberTheory.Transcendence.Tensor/T/g; s/(((((0+1)+1)+1)+1)+1)/5/g; s/((((0+1)+1)+1)+1)/4/g; s/(((0+1)+1)+1)/3/g; s/((0+1)+1)/2/g; s/(0+1)/1/g; s/  in .*//; s/ in [_A-Za-z].*//' | cut -c1-200 | uniq
