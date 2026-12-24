@@ -1017,7 +1017,7 @@ static void rl_widen(CDecl *d, Term *ty) {
    functions). The levels of the structures MLCHECK_RL_WIDEKEEP=<names> keep their values */
 /* a name in a list of prefixes (whole: of names); -<prefix>: not these */
 static bool inList(const char *e, const char *nm, bool whole) {
-  if (e && strchr(e, '-')) for (const char *q = e; *q; ) { size_t l = strcspn(q, ","); if (*q == '-' && strncmp(q + 1, nm, l - 1) == 0) return false; q += l; if (*q == ',') q++; }
+  if (e && strchr(e, '-')) for (const char *q = e; *q; ) { size_t l = strcspn(q, ","); if (*q == '-' && (q[l - 1] == '=' ? strncmp(q + 1, nm, l - 2) == 0 && nm[l - 2] == 0 : strncmp(q + 1, nm, l - 1) == 0)) return false; q += l; if (*q == ',') q++; }
   for (const char *q = e; q && *q; ) { size_t l = strcspn(q, ","); if (l && strncmp(q, nm, l) == 0 && (!whole || nm[l] == 0)) return true; q += l; if (*q == ',') q++; }
   return false;
 }
@@ -1156,6 +1156,7 @@ static void seedNote(int u) {
    sort) and those given for the seed parameters of its constants (no Lean level); not the unknowns of other
    level arguments, which follow from these */
 bool tc_monoTy(CDecl *d);
+static bool seedCanon = false;
 static bool seedConsts = false;   /* MLCHECK_RL_POLYFOR: the levels of the structures in the type that grow with the stage, not the sorts */
 static void seedTerm(Term *t, IMap *seen) {
   uint64_t v;
@@ -1165,6 +1166,9 @@ static void seedTerm(Term *t, IMap *seen) {
   if (t->kind == K_SORT) { seedCur = lv_lean(t->u.l); lv_unknowns(t->u.l, seedNote); return; }
   if (t->kind == K_CONST) {
     CDecl *d = lookup(t->x);
+    /* MLCHECK_RL_POLYCANON: a seed parameter of a constant follows from the types that the constant is applied to,
+       so its least value is the one to take, except for the structures with parameters for their fields */
+    if (seedCanon && d && d->nseeds > 0 && !inList(getenv("MLCHECK_RL_POLYFIELD"), name_str(t->x), true)) return;
     if (d && d->nseeds > 0 && t->u.ls->n == d->nlps) { seedCur = NULL; for (int k = d->nlps - d->nseeds; k < d->nlps; k++) lv_unknowns(t->u.ls->l[k], seedNote); }
     else if (seedConsts && d && tc_monoTy(d)) for (int k = 0; k < t->u.ls->n; k++) if (d->mono[k] && !(d->cumState == 2 && k < d->cumN && d->cum[k])) { seedCur = NULL; lv_unknowns(t->u.ls->l[k], seedNote); }
     return;
@@ -1245,6 +1249,8 @@ static void rl_close(void) {
     if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
     if (ok) {
       nseedSeen = 0; seedConsts = named;
+      { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : 2; }
+        seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)); }   /* def: of definitions and types only; a theorem's parameters are chosen at each use */
       for (int i = 0; i < nrlAdded; i++) {
         /* not the sort a type former ends in: that one follows from the rest */
         IMap seen; im_init(&seen, 256);
