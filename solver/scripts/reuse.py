@@ -59,9 +59,9 @@ def keys():
         key[m]=None if late or any(key[x] is None for x in deps[m]) else h.hexdigest()
     return export,order,key,deps
 def unsolved(f):
-    """module, declaration, reason. The list has X for a module X.impl too: one that was added beside an X of the export is told by the declaration"""
+    """module, declaration, reason. The list has X for a module X.impl too: with both in the round, a declaration that the export does not have counts for both"""
     order={l for l in rd(N+'.order') if l}; own={l[1:] for l in rd(P[:-7]+'.modules') if l.startswith(' ')}
-    return [[t[0]+'.impl' if t[0]+'.impl' in order and t[1] not in own else t[0]]+t[1:] for t in (l.split('\t') for l in rd(f) if not l.startswith('#')) if len(t)==3]
+    return [[m]+t[1:] for t in (l.split('\t') for l in rd(f) if not l.startswith('#')) if len(t)==3 for m in ([t[0]] if t[1] in own else [x for x in (t[0]+'.impl',t[0]) if x in order] or [t[0]])]
 # a limit of time, nodes or memory stopped it: another run may do otherwise
 stopped=lambda r:not r.startswith('unknown constant') and re.search('limit|time|memory|stack',r,re.I)
 def names(ls): return ', '.join(ls[:4])+(' and %d more'%(len(ls)-4) if len(ls)>4 else '')

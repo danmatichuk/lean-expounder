@@ -185,7 +185,7 @@ int main(int argc, char **argv) {
         free(r->name); free(r->msg);
       }
       g_nresults = 0;
-      if (worker) { if (*stateOut) st_write(stateOut); printf("@@done\n"); }
+      if (worker) { st_said(); if (*stateOut) st_write(stateOut); printf("@@done\n"); }
       fflush(outS); fflush(stdout);
       doneCount++;
     }

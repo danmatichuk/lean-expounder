@@ -17,12 +17,12 @@ g=re.match(r'(\(\w+ "[^"]*" \([^)]*\) )(\d+) (\d+)(.*)',ls[k]); e=1+max(int(l.sp
 more=['(E %d bvar 0)'%e,'(E %d lam %s %d)'%(e+1,g[2],e),'(E %d app %d %s)'%(e+2,e+1,g[3])]; ls[k:k+1]=more+['%s%s %d%s'%(g[1],g[2],e+2 if how=='same' else e+1,g[4])]; open(f,'w',newline='\n').write('\n'.join(ls))
 P
 }
-# add FILE LINE..: declarations more, over the expressions Type (T), Prop (P) and the constant bad (B); their names are needed too
+# add FILE LINE..: declarations more, over the expressions Type (T), Prop (P) and the constants bad (B) and obj (O); their names are needed too
 add() { python - "$@" <<'P'
 import re,sys
 f,new=sys.argv[1],sys.argv[2:]; ls=open(f).read().rstrip('\n').split('\n'); end=ls.pop(); e=1+max(int(l.split()[1]) for l in ls if l.startswith('(E ')); v=1+max(int(l.split()[1]) for l in ls if l.startswith('(L '))
-ls+=['(L %d zero)'%v,'(L %d succ %d)'%(v+1,v),'(E %d sort %d)'%(e,v+1),'(E %d sort %d)'%(e+1,v),'(E %d const "bad" ())'%(e+2)]
-for l in new: ls.append(re.sub(r'\b[TPB]\b',lambda g:str(e+'TPB'.index(g[0])),l)); [open('r/'+x,'a',newline='\n').write(l.split('"')[1]+'\n') for x in ('need.txt','keep.txt')]
+ls+=['(L %d zero)'%v,'(L %d succ %d)'%(v+1,v),'(E %d sort %d)'%(e,v+1),'(E %d sort %d)'%(e+1,v),'(E %d const "bad" ())'%(e+2),'(E %d const "obj" ())'%(e+3)]
+for l in new: ls.append(re.sub(r'\b[TPBO]\b',lambda g:str(e+'TPBO'.index(g[0])),l)); [open('r/'+x,'a',newline='\n').write(l.split('"')[1]+'\n') for x in ('need.txt','keep.txt')]
 open(f,'w',newline='\n').write('\n'.join(ls+[end])+'\n')
 P
 }
@@ -32,7 +32,7 @@ try() {
   EARLIER=${E:-t0.levels.ndjson} round $1 && ALL=1 round $1full || return
   got=$(tr '\n' ' ' < $1.mods); [ "$got" = "$2${2:+ }" ] || no "$1: solved again: $got, not $2"
   s=$($cmp $1full.solved.hash $1.solved.hash | grep '^old'); case $s in *" 0 different, 0 only in new, 0 only in old"*) ;; *) no "$1: not as a full round: $s";; esac
-  [ $(wc -l < $1full.mods) = 5 ] || no "$1: ALL=1 did not solve everything"; diff $1full.unsolved.txt $1.unsolved.txt > /dev/null || no "$1: others are unsolved than in a full round"
+  [ $(wc -l < $1full.mods) = ${N:-5} ] || no "$1: ALL=1 did not solve everything"; diff $1full.unsolved.txt $1.unsolved.txt > /dev/null || no "$1: others are unsolved than in a full round"
   diff <(cut -f1,3 $1full.check.tsv | sort) <(cut -f1,3 $1.check.tsv | sort) > /dev/null || no "$1: the check differs"
   echo "$1, $3: $(grep REUSED $1.txt); $(grep -A1 REUSED $1.txt | grep '^  ' | sed 's/^ *//'); ${s#*: }"
 }
@@ -56,6 +56,12 @@ cp "$X" expounder2.exe; echo >> expounder2.exe; EXPOUNDER=$W/expounder2.exe; try
 edit in/B.sexp getX wrong; add in/B.sexp '(def "bad" () T T abbrev)'; try u0 'B C' 'declarations that fail'; grep -q '	bad	' u0.unsolved.txt && grep -q '	getX	' u0.unsolved.txt || no "u0: bad and getX should be unsolved"
 add in/C.impl.sexp '(def "useBad" () B P abbrev)'; E=u0.levels.ndjson try u1 'B C' 'a module after one with failures'; grep -q '	useBad	' u1.unsolved.txt || no "u1: useBad should be unsolved"; back
 E=u0.levels.ndjson try u2 'B C' 'the failures mended'
+# an added module B.impl beside the export's B, which names a constant of it: a change in B.impl has B solved again, though B itself is as it was
+sed 's|\(.*\)B\.sexp|\1B.impl.sexp\n&|' from.list > from2.list; cp from.list from0.list; cp from2.list from.list; N=6
+printf '(\n(L 0 zero)\n(L 1 succ 0)\n(L 2 succ 1)\n(E 0 sort 2)\n(E 1 sort 1)\n(def "obj" () 0 1 abbrev)\n)\n' > in/B.impl.sexp; sed 's/(E 1 sort 1)/(E 1 sort 0)/; s/(E 0 sort 2)/(E 0 sort 1)/' in/B.impl.sexp > other.sexp
+echo obj | tee -a r/need.txt >> r/keep.txt; add in/B.sexp '(def "useObj" () O P abbrev)'; ALL=1 round i0 && [ "$(wc -l < i0.mods)" = 6 ] || no "i0: not six modules"
+E=i0.levels.ndjson try i1 '' 'X beside X.impl, nothing changed'; cp other.sexp in/B.impl.sexp; E=i0.levels.ndjson try i2 'B.impl B C' 'X.impl changed'; grep -q '	useObj	' i2.unsolved.txt || no "i2: useObj should be unsolved"
+E=i2.levels.ndjson try i3 'B.impl B' 'the same, with a declaration unsolved'; back; cp from0.list from.list; N=5
 # another export, with a longer proof in B and other numbers from there on: the levels of A and New are moved to it. And with the earlier export gone
 python "$here/small_export.py" new getX; D=new try x1 'B C' 'a new export'; grep -q 'which had another export' x1.txt || no "x1: not from t0"; cmp -s x.ndjson new/x.ndjson && no "x1: the same export"
 D=new E=x1.levels.ndjson try x2 '' 'a round after that'

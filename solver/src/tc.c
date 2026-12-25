@@ -8,7 +8,11 @@ static IMap classProjs;
 const int abbrevHeight = 1000000000;
 
 /* a worker of a parallel run can have later modules than the one it is at: they are not there for it (state.c) */
-CDecl *lookup(int c) { uint64_t v; if (!im_find(&env, (uint64_t)c, &v)) return NULL; CDecl *d = (CDecl *)(uintptr_t)v; return d->at > g_modAt ? NULL : d; }
+CDecl *lookup(int c) {
+  uint64_t v; CDecl *d = im_find(&env, (uint64_t)c, &v) ? (CDecl *)(uintptr_t)v : NULL; if (d && d->at > g_modAt) d = NULL;
+  if (st_on) { if (d) st_met(d->at); else st_missed(c); }
+  return d;
+}
 CDecl *declOf(int c) { CDecl *d = lookup(c); if (!d) raise_unknown(c); return d; }
 
 static int recKind(int k) { return -(k + 1); }
@@ -1082,7 +1086,7 @@ static EqRule *rulesOf(int R) {
 static EqRule *ruleAt(EqRule *rs, Term *t) {
   Term *h = headOf(t);
   if (h->kind != K_CONST) return NULL;
-  for (EqRule *r = rs; r; r = r->next) if (r->ctor == h->x && r->at <= g_modAt) return r;
+  for (EqRule *r = rs; r; r = r->next) if (r->ctor == h->x && r->at <= g_modAt) { if (st_on) st_met(r->at); return r; }
   return NULL;
 }
 /* t reduced until a constructor of the rules shows (whnfCore, then unfolding), or NULL; *fact:

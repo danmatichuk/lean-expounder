@@ -6,6 +6,8 @@
 # modules in the chain counts.
 # SEED: a number; of the modules that are ready any one is started, by chance, to test that the order does not count.
 # STATES: a new folder for the states, removed at the end (a few GB for the whole proof). LOG: when each module was solved, and by which worker.
+# What a module really asked for, by name or not (the solver says it, state.c), must be what KEYS says it uses: a constant of a module that it was not
+# given, or had only because its process did, stops the round with both modules named. It is no declaration that could not be solved.
 import bisect,glob,os,random,re,shutil,subprocess,sys,threading,time
 def closure(order,uses,every,rules):
     """what each module uses, directly, among the earlier ones: [names in order]; and all of it as a set of bits. rules: module of a recursor -> modules
@@ -68,16 +70,34 @@ def main():
         with lock:
             if stop is None: stop=why
             lock.notify_all()
+    owner={}; asked={}   # name -> the first module that declares it; -> modules that did not find it
+    def gap(i,said,out):
+        """what module i asked for against what KEYS says it uses. A name can belong to a module that is not solved yet: seen once that is"""
+        c=closed[name[i]]; other=set(re.findall(rb'unknown constant (\S+)',out)); no='parallel.py: %s asked for %s of %s, which %s does not have among what it uses'
+        for t in said[b'@@met']:
+            if not c>>(int(t)-1)&1: return no%(name[i],'a declaration',name[int(t)-1],E['KEYS'])
+        def lost(j,k,n,raised):   # j did not find n of k. A later module's name is only asked for by chance, unless a term has it
+            if j==k or k>j and (not raised or name[k] in uses[name[j]]): return
+            return no%(name[j],n.decode('utf-8','replace'),name[k],E['KEYS'])
+        for n in said[b'@@decl']:
+            owner[n]=min(i,owner.get(n,i))
+            for j,raised in asked.get(n,()):
+                if lost(j,i,n,raised): return lost(j,i,n,raised)
+        for n in said[b'@@miss']:
+            if n in owner and lost(i,owner[n],n,n in other): return lost(i,owner[n],n,n in other)
+            asked.setdefault(n,[]).append((i,n in other))
     def work(w):
         nonlocal done
         e=dict(E); e['MLCHECK_OUT']='%s/%d.tsv'%(D,w)
         p=subprocess.Popen([os.path.abspath(E['SOLVER']) if os.path.isfile(E['SOLVER']) else E['SOLVER'],'--worker'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=e); procs.append(p); has=0; busy=0.0
         def until():
-            out=[]
+            out=[]; said={b'@@met':[],b'@@miss':[],b'@@decl':[]}
             for l in p.stdout:
-                if l.rstrip(b'\r\n')==b'@@done': return out,True
-                out.append(l)
-            return out,False
+                if l.startswith(b'@@'):
+                    if l.rstrip(b'\r\n')==b'@@done': return out,said
+                    t=l.rstrip(b'\r\n').split(b'\t'); said[t[0]]+=t[1:]
+                else: out.append(l)
+            return out,None
         while True:
             with lock:
                 while not ready and stop is None and done<len(todo): lock.wait()
@@ -86,9 +106,12 @@ def main():
             s=now(); need=closed[name[i]]&~has&~(1<<i); job=''.join('%d\tstate\t%s/%d\n'%(j+1,D,j+1) for j in bits(need))+'%d\t%s/%d\t%s\n'%(i+1,D,i+1,lines[i])
             try: p.stdin.write(job.encode()); p.stdin.flush()
             except OSError: pass
-            out,ok=until(); text[i]=b''.join(out); when[i]=(s,now(),w,bin(need).count('1'))
-            if not ok: p.wait(); return fail('worker %d stopped at %s, exit %s'%(w,name[i],p.returncode))
+            out,said=until(); text[i]=b''.join(out); when[i]=(s,now(),w,bin(need).count('1'))
+            if said is None: p.wait(); return fail('worker %d stopped at %s, exit %s'%(w,name[i],p.returncode))
             has|=need|1<<i; busy+=now()-s
+            with lock:
+                wrong=gap(i,said,b''.join(out))
+            if wrong: return fail(wrong)
             with lock:
                 done+=1
                 for j in users[i]:

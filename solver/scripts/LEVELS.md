@@ -43,6 +43,12 @@ state: the declarations as they were in that process, with the solved heights an
 end). Nothing is checked again for that. What it has of later modules is hidden from it, so that each module is solved with what it would have in one
 process. `N.out` and `N.tsv` are in the order of the list as before; `N.workers.txt` says when each module was solved, and by which process.
 
+Whether that list of uses is complete is checked while it runs: each process says of every module which modules' declarations it asked for, also
+those that no term names, and which names it did not find. A module that the list does not have among the uses, given or not, stops the round with
+an error that names both modules; it is not counted as a declaration that could not be solved. The reuse in the next section takes the same list
+(`closure` in `parallel.py`), and `test_uses.sh` tests this with a module X and its X.impl. A constant that is nowhere in the input, because
+`need.txt` does not have it, is still an unsolved declaration, with one process and with several.
+
 The level file is the same to the byte for any number of processes and any order in which modules finish. What a process has found out while it
 solved a declaration (reductions, equal terms, types of terms) is dropped when it is done, and what is found out about a declaration depends on that
 declaration only. `SEED=<number>` starts the modules that are ready in a random order, to test this. The `.sexp` files in `exp_N/` can number their expressions

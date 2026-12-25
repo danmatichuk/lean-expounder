@@ -15,6 +15,23 @@ void st_module(void) { nadded = 0; }   /* a module begins */
 /* What is found out about types that name each other can depend on which one is asked first: at the end of their module, always in its order */
 void st_facts(void) { for (int k = 0; k < nadded; k++) { CDecl *d = lookup(added[k]); if (d && (d->kind == C_IND || d->kind == C_REC)) { tc_monoTy(d); ld_facts(d); } } }
 void st_ruled(int c) { if (st_on) push(&ruled, &nruled, &capruled, c); }
+/* What the current module really asked for: the modules whose declarations it found, and the names that it did not find. parallel.py compares
+   both with what it knows of the uses: a module that it did not load, or loaded by chance, is an error of the round, not of a declaration */
+uint32_t *st_metAt = NULL; int st_capMet = 0;       /* module -> the last one that met it */
+static uint32_t *missAt = NULL; static int capMiss = 0; static int *miss = NULL; static int nmiss = 0, capmiss = 0;
+void st_grow(int at) { int n = 2 * at + 1024; st_metAt = xrealloc(st_metAt, n * sizeof *st_metAt); memset(st_metAt + st_capMet, 0, (n - st_capMet) * sizeof *st_metAt); st_capMet = n; }
+void st_missed(int c) {
+  if (c < 0) return;
+  if (c >= capMiss) { int n = 2 * c + 1024; missAt = xrealloc(missAt, n * sizeof *missAt); memset(missAt + capMiss, 0, (n - capMiss) * sizeof *missAt); capMiss = n; }
+  if (missAt[c] != (uint32_t)g_modAt) { missAt[c] = (uint32_t)g_modAt; push(&miss, &nmiss, &capmiss, c); }
+}
+/* on the output, after the module: what it asked for, and the names that it declared */
+void st_said(void) {
+  st_on = false; printf("@@met"); for (int k = 1; k < st_capMet; k++) if (st_metAt[k] == (uint32_t)g_modAt && k != g_modAt) printf("\t%d", k);
+  printf("\n"); for (int k = 0; k < nmiss; k++) if (!lookup(miss[k])) printf("@@miss\t%s\n", name_str(miss[k]));
+  for (int k = 0; k < nadded; k++) printf("@@decl\t%s\n", name_str(added[k]));
+  nmiss = 0;
+}
 void st_begin(int at) { st_on = true; g_modAt = at; nadded = nruled = 0; tc_rulesAt(at); }
 
 /* ---- writing ---- */

@@ -310,6 +310,8 @@ extern IMap tc_classes;
 /* state.c: a worker of a parallel run */
 extern int g_modAt; extern bool st_on;
 void st_begin(int at); void st_module(void); void st_facts(void); void ld_facts(CDecl *d); bool tc_monoTy(CDecl *d); void st_added(int c); void st_ruled(int c);
+void st_missed(int c); void st_said(void); extern uint32_t *st_metAt; extern int st_capMet; void st_grow(int at);
+static inline void st_met(int at) { if (at >= st_capMet) st_grow(at); st_metAt[at] = (uint32_t)g_modAt; }
 void st_write(const char *path); void st_read(const char *path);
 void tc_rulesAt(int at);
 extern const int abbrevHeight;
