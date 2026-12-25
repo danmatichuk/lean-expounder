@@ -730,7 +730,8 @@ static void needExpr(uint32_t root) {
       case NE_PROJ: {
         /* the structure, and what takes the place of a proof's projection (implProj in loader.c) */
         int s = nd_constName(nee.d, e.a); needName(s); PUSH(e.c);
-        if (nee.impl) { int f = nd_decl(nee.d, "Impl.", s) ? nd_projFn(nee.d, s, (int)e.b) : -1; if (f >= 0) needName(f); }
+        if (nee.impl) { int f = nd_decl(nee.d, "Impl.", s) ? nd_projFn(nee.d, s, (int)e.b) : -1; if (f >= 0) needName(f);
+          else if (nd_decl(nee.d, "Impl.", s)) { Str b; str_init(&b); str_addf(&b, "%s.rec", name_str(s)); needStr(b.s); str_free(&b); } }   /* without one: the recursor, an own declaration here */
         break;
       }
       case NE_NAT: needStr("Nat"); break;   /* with zero and succ */
