@@ -267,6 +267,7 @@ void clearTemp(void);
 uint32_t nodeCounter(void);
 void renumberPerm(void);
 void clearEnvGen(void);
+void dropTypes(void);
 uint64_t envGenCount(void);
 uint64_t tempCount(void);
 uint64_t permCount(void);

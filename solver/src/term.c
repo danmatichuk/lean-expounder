@@ -462,6 +462,9 @@ void renumberPerm(void) {
   counter = (uint32_t)n;
   free(v);
 }
+/* the types kept at the permanent nodes: whnf passes the type of a term on to what it reduces to, so a kept type can name
+   what the node itself does not, also a constant of a module that comes later (a parallel run) */
+void dropTypes(void) { for (uint32_t i = 0; i < permT.cap; i++) { Term *t = TT_PTR(permT.a[i]); if (t) t->ty = NULL; } }
 uint64_t envGenCount(void) { return envT.cnt; }
 uint64_t tempCount(void) { return tempT.cnt; }
 uint64_t permCount(void) { return permT.cnt; }

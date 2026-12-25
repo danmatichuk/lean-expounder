@@ -2639,8 +2639,8 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
 void load_module(const char *path, const char *modName) {
   if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); initDone = true; }
   bool nd = nd_isPath(path); char *buf = NULL; size_t rd = 0;
-  /* what the caches hold comes from the modules solved before, others in each worker of a parallel run: every module starts without them */
-  if (rl_on) { clearEnvCaches(); clearTemp(); clearCaches(); }
+  /* what the caches and the kept types hold comes from the modules solved before, others in each worker of a parallel run: every module starts without them */
+  if (rl_on) { clearEnvCaches(); clearTemp(); clearCaches(); dropTypes(); }
   if (!nd) {
   FILE *in = fopen(path, "rb");
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }

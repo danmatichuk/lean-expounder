@@ -54,7 +54,8 @@ h7u: `fun c => c ≤ 1` on cardinals, twice in h7u's input. Its statement has th
 
 The whole proof (h7u's 4,870 modules, on machine B, an i9-14900KF) takes 7 minutes with 8 processes, all levels as in round h7u. Together they
 solve for 42 minutes. The longest chain of modules that need each other takes 426 s, so more than 8 processes gain nothing; estimated for 4:
-11 minutes. The 8 have up to 15 GB of memory together, one of them up to 5.
+11 minutes. The 8 have up to 15 GB of memory together, one of them up to 5;
+a limit on committed memory must be higher: 17.5 GB stopped 8 after five minutes, while 5 stayed at 15.1 GB (11 minutes).
 
 A process that stops ends the round. `HEAP` is the limit of each process, not of all together.
 
@@ -89,6 +90,6 @@ during which a setting, list, program or input changed, writes no `N.reuse.json`
 
 The number of processes (`WORKERS`) does not count, as the levels do not depend on it: another number solves nothing again.
 
-`test_reuse.sh` changes one thing at a time on the small proof, and compares each round with one that solves everything.
+`test_order.sh` lets one process go back to an earlier module, as happens with several; `test_reuse.sh` changes one thing at a time on the small proof, and compares each round with one that solves everything.
 
 `test_levels.sh small.ndjson round-folder modules.txt` runs two rounds and compares: all modules, then only those named.
