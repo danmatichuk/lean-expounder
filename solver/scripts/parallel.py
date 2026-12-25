@@ -2,9 +2,10 @@
 # in the solver's own environment. A module is solved once all that it uses are; a worker gets the state of those that it did not solve itself
 # (state.c), and has of the modules in between only what it needs. The output is put together in the order of LIST, as from one process.
 # KEYS: what the modules use, from "expounder --modules", with the names in LIST (P#module, or <module>.sexp). TIMES: the MLCHECK_OUT of an
-# earlier round: which modules take long, so that the longest chain is started first; without it the number of modules in the chain counts.
+# earlier round, else all of them in this folder: which modules take long, so that the longest chain is started first; without any the number of
+# modules in the chain counts.
 # STATES: a new folder for the states, removed at the end (a few GB for the whole proof). LOG: when each module was solved, and by which worker.
-import bisect,os,re,shutil,subprocess,sys,threading,time
+import bisect,glob,os,re,shutil,subprocess,sys,threading,time
 def closure(order,uses,every,rules):
     """what each module uses, directly, among the earlier ones: [names in order]; and all of it as a set of bits. rules: module of a recursor -> modules
     with its equations; they count for whoever uses the recursor"""
@@ -49,12 +50,12 @@ def main():
     todo=set(bits(want)); dep=[[at[x] for x in deps[m]] for m in name]; users=[[] for _ in name]; left=[len(d) for d in dep]
     for i in todo:
         for j in dep[i]: users[j].append(i)
-    cost=[1.0]*n; T=E.get('TIMES')
-    if T and os.path.isfile(T):
-        old={}
-        for l in open(T,encoding='utf-8',errors='replace'):
+    cost=[1.0]*n; old={}
+    for T in [E['TIMES']] if E.get('TIMES') else [f for f in glob.glob('*.tsv') if not re.search(r'\.(check|keys|npair)\.tsv$',f)]:
+        for l in open(T,encoding='utf-8',errors='replace') if os.path.isfile(T) else ():
             t=l.rstrip('\r\n').split('\t')
-            if t[0]=='M' and len(t)>8: old[re.sub(r'(\.sexp)?$','',t[1])]=number(t[8])
+            if t[0]=='M' and len(t)>8: m=re.sub(r'\.sexp$','',t[1]); old[m]=max(old.get(m,0),number(t[8]))   # a given module takes next to nothing
+    if old:
         mean=sum(old.values())/max(1,len(old)); cost=[old.get(m,old.get(m+'.impl',mean))+.02 for m in name]
     cost=[.02 if g else c for g,c in zip(given,cost)]; chain=[0.0]*n
     for i in range(n-1,-1,-1): chain[i]=cost[i]+max((chain[j] for j in users[i]),default=0)
@@ -68,7 +69,7 @@ def main():
     def work(w):
         nonlocal done
         e=dict(E); e['MLCHECK_OUT']='%s/%d.tsv'%(D,w)
-        p=subprocess.Popen([E['SOLVER'],'--worker'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=e); procs.append(p); has=0; busy=0.0
+        p=subprocess.Popen([os.path.abspath(E['SOLVER']) if os.path.isfile(E['SOLVER']) else E['SOLVER'],'--worker'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,env=e); procs.append(p); has=0; busy=0.0
         def until():
             out=[]
             for l in p.stdout:

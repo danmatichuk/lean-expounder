@@ -5,6 +5,7 @@
 # A module is reused if its key is the same: a hash of what it says and of the keys of all it uses (expounder --modules). The settings with the files
 # they name, the programs, levels.sh and the export must be the same, or nothing is reused. See LEVELS.md.
 import glob,hashlib,json,os,re,subprocess,sys
+from parallel import closure,read_keys
 sys.stdout.reconfigure(encoding='utf-8'); what,N,P,INPUT,NEED=sys.argv[1:6]; E=os.environ; here=os.path.dirname(os.path.abspath(__file__)).replace('\\','/'); FORMAT=2
 rd=lambda f:[l.rstrip('\r\n') for l in open(f,encoding='utf-8',errors='replace')]
 def wr(f,ls): open(f,'w',encoding='utf-8',newline='\n').write(''.join(l+'\n' for l in ls))
@@ -43,32 +44,19 @@ def keys():
     if os.path.exists(NEED): e['EXPOUND_NEEDED']=NEED
     r=subprocess.run([E['EXPOUNDER'],'--modules',P,N+'.keys.tsv'],env=e,stdout=open(N+'.keys.log','wb'),stderr=subprocess.STDOUT)
     if r.returncode: sys.exit('the modules of the export could not be read, see %s.keys.log'%N)
-    own={}; uses={}; every=set(); rules={}; export=None
+    own={}; export=None; uses,every,rules=read_keys(N+'.keys.tsv')
     for l in rd(N+'.keys.tsv'):
         t=l.split('\t')
-        if t[0]=='module': own[t[1]]=t[2]; uses[t[1]]=t[3:]
-        elif t[0]=='all': every.add(t[1])
-        elif t[0]=='rule': rules.setdefault(t[2],set()).add(t[1])
+        if t[0]=='module': own[t[1]]=t[2]
         elif t[0]=='export': export=t[1]
     order=[l for l in rd(N+'.order') if l]
     if export is None or set(order)!=set(own): sys.exit('%s.keys.tsv does not have the modules of %s.order'%(N,N))
-    at={m:i for i,m in enumerate(order)}; key={}; deps={}; closed={}; before=[]
+    at={m:i for i,m in enumerate(order)}; key={}; deps,_=closure(order,uses,every,rules)
     for m in order:
-        late=[x for x in uses[m] if at[x]>at[m]]; d=set(uses[m])|set(before)-{m}; c=1<<at[m]
-        for x in d:
-            if x not in late: c|=closed[x]
-        more=True
-        while more:     # a recursor's equations, in another module than the recursor
-            more=False
-            for t,rs in rules.items():
-                if c>>at[t]&1:
-                    for x in rs:
-                        if at[x]<at[m] and x not in d: d.add(x); c|=closed[x]; more=True
-        closed[m]=c; deps[m]=sorted(d-{m},key=at.get)
+        late=[x for x in uses[m] if at[x]>at[m]]; deps[m]+=sorted(set(late),key=at.get)
         h=hashlib.sha256(own[m].encode())
         for x in deps[m]: h.update(('\t%s\t%s'%(x,key.get(x))).encode())
         key[m]=None if late or any(key[x] is None for x in deps[m]) else h.hexdigest()
-        if m in every: before.append(m)
     return export,order,key,deps
 def unsolved(f): return [t for t in (l.split('\t') for l in rd(f) if not l.startswith('#')) if len(t)==3]
 # a limit of time, nodes or memory stopped it: another run may do otherwise

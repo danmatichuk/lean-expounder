@@ -10,6 +10,8 @@
 # they have otherwise than the export, or more, is N.input.levels.ndjson; r_N/order.txt is made, and r_N/need.txt cut down to the names
 # that they have or r_N/keep.txt names (the whole list is kept as need.all.txt).
 # Added modules in which nothing is needed are not in the level file: N.left.txt names them, and a round with that file as SOLVED skips them.
+# WORKERS=<number>: so many modules are solved at the same time (parallel.py; default 8, as more gain next to nothing on the whole proof); N.workers.txt
+# says when each was. 1: one process, module after module. The levels are the same.
 # At the end, and in N.unsolved.txt: the declarations that could not be solved, which the level file leaves as Lean has them.
 here="$(cd "$(dirname "$0")" && pwd)"; N=${1:?which round}; P=${2:?export of Lean}; M=$3; S=$4; X=${EXPOUNDER:?the expounder program}; R=r_$N; W=$(pwd -W 2>/dev/null || pwd)
 [ ! -e exp_$N ] || { echo "exp_$N is there already: this round was run before"; exit 1; }; [ -z "$M" ] || [ -e "$S" ] || { echo "no level file with the other modules' levels"; exit 1; }
@@ -81,7 +83,12 @@ REUSE=; if [ -z "$M" ]; then
   [ ! -e $N.earlier ] || { M=$N.mods; S=$(cat $N.earlier); }
 fi
 date
-solver_env timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo "solver: exit $r"; date
+if [ "${WORKERS:=8}" -gt 1 ]; then
+  # what the modules use: reuse.py has asked for it already, unless the modules to solve were named
+  [ -n "$REUSE" ] || { rm -f $N.keys.tsv; ( unset ${!MLCHECK_@}; env ${INPUT:+EXPOUND_LEVELS="$INPUT"} EXPOUND_NEEDED=$NEED "$X" --modules "$P" $N.keys.tsv > $N.keys.log 2>&1 ) || { echo "the modules of the export could not be read, see $N.keys.log"; exit 1; }; }
+  [ ! -e states_$N ] || { echo "states_$N is there already: from a round that was stopped? Remove it"; exit 1; }
+  solver_env WORKERS=$WORKERS SOLVER=$SOLVER KEYS=$N.keys.tsv STATES=states_$N LOG=$N.workers.txt timeout ${SECS:-20000} python "$here/parallel.py" $N.list > $N.out 2>$N.err; r=$?
+else solver_env timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; fi; echo "solver: exit $r"; date
 grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.out | head -5; exit 1; }
 env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" $N.out.list "$P" $W/$N.levels.ndjson || exit 1
 NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
