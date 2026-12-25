@@ -12,7 +12,8 @@
    OUTPREFIX.rule.tsv  per module and rule: how many facts
    OUTPREFIX.gap.tsv   the facts behind the counts (at most 40 of a kind in a module)
    OUTPREFIX.wrong.tsv what makes a derivation useless though each step has its reason: a declaration that rests on itself or on a
-                       later one of its module (a circle), a structure without its constructor (Semantic/sem_derivs.py)
+                       later one of its module (a circle), a structure without its constructor, a variable that the kernel cannot tell from
+                       another one of the same number (names below) (Semantic/sem_derivs.py)
    OUTPREFIX.const.tsv with CONSTS=1: per module, the constants its derivation names, and the theorems on which its rule nat
                        rests, which it does not name (Semantic/sem_derivs.py) */
 #include <stdio.h>
@@ -28,6 +29,7 @@ static void *xr(void *p, size_t n) { p = realloc(p, n ? n : 1); if (!p) { fprint
 
 /* terms: 1.. */
 static unsigned char *tk, *tproof; static u32 *ta, *tb; static int64_t *vid; static double *tsz; static size_t nt, capt;
+static u64 *lx;       /* what a term has besides terms, as a hash: its level, the constant and its levels, the number, the field */
 static u32 *own;      /* the first typing by a rule other than infer, inferu, conv, tyconv */
 static u32 *okat;     /* infer_struct known to go through for the term, from this fact on */
 /* facts: 1.. */
@@ -40,10 +42,13 @@ static char *rules[1024]; static int nrules;
 static u64 rv(size_t *p) { u64 x = 0; int s = 0; for (;;) { unsigned char b = B[(*p)++]; x |= (u64)(b & 127) << s; if (b < 128) return x; s += 7; } }
 static int64_t rz(size_t *p) { u64 x = rv(p); return (x & 1) ? -(int64_t)(x >> 1) : (int64_t)(x >> 1); }
 
+static u64 mix(u64 a, u64 b) { a = (a ^ b) * 0x9E3779B97F4A7C15ull; a ^= a >> 29; a *= 0xBF58476D1CE4E5B9ull; return a ^ a >> 32; }
+static u64 hashs(const char *s, u64 n) { u64 h = n + 7; while (n--) h = mix(h, (unsigned char)*s++); return h; }
+
 static void need_t(void) {
   if (nt + 2 < capt) return;
   capt = capt ? capt * 2 : 1 << 20;
-  tk = xr(tk, capt); tproof = xr(tproof, capt); vid = xr(vid, 8 * capt); ta = xr(ta, 4 * capt); tb = xr(tb, 4 * capt); tsz = xr(tsz, 8 * capt);
+  tk = xr(tk, capt); tproof = xr(tproof, capt); vid = xr(vid, 8 * capt); ta = xr(ta, 4 * capt); tb = xr(tb, 4 * capt); tsz = xr(tsz, 8 * capt); lx = xr(lx, 8 * capt);
   own = xr(own, 4 * capt); okat = xr(okat, 4 * capt);
 }
 static void need_f(void) {
@@ -244,6 +249,186 @@ static void order(FILE *o, const char *mod, Line *dl, size_t nd, Line *il, size_
   }
 }
 
+/* ---- the names of variables. The kernel (Sem_Cert.var_name) calls a variable by its number alone; only a binder that a substitution has
+   renamed (RENAME_TOP in term.c) gets the number of variables around it that its type names with the same number, too. A rule that closes a
+   variable x : A takes x \<in> elts A from the hypotheses and generalizes x. That fails if A names x (another variable of this number), or if
+   what is under it has a hypothesis about an x of another type. Reading variables by position, the code checker sees nothing of it.
+   A class: the variables of one name and one type, types compared as the kernel's terms are (proofs are 0, bound variables by position,
+   a let's variable is its value). For a term the classes free in it, their types' too (Sem_Cert.free_var_nodes); for a fact those of its
+   sides and of what it rests on, without those closed. Sets are kept once each. */
+#define RENAMED (-(1 << 30))
+typedef struct { int64_t x; int depth; u32 ty, v, next; u64 h; bool told; } Cls;   /* v: the first of its variables */
+static Cls *cl; static size_t ncl, capcl; static u32 *clh; static size_t hcl;   /* 1.. */
+typedef struct { u32 at, n; u64 h; } Set;
+static Set *st; static size_t nst, capst; static u32 *sth; static size_t hst; static u32 *sp_; static size_t nsp, capsp;   /* set 0: the empty one */
+static u32 *vc, *ts, *fs_, *tbad, *fbad; static u64 *th; static size_t capnt, capnf; static long unsure;
+static struct { u32 a, b, c; } *uc; enum { UC = 1 << 20 };
+static u32 mkset(const u32 *v, u32 n) {   /* v: in order, each once */
+  if (!n) return 0;
+  u64 h = n; for (u32 k = 0; k < n; k++) h = mix(h, v[k]);
+  if (2 * (nst + 1) > hst) {
+    hst = hst ? 2 * hst : 1 << 16; sth = xr(sth, 4 * hst); memset(sth, 0, 4 * hst);
+    for (size_t k = 1; k < nst; k++) { size_t j = st[k].h & (hst - 1); while (sth[j]) j = (j + 1) & (hst - 1); sth[j] = (u32)k; }
+  }
+  size_t j = h & (hst - 1);
+  for (; sth[j]; j = (j + 1) & (hst - 1)) { Set *s = &st[sth[j]]; if (s->h == h && s->n == n && !memcmp(sp_ + s->at, v, 4 * n)) return sth[j]; }
+  if (nst + 1 > capst) { capst = capst ? 2 * capst : 1 << 15; st = xr(st, capst * sizeof *st); }
+  size_t old = v >= sp_ && v < sp_ + nsp ? (size_t)(v - sp_) + 1 : 0;
+  if (nsp + n > capsp) { capsp = 2 * capsp + n + 65536; sp_ = xr(sp_, 4 * capsp); if (old) v = sp_ + old - 1; }
+  if (nsp + n > UINT32_MAX) { fprintf(stderr, "too many sets of variables\n"); exit(1); }
+  memmove(sp_ + nsp, v, 4 * n); st[nst] = (Set){(u32)nsp, n, h}; nsp += n; sth[j] = (u32)nst; return (u32)nst++;
+}
+static u32 *tmp; static size_t captmp;
+static u32 both(u32 a, u32 b) {
+  if (a == b || !b) return a; if (!a) return b; if (a > b) { u32 c = a; a = b; b = c; }
+  size_t k = mix(a, b) & (UC - 1); if (uc[k].a == a && uc[k].b == b) return uc[k].c;
+  u32 na = st[a].n, nb = st[b].n, *x = sp_ + st[a].at, *y = sp_ + st[b].at, i = 0, j = 0, n = 0;
+  if (na + nb > captmp) { captmp = 2 * (na + nb); tmp = xr(tmp, 4 * captmp); }
+  while (i < na || j < nb) { if (j == nb || (i < na && x[i] < y[j])) tmp[n++] = x[i++]; else { if (i < na && x[i] == y[j]) i++; tmp[n++] = y[j++]; } }
+  u32 c = mkset(tmp, n); uc[k].a = a; uc[k].b = b; uc[k].c = c; return c;
+}
+static bool samename(u32 a, u32 b) { return cl[a].x == cl[b].x && cl[a].depth == cl[b].depth; }
+static u32 without(u32 s, u32 c) {
+  u32 n = st[s].n, *x = sp_ + st[s].at, m = 0;
+  if (n > captmp) { captmp = 2 * n; tmp = xr(tmp, 4 * captmp); }
+  for (u32 k = 0; k < n; k++) if (!samename(x[k], c)) tmp[m++] = x[k];
+  return m == n ? s : mkset(tmp, m);
+}
+static u32 minus(u32 s, u32 r) {
+  if (s == r || !s) return 0; if (!r) return s;
+  u32 n = st[s].n, m = 0, j = 0, *x = sp_ + st[s].at, *y = sp_ + st[r].at, k = st[r].n;
+  if (n > captmp) { captmp = 2 * n; tmp = xr(tmp, 4 * captmp); }
+  for (u32 i = 0; i < n; i++) { while (j < k && y[j] < x[i]) j++; if (j == k || y[j] != x[i]) tmp[m++] = x[i]; }
+  return m == n ? s : mkset(tmp, m);
+}
+/* a class of s with c's name, not c itself; 0 if none */
+static u32 other(u32 s, u32 c) { for (u32 k = 0; k < st[s].n; k++) { u32 d = sp_[st[s].at + k]; if (d != c && samename(c, d)) return d; } return 0; }
+static u32 named(u32 s, u32 c) { for (u32 k = 0; k < st[s].n; k++) { u32 d = sp_[st[s].at + k]; if (samename(c, d)) return d; } return 0; }
+
+/* two types the same as terms of the kernel; env: the binders passed on both sides */
+typedef struct { int64_t x, y; } Pr;   /* id: the binders passed have the same numbers on both sides */
+static Pr env[4096]; static long budget;
+static struct { u32 a, b; } *sc;   /* pairs found the same under binders of the same numbers: so they are anywhere */
+static bool same0(u32 a, u32 b, int n, bool id);
+static bool same(u32 a, u32 b, int n, bool id) {
+  if (!id) return same0(a, b, n, id);
+  size_t k = mix(a, b) & (UC - 1); if (a == b || (sc[k].a == a && sc[k].b == b)) return true;
+  if (!same0(a, b, n, id)) return false;
+  sc[k].a = a; sc[k].b = b; return true;
+}
+static bool same0(u32 a, u32 b, int n, bool id) {
+  if (tproof[a] || tproof[b]) return tproof[a] && tproof[b];
+  if (budget-- <= 0) { unsure++; return true; }
+  for (u32 *t = &a;; t = &b) { while (tk[*t] == VARV) { bool bd = false; for (int k = n; k-- > 0 && !bd;) bd = (t == &a ? env[k].x : env[k].y) == vid[*t]; if (bd) break; *t = tb[*t]; } if (t == &b) break; }
+  if (isvar(a) && isvar(b)) { for (int k = n; k-- > 0;) if (env[k].x == vid[a] || env[k].y == vid[b]) return env[k].x == vid[a] && env[k].y == vid[b]; return vid[a] == vid[b]; }
+  if (tk[a] != tk[b] || th[a] != th[b]) return false;
+  switch (tk[a]) {
+    case SORT: case CONST: case LIT: return lx[a] == lx[b];
+    case APP: return same(ta[a], ta[b], n, id) && same(tb[a], tb[b], n, id);
+    case PROJ: return tb[a] == tb[b] && same(ta[a], ta[b], n, id);
+    case LAM: case PI: case LET: {
+      u32 v = ta[a], w = ta[b]; bool let = tk[a] == LET && tk[v] == VARV && tk[w] == VARV;
+      if (!same(let ? tb[v] : ta[v], let ? tb[w] : ta[w], n, id)) return false;
+      if (n == 4096) { unsure++; return true; }
+      env[n].x = vid[v]; env[n].y = vid[w]; return same(tb[a], tb[b], n + 1, id && vid[v] == vid[w]); }
+  }
+  return false;
+}
+static u32 classOf(u32 v) {
+  int64_t x = vid[v]; u32 ty = ta[v], s = ts[ty]; int depth = 0;
+  if (x <= RENAMED) for (u32 k = 0; k < st[s].n; k++) { Cls *c = &cl[sp_[st[s].at + k]]; if (c->x == x && c->depth >= depth) depth = c->depth + 1; }
+  u64 h = mix(mix((u64)x, depth), th[ty]);
+  if (2 * (ncl + 1) > hcl) {
+    hcl = hcl ? 2 * hcl : 1 << 14; clh = xr(clh, 4 * hcl); memset(clh, 0, 4 * hcl);
+    for (size_t k = 1; k < ncl; k++) { size_t j = cl[k].h & (hcl - 1); cl[k].next = clh[j]; clh[j] = (u32)k; }
+  }
+  for (u32 c = clh[h & (hcl - 1)]; c; c = cl[c].next) if (cl[c].h == h && cl[c].x == x && cl[c].depth == depth) { budget = 20000000; if (same(cl[c].ty, ty, 0, true)) return c; }
+  if (ncl + 1 > capcl) { capcl = capcl ? 2 * capcl : 1 << 14; cl = xr(cl, capcl * sizeof *cl); }
+  cl[ncl] = (Cls){x, depth, ty, v, clh[h & (hcl - 1)], h, false}; clh[h & (hcl - 1)] = (u32)ncl; return (u32)ncl++;
+}
+/* closing v over what has the hypotheses s: 0, or the class that is taken for v's */
+static u32 clash(u32 v, u32 s) { if (tk[v] != VAR) return 0; u32 c = vc[v], d = named(ts[ta[v]], c); return d ? d : other(s, c); }
+static u32 shut(u32 v, u32 s) { return tk[v] == VAR ? both(ts[ta[v]], without(s, vc[v])) : s; }
+static void show(FILE *o, u32 t, int d) {
+  if (tproof[t]) { fputs("(a proof)", o); return; }
+  if (!d) { fputs("..", o); return; }
+  switch (tk[t]) {
+    case SORT: fputs("Sort", o); break; case CONST: fputs(cname[ta[t]], o); break; case LIT: fputs("(a number)", o); break;
+    case VAR: case VARV: fprintf(o, "x%lld", (long long)vid[t]); break;
+    case APP: fputc('(', o); show(o, ta[t], d - 1); fputc(' ', o); show(o, tb[t], d - 1); fputc(')', o); break;
+    case PROJ: show(o, ta[t], d - 1); fprintf(o, ".%u", tb[t]); break;
+    default: fprintf(o, "%s x%lld : ", tk[t] == LAM ? "(fun" : tk[t] == PI ? "(forall" : "(let", (long long)vid[ta[t]]); show(o, ta[ta[t]], d - 1); fputs(", ", o); show(o, tb[t], d - 1); fputc(')', o);
+  }
+}
+static u32 (*bw)[3]; static size_t nbw, capbw;   /* for each clash found: the variable, the other one's class, the fact (0: inside a term) */
+static u32 newbad(u32 v, u32 c) { if (nbw == capbw) { capbw = capbw ? 2 * capbw : 256; bw = xr(bw, capbw * sizeof *bw); } bw[nbw][0] = v; bw[nbw][1] = c; bw[nbw][2] = 0; return (u32)nbw++; }
+static void names(FILE *o, FILE *gaps, const char *mod) {
+  if (!uc) { uc = xr(NULL, UC * sizeof *uc); sc = xr(NULL, UC * sizeof *sc); }
+  memset(uc, 0, UC * sizeof *uc); memset(sc, 0, UC * sizeof *sc);
+  if (capnt < capt) { vc = xr(vc, 4 * capt); ts = xr(ts, 4 * capt); tbad = xr(tbad, 4 * capt); th = xr(th, 8 * capt); capnt = capt; }
+  if (capnf < capf) { fs_ = xr(fs_, 4 * capf); fbad = xr(fbad, 4 * capf); capnf = capf; }
+  if (!capst) { capst = 1 << 15; st = xr(st, capst * sizeof *st); } if (!capcl) { capcl = 1 << 14; cl = xr(cl, capcl * sizeof *cl); }
+  if (hst) memset(sth, 0, 4 * hst); if (hcl) memset(clh, 0, 4 * hcl);
+  memset(&st[0], 0, sizeof *st); memset(&cl[0], 0, sizeof *cl); nst = ncl = nbw = 1; nsp = 0; if (!capbw) { capbw = 256; bw = xr(bw, capbw * sizeof *bw); }
+  for (u32 t = 1; t <= nt; t++) {
+    u32 a = ta[t], b = tb[t]; vc[t] = tbad[t] = ts[t] = 0;
+    switch (tk[t]) {
+      case SORT: case CONST: case LIT: th[t] = lx[t]; break;
+      case VAR: th[t] = 5; ts[t] = ts[a]; tbad[t] = tbad[a]; break;
+      case VARV: th[t] = 5; ts[t] = both(ts[a], ts[b]); tbad[t] = tbad[a] ? tbad[a] : tbad[b]; break;
+      case APP: th[t] = mix(mix(11, th[a]), th[b]); ts[t] = both(ts[a], ts[b]); tbad[t] = tbad[a] ? tbad[a] : tbad[b]; break;
+      case PROJ: th[t] = mix(mix(13, th[a]), b); ts[t] = ts[a]; tbad[t] = tbad[a]; break;
+      default: th[t] = mix(mix(17 + tk[t], tk[t] == LET && tk[a] == VARV ? th[tb[a]] : th[ta[a]]), th[b]);
+        ts[t] = tk[a] == VAR ? shut(a, ts[b]) : both(ts[a], ts[b]); tbad[t] = tbad[a] ? tbad[a] : tbad[b];
+        if (tk[a] == VAR && cl[vc[a]].depth && !cl[vc[a]].told) { fprintf(gaps, "%s\trenamed variable that its type names\t\t%u\t%lld, told apart by the kernel\n", mod, a, (long long)vid[a]); cl[vc[a]].told = true; }
+        if (!tbad[t]) { u32 c = clash(a, ts[b]); if (c) tbad[t] = newbad(a, c); }
+    }
+    if (tproof[t]) th[t] = 3;
+    /* a variable's hash is 5, that of a let's too, though it is read as its value: so what a let's variable is in is not compared by hash */
+    if (tk[t] == VAR) { u32 c = vc[t] = classOf(t); ts[t] = both(ts[t], mkset(&c, 1)); }
+  }
+  for (u32 i = 1; i <= nf; i++) {
+    const char *r = rules[fr[i]]; u64 q = fp[i]; int64_t n = pool[q++]; int64_t *P = pool + q, m = pool[q + n], *A = pool + q + n + 1;
+    u32 t = fl[i], s = 0, bad = 0;
+    /* the hypotheses come in with typings: of a variable, of all in a term that is inferred. An equation has none by what it says */
+    if (!fk[i] && (fr[i] == rinfer || fr[i] == rinferu || !strcmp(r, "var"))) s = ts[t];
+#define HY(k) (P[k] > 0 ? fs_[P[k]] : 0)
+#define SAYS(k) (P[k] > 0 ? both(ts[fl[P[k]]], ts[frh[P[k]]]) : ts[-P[k]])
+#define CLOSE(v_, k_) do { u32 v = (v_), h = HY(k_), c = clash(v, both(h, SAYS(k_))); if (c && !bad) bad = newbad(v, c); s = both(s, shut(v, h)); done |= 1ull << (k_); } while (0)
+    for (int64_t k = 0; k < n && !bad; k++) if (P[k] > 0) bad = fbad[P[k]];
+    u64 done = 0;
+    if (!fk[i] && fr[i] != rinfer && fr[i] != rinferu && (tk[t] == LAM || tk[t] == PI)) {
+      if (!strcmp(r, "lam")) for (int64_t k = 0; k < n && k < 2; k++) CLOSE(ta[t], k);
+      if (!strcmp(r, "pi")) for (int64_t k = 2; k < n && k < 4; k++) CLOSE(ta[t], k);
+    }
+    if (!strcmp(r, "binder") && n > 1 && m) CLOSE((u32)A[0], 1);
+    else if (!strcmp(r, "eta") && n > 2 && m) CLOSE((u32)A[0], 2);
+    else if (!strcmp(r, "subPi") && n > 1 && m) CLOSE((u32)A[0], 1);
+    else if ((!strcmp(r, "stageEq") || !strcmp(r, "subStage")) && m && n > m) {   /* the fields' facts, each under the variables of those before it */
+      u32 h = 0, says = 0; for (int64_t k = m; k-- > 0;) { u32 v = (u32)A[k], c = clash(v, both(h, says)); if (c && !bad) bad = newbad(v, c); h = both(shut(v, h), HY(n - m + k)); says = both(shut(v, says), SAYS(n - m + k)); }
+      s = both(s, h); n -= m;
+    }
+    if (!fk[i] && (fr[i] == rinfer || fr[i] == rinferu)) {   /* its premises type terms in t, whose variables are free in t or closed by its binders */
+      for (int64_t k = 0; k < n; k++) if (HY(k)) {
+        u32 u = ts[fl[P[k]]], e = minus(HY(k), u);
+        for (u32 j = 0; j < st[e].n && !bad; j++) { u32 c = sp_[st[e].at + j], d = other(u, c); if (d) bad = newbad(cl[d].v, c); }
+        s = both(s, e);
+      }
+      if (!bad) bad = tbad[t];
+    } else for (int64_t k = 0; k < n; k++) if (k > 63 || !(done >> k & 1)) s = both(s, HY(k));
+    if (bad && !bw[bad][2]) bw[bad][2] = i;
+    fs_[i] = s; fbad[i] = bad;
+  }
+  for (size_t k = 0; k < ndc; k++) {
+    u32 bad = 0, by = 0;
+    for (char *s = dc[k].roots; *s && !bad; ) { if (*s == '=') { strtoul(s + 1, &s, 10); continue; } if (*s < '0' || *s > '9') { s++; continue; } by = strtoul(s, &s, 10); bad = fbad[by]; }
+    if (!bad) continue;
+    u32 v = bw[bad][0], c = bw[bad][1];
+    fprintf(o, "%s\t%s\ttwo variables of number %lld, which the kernel takes for one: of type ", mod, dc[k].name, (long long)vid[v]); show(o, ta[v], 6);
+    fprintf(o, named(ts[ta[v]], vc[v]) ? ", which names one of type " : ", and one of type "); show(o, cl[c].ty, 6); fprintf(o, " (fact %u, rule %s)\n", bw[bad][2], rules[fr[bw[bad][2]]]);
+  }
+}
+
 static char **tgt; static int ntgt; static int *tcnt;
 static int cmps(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static int target(const char *s) { char **r = bsearch(&s, tgt, ntgt, sizeof *tgt, cmps); return r ? (int)(r - tgt) : -1; }
@@ -310,13 +495,13 @@ int main(int argc, char **argv) {
       else if (t >= 16 && t <= 25) {
         need_t(); u32 i = ++nt; tk[i] = t - 16; tproof[i] = 0; ta[i] = tb[i] = 0; own[i] = okat[i] = 0;
         switch (t - 16) {
-          case SORT: rv(&p); break;
-          case CONST: { u64 n = rv(&p); if (ncname == capc) { capc = capc ? 2 * capc : 65536; cname = xr(cname, capc * sizeof *cname); } char *s = xr(NULL, n + 1); memcpy(s, B + p, n); s[n] = 0; p += n; cname[ncname] = s; ta[i] = ncname++; u64 m = rv(&p); while (m--) rv(&p); break; }
+          case SORT: lx[i] = mix(1, rv(&p)); break;
+          case CONST: { u64 n = rv(&p); if (ncname == capc) { capc = capc ? 2 * capc : 65536; cname = xr(cname, capc * sizeof *cname); } char *s = xr(NULL, n + 1); memcpy(s, B + p, n); s[n] = 0; p += n; cname[ncname] = s; ta[i] = ncname++; u64 m = rv(&p); lx[i] = mix(hashs(s, n), m); while (m--) lx[i] = mix(lx[i], rv(&p)); break; }
           case VAR: vid[i] = rz(&p); ta[i] = i - rv(&p); break;
           case VARV: vid[i] = rz(&p); ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
           case APP: case LAM: case PI: case LET: ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
-          case LIT: { u64 n = rv(&p); p += n; break; }
-          case PROJ: { u64 n = rv(&p); if (co) fprintf(co, "%s\t%.*s\n", mod, (int)n, (char *)B + p); p += n; tb[i] = (u32)rz(&p); ta[i] = i - rv(&p); break; }
+          case LIT: { u64 n = rv(&p); lx[i] = hashs((char *)B + p, n); p += n; break; }
+          case PROJ: { u64 n = rv(&p); if (co) fprintf(co, "%s\t%.*s\n", mod, (int)n, (char *)B + p); lx[i] = hashs((char *)B + p, n); p += n; tb[i] = (u32)rz(&p); ta[i] = i - rv(&p); break; }
         }
       }
       else if (t == 0x30 || t == 0x31) {
@@ -363,7 +548,7 @@ int main(int argc, char **argv) {
     for (int c = 0; c < nrules; c++) if (rules[c]) { if (!strcmp(rules[c], "infer")) rinfer = c; if (!strcmp(rules[c], "inferu")) rinferu = c;
       if (!strcmp(rules[c], "conv")) rconv = c; if (!strcmp(rules[c], "tyconv")) rtyconv = c; }
     for (int c = 0; c < nrules; c++) if (!rules[c]) rules[c] = strdup("");
-    order(o[4], mod, dl, nd, il, ni); for (size_t k = 0; k < ni; k++) free(il[k].s); free(il);
+    order(o[4], mod, dl, nd, il, ni); names(o[4], o[3], mod); for (size_t k = 0; k < ni; k++) free(il[k].s); free(il);
     sizes();
     static u64 cnt[2][1024]; memset(cnt, 0, sizeof cnt);
     for (u32 i = 1; i <= nf; i++) { cnt[fk[i]][fr[i]]++;
@@ -404,5 +589,6 @@ int main(int argc, char **argv) {
     for (int c = 0; c < nrules; c++) free(rules[c]);
     for (int k = 0; k < 5; k++) fflush(o[k]);
   }
+  if (unsure) fprintf(stderr, "%ld comparisons of variables' types were given up, and taken as the same\n", unsure);
   return 0;
 }
