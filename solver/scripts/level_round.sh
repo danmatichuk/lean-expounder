@@ -18,9 +18,10 @@ if [ -n "$FROM" ]; then
 import json,os,re,sys
 N,P,I,D=sys.argv[1:]; R='r_%s/'%N; rd=lambda f:[l.rstrip('\r\n') for l in open(f,encoding='utf-8') if l.strip()]
 have={l[7:].strip() for l in open(P[:-7]+'.modules',encoding='utf-8') if l.startswith('module ')}
-order=[re.sub(r'(\.impl)?\.sexp$','',re.split(r'[/\\]',l)[-1]) for l in rd(N+'.from.list')]
-if have-set(order): sys.exit('modules of the export that the list lacks: '+' '.join(sorted(have-set(order))[:5]))
 add={json.loads(l)['module'] for l in open(I,encoding='utf-8') if l.startswith('{"module"')}
+raw=[re.sub(r'\.sexp$','',re.split(r'[/\\]',l)[-1]) for l in rd(N+'.from.list')]
+order=[m if m in add else re.sub(r'\.impl$','',m) for m in raw]   # an added module may be named X.impl: beside an X of its own
+if have-set(order): sys.exit('modules of the export that the list lacks: '+' '.join(sorted(have-set(order))[:5]))
 open(R+'order.txt','w',encoding='utf-8',newline='\n').write(''.join(m+'\n' for m in order if m in have or m in add))
 names={l.split('\t')[1] for l in open(N+'.input.solved.hash',encoding='utf-8') if l.count('\t')>2}
 if os.path.exists(R+'keep.txt'): names|=set(rd(R+'keep.txt'))
