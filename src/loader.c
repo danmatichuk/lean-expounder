@@ -541,7 +541,7 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
       } else {
         Level *u = sortOf(tyOf(varTy(v)));
         if (!isPropI && !lv_leq(u, level)) err("field in a too large universe");
-        if (stagesOn() && !isPropI) {
+        if (stagesOn() && !strictOn() && !isPropI) {
           /* the stage model: the inductive type is made of dependent pairs and trees. A field that the types of
              later fields depend on is strictly below the type, unless those are all strictly below the field (the
              family is then bounded in its stage); so are the domains of a recursive argument (the branching) */
