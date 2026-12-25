@@ -591,6 +591,7 @@ static bool g_compute(long lo, long hi, const long *ord) {
   }
   return !gFail;
 }
+static bool noCross(void) { static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOCROSS") != NULL; return off; }
 /* raise an unknown of r so that r covers the terms of need, lowered by shift */
 static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
   switch (r->kind) {
@@ -609,7 +610,7 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
       /* stage model: a place that belongs to a Lean parameter p (max(?x, p)) is not raised to p + k when the
          other part belongs to another parameter: max(?y, q) takes it, so that e.g. the objects of a category
          end up one stage above the index type of a sum and not the index type above itself (a cycle) */
-      if (ua && ub && rl_stages() && !getenv("MLCHECK_RL_NOCROSS")) {
+      if (ua && ub && rl_stages() && !noCross()) {
         bool inA = false, inB = false;
         for (int i = 0; i < need->n; i++) if (need->v[i].p >= 0 && leanParam(need->v[i].p) && need->v[i].k - shift > 0) {
           if (hasLeanParam(r->a, need->v[i].p)) inA = true;

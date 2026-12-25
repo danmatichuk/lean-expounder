@@ -1899,6 +1899,17 @@ static int cumulMode(void) {   /* MLCHECK_RL_CUMUL: unset 0; "all" 2 (experiment
    constant at different heights are compared by their definitions first, and only then by
    asking for equal heights; rl_altStrict: the comparison of heads that would ask for them fails */
 static bool rl_altStrict = false;
+/* asked once: getenv in levelsEqC took up to 40% of the time of some modules */
+static bool cumDebug(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_CUMDEBUG") != NULL; return on; }
+/* MLCHECK_CUM_NOTHM has the constant c; kept per constant */
+static bool noThm(int c) {
+  static const char *e; static int q = 0; if (!q) { q = 1; e = envNames("MLCHECK_CUM_NOTHM"); }
+  if (!e) return false;
+  static uint8_t *known; static int cap = 0;
+  if (c >= cap) { int nc = cap ? cap : 1 << 16; while (nc <= c) nc *= 2; known = xrealloc(known, nc); memset(known + cap, 0, nc - cap); cap = nc; }
+  if (!known[c]) known[c] = nameIn(e, name_str(c), true) ? 2 : 1;
+  return known[c] == 2;
+}
 static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   int n = a->n < b->n ? a->n : b->n;
   int m = rl_on ? cumulMode() : 0;
@@ -1906,14 +1917,14 @@ static bool levelsEqC(Term *h, int nargs, LevelList *a, LevelList *b) {
   if (m == 1) { d = lookup(h->x); if (d) cumCompute(d); if (d && (d->cumState != 2 || nargs < d->cumArity)) d = NULL; }
   /* MLCHECK_CUM_NOTHM=<names>: constants without a theorem at two levels (an argument's type is a structure that
      grows with the level): equal levels, or equal by their definitions; what uses them is judged as before */
-  if (d && d->kind != C_THM) { static const char *e; static int q = 0; if (!q) { q = 1; e = envNames("MLCHECK_CUM_NOTHM"); } if (e && nameIn(e, name_str(h->x), true)) d = NULL; }
+  if (d && d->kind != C_THM) { if (noThm(h->x)) d = NULL; }
   for (int i = 0; i < n; i++) {
     bool quiet = m == 2 || (d && (i < d->cumN ? d->cum[i] : d->kind == C_THM));
-    if (m == 1 && !quiet && a->l[i] != b->l[i] && getenv("MLCHECK_CUMDEBUG")) {
+    if (m == 1 && !quiet && a->l[i] != b->l[i] && cumDebug()) {
       CDecl *d0 = lookup(h->x);
       fprintf(stderr, "[noncum] %s slot %d args %d arity %d kind %d state %d\n", name_str(h->x), i, nargs, d0 ? d0->cumArity : -1, d0 ? d0->kind : -1, d0 ? d0->cumState : -1);
     }
-    if (quiet && a->l[i] != b->l[i] && getenv("MLCHECK_CUMDEBUG")) fprintf(stderr, "[cum] %s slot %d args %d kind %d\n", name_str(h->x), i, nargs, lookup(h->x) ? lookup(h->x)->kind : -1);
+    if (quiet && a->l[i] != b->l[i] && cumDebug()) fprintf(stderr, "[cum] %s slot %d args %d kind %d\n", name_str(h->x), i, nargs, lookup(h->x) ? lookup(h->x)->kind : -1);
     if (!quiet) { if (rl_altStrict && lv_hgt(a->l[i]) != lv_hgt(b->l[i])) return false; rl_site = h->x; }
     if (!(quiet ? lv_eq_quiet(a->l[i], b->l[i]) : lv_eq(a->l[i], b->l[i]))) return false;
   }
