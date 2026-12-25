@@ -10,7 +10,8 @@
    OUTPREFIX.decl.tsv  per declaration: the size of its type and value as HOL terms (trees, as
                        Sem_Cert.tsize counts them, proofs 0) and as graphs
    OUTPREFIX.rule.tsv  per module and rule: how many facts
-   OUTPREFIX.gap.tsv   the facts behind the counts (at most 40 of a kind in a module) */
+   OUTPREFIX.gap.tsv   the facts behind the counts (at most 40 of a kind in a module)
+   OUTPREFIX.const.tsv with CONSTS=1: per module, the constants its derivation names (Semantic/sem_derivs.py) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -200,6 +201,7 @@ int main(int argc, char **argv) {
   fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\tlocal_defs\tshared_size\n");
   fprintf(o[2], "module\tkind\trule\tcount\n");
   fprintf(o[3], "module\twhat\tfact\tterm\tdetail\n");
+  FILE *co = NULL; if (getenv("CONSTS")) { snprintf(fn, sizeof fn, "%s.const.tsv", argv[1]); co = fopen(fn, "wb"); if (!co) { perror(fn); return 1; } }
   FILE *lst = fopen(argv[2], "rb"); if (!lst) { perror(argv[2]); return 1; }
   while (fgets(path, sizeof path, lst)) {
     path[strcspn(path, "\r\n")] = 0; if (!path[0]) continue;
@@ -228,7 +230,7 @@ int main(int argc, char **argv) {
           case VARV: vid[i] = rz(&p); ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
           case APP: case LAM: case PI: case LET: ta[i] = i - rv(&p); tb[i] = i - rv(&p); break;
           case LIT: { u64 n = rv(&p); p += n; break; }
-          case PROJ: { u64 n = rv(&p); p += n; tb[i] = (u32)rz(&p); ta[i] = i - rv(&p); break; }
+          case PROJ: { u64 n = rv(&p); if (co) fprintf(co, "%s\t%.*s\n", mod, (int)n, (char *)B + p); p += n; tb[i] = (u32)rz(&p); ta[i] = i - rv(&p); break; }
         }
       }
       else if (t == 0x30 || t == 0x31) {
@@ -241,6 +243,7 @@ int main(int argc, char **argv) {
       else { fprintf(stderr, "%s: unknown record %d at %zu\n", mod, t, p - 1); bad = 1; break; }
     }
     if (bad) { fprintf(o[0], "%s\tbad\n", mod); continue; }
+    if (co) { qsort(cname, ncname, sizeof *cname, cmps); for (size_t k = 0; k < ncname; k++) if (!k || strcmp(cname[k], cname[k - 1])) fprintf(co, "%s\t%s\n", mod, cname[k]); for (size_t k = 0; k < nd; k++) free(dl[k].s); free(dl); for (int c = 0; c < nrules; c++) free(rules[c]); continue; }
     if (uo) {
       int any = 0, rc = -1; tof = xr(tof, (ncname + 1) * sizeof *tof);
       for (size_t k = 0; k < ncname; k++) any |= (tof[k] = target(cname[k])) >= 0;
