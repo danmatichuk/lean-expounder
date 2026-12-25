@@ -384,7 +384,7 @@ static uint8_t *strictSet = NULL; static int strictCap = 0;
    declaration names, and the strict rule applies only while solving one of them (the declaration being
    solved is rl_owner). The rest keep the base stage rule, so a subgraph can be tried strict while its
    boundary stays at the levels the base rule solved. */
-static bool rl_strict(void) {
+bool rl_strict(void) {
   extern int rl_owner;
   static int mode = -1;
   if (mode < 0) {

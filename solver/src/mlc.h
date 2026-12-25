@@ -149,6 +149,7 @@ Level *lv_dual(Level *lean, Level *h);
 Level *lv_pi(Level *a, Level *b);
 Level *lv_pi2(Level *a, Level *b, bool dep);
 bool rl_stages(void);          /* the sort of a Pi from those of domain and codomain */
+bool rl_strict(void);          /* the proved plain-HOL rule is in force for the declaration being solved */
 Level *rl_source(Level *l);                /* a level of the source: with a fresh unknown raise */
 Level *rl_source_max(Level *l);            /* the same for a parameter used only as Type: the raise stays at zero */
 Level *rl_raiseSort(Level *l);             /* strict switch only: let a declared sort rise above its written offset */

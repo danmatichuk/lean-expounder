@@ -1591,7 +1591,12 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
       } else {
         Level *u = sortOf(tyOf(varTy(v)));
         if (!isPropI && !lv_leq_log(u, level)) err("field in a too large universe");
-        if (rl_on && rl_stages() && !isPropI && !implemented && !getenv("MLCHECK_RL_NOINDRULE")) {
+        /* The strict switch implies MLCHECK_RL_NOINDRULE: in the proved plain-HOL model a structure sits at
+           the max of its fields' sorts (the predicative check above), with neither the sum conditions nor the
+           recursive +1 below. The field's own sort already carries the strict function rule (lv_pi2), so a
+           recursive field (b:B)->T has sort max(sortB+1, level) and the predicative check forces sortB+1<=level;
+           carrier:Type u contributes sortOf(Type u)=u+2. Leave the stage model for the normal rule. */
+        if (rl_on && rl_stages() && !rl_strict() && !isPropI && !implemented && !getenv("MLCHECK_RL_NOINDRULE")) {
           /* stage model: a field that the type of a later field depends on (a Sigma over it), and the
              domains of a recursive argument (the branching of the trees), are strictly below the type */
           /* the family over v is made of the later fields that depend on it, directly or through one
