@@ -396,6 +396,56 @@ static void levelsLine(void *arg, const char *s, size_t n) {
 static int levCmp(const void *a, const void *b) {   /* by the place, then as in the file */
   const LevPlace *x = a, *y = b; return x->at != y->at ? (x->at < y->at ? -1 : 1) : (x->decl > y->decl) - (x->decl < y->decl);
 }
+/* A new declaration goes before the first one of its module that uses it: the place that the file gives is among the declarations
+   of the export, whose order can be another one than that of the modules the file was made from. A type keeps its constructors
+   and recursors behind it. Else the order stays: only new declarations, and what they use, are taken forward. */
+static struct { Nd *d; int old, n, *ds, *unit, *from, nunits; uint8_t *state; bool *hasNew; IMap at; uint32_t *seen, stamp; NdModule *out; } pl;
+static void placeUnit(int u, bool pulled) {
+  if (pl.state[u]) return;
+  pl.state[u] = 1; pl.stamp++; Nd *d = pl.d;
+  uint32_t *todo = NULL; size_t n = 0, cap = 0; int *uses = NULL; size_t nuses = 0, capuses = 0;
+#define PL_ADD(e) do { uint32_t e_ = (e); if (pl.seen[e_] != pl.stamp) { pl.seen[e_] = pl.stamp; GROW(todo, n, cap, 64); todo[n++] = e_; } } while (0)
+  for (int q = pl.from[u]; q < pl.from[u + 1]; q++) {
+    NdDecl *x = &d->decls[pl.ds[q]]; if (x->bad) continue;
+    PL_ADD(x->type); if (x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE) PL_ADD(x->value);
+    if (x->kind == ND_REC) for (int k = 0; k < x->nlist; k++) PL_ADD(x->list[3 * k + 2]);
+  }
+  while (n) {
+    NdExpr e = d->exprs[todo[--n]]; uint64_t v;
+    switch (e.k) {
+      case NE_CONST: if (im_find(&pl.at, (uint64_t)nd_constName(d, e.a), &v)) { GROW(uses, nuses, capuses, 16); uses[nuses++] = pl.unit[v]; } break;
+      case NE_APP: case NE_LAM: case NE_PI: PL_ADD(e.a); PL_ADD(e.b); break;
+      case NE_LET: PL_ADD(e.a); PL_ADD(e.b); PL_ADD(e.c); break;
+      case NE_PROJ: PL_ADD(e.c); break;
+      default: break;
+    }
+  }
+#undef PL_ADD
+  free(todo);
+  /* those that come first in the module first */
+  for (size_t i = 1; i < nuses; i++) { int v = uses[i]; size_t j = i; while (j && uses[j - 1] > v) { uses[j] = uses[j - 1]; j--; } uses[j] = v; }
+  for (size_t i = 0; i < nuses; i++) if (pulled || pl.hasNew[u] || pl.hasNew[uses[i]]) placeUnit(uses[i], true);
+  free(uses);
+  for (int q = pl.from[u]; q < pl.from[u + 1]; q++) modAdd(pl.out, pl.ds[q]);
+}
+static void placeNew(Nd *d, NdModule *x, int old) {
+  bool some = false; for (int q = 0; q < x->n; q++) if (x->decls[q] >= old) some = true;
+  if (!some) return;
+  if (!pl.seen) { pl.seen = xcalloc(d->nexprs, sizeof(uint32_t)); pl.stamp = 0; }
+  pl.d = d; pl.old = old; pl.n = x->n; pl.ds = x->decls; pl.out = x; x->decls = NULL; x->n = x->cap = 0; pl.nunits = 0;
+  pl.unit = xmalloc((size_t)pl.n * sizeof(int)); pl.from = xmalloc((size_t)(pl.n + 1) * sizeof(int)); pl.hasNew = xcalloc((size_t)pl.n, sizeof(bool)); pl.state = xcalloc((size_t)pl.n, 1); im_init(&pl.at, 256);
+  for (int q = 0; q < pl.n; q++) {
+    NdDecl *y = &d->decls[pl.ds[q]]; bool member = y->kind == ND_CTOR || y->kind == ND_REC;
+    uint8_t before = q ? d->decls[pl.ds[q - 1]].kind : ND_AXIOM;
+    bool same = q && (member ? before == ND_IND || before == ND_CTOR || before == ND_REC : y->kind == ND_IND && before == ND_IND);
+    if (!same) pl.from[pl.nunits++] = q;
+    pl.unit[q] = pl.nunits - 1; if (pl.ds[q] >= old) pl.hasNew[pl.nunits - 1] = true;
+    int c = nd_constName(d, y->name); if (!im_find(&pl.at, (uint64_t)c, NULL)) im_insert(&pl.at, (uint64_t)c, (uint64_t)q);
+  }
+  pl.from[pl.nunits] = pl.n;
+  for (int u = 0; u < pl.nunits; u++) placeUnit(u, false);
+  free(pl.ds); free(pl.unit); free(pl.from); free(pl.hasNew); free(pl.state); im_free(&pl.at);
+}
 static void readLevels(Nd *d, const char *path) {
   int old = d->ndecls; int *modOf = xmalloc((size_t)(old ? old : 1) * sizeof(int));
   for (int k = 0; k < d->nmods; k++) for (int q = 0; q < d->mods[k].n; q++) modOf[d->mods[k].decls[q]] = k;
@@ -443,8 +493,9 @@ static void readLevels(Nd *d, const char *path) {
       modAdd(x, ds[q]);
     }
     if (im_find(&after, (uint64_t)m, &v)) for (size_t k = v; k < nnew && lev.v[k].at == m; k++) if (!lev.v[k].before) modAdd(x, lev.v[k].decl);
-    free(ds);
+    free(ds); placeNew(d, x, old);
   }
+  free(pl.seen); pl.seen = NULL;
   if (levMod.n) {   /* each added module after its own of the export, those after the same one as in the file */
     NdModule *ms = xmalloc((size_t)d->nmods * sizeof *ms); int n = 0; size_t *next = xmalloc((levMod.n + 1) * sizeof *next), *head = xmalloc((size_t)(oldMods + 1) * sizeof *head);
     for (int m = 0; m <= oldMods; m++) head[m] = SIZE_MAX;
