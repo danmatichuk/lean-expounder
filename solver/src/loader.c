@@ -713,12 +713,20 @@ static long expTerm(Term *t, long depth) {
   if (closed) im_insert(&expClosed, (uint64_t)t->id, (uint64_t)i); else im_insert(&expOpenM, key, (uint64_t)i);
   return i;
 }
+/* the declarations of a module that the last attempt left out: printed at its end */
+static int *leftName = NULL; static int nleft = 0, capLeft = 0;
+static void leftNote(int name, bool out) {
+  for (int k = 0; k < nleft; k++) if (leftName[k] == name) { if (!out) leftName[k] = leftName[--nleft]; return; }
+  if (!out) return;
+  if (nleft == capLeft) { capLeft = capLeft ? 2 * capLeft : 16; leftName = xrealloc(leftName, capLeft * sizeof(int)); }
+  leftName[nleft++] = name;
+}
 static void expFlush(bool ok) {
   if (!expDir || !rl_on) return;
   static const char *kinds[] = {"axiom", "def", "thm", "opaque", "ind", "ctor", "rec", "quot"};
   for (int q = 0; q < nexpPend; q++) {
     ExpPend *p = &expPend[q]; CDecl *d = p->d;
-    if (!ok || !expOut || p->kind != d->kind || ((p->kind == C_THM || p->kind == C_OPQ) && !p->value)) { expSkipped++; continue; }
+    if (!ok || !expOut || p->kind != d->kind || ((p->kind == C_THM || p->kind == C_OPQ) && !p->value)) { expSkipped++; leftNote(p->name, true); continue; }
     im_clear(&expOpenM);
     long ty = expTerm(d->ty, 0), val = -1, *rhs = NULL;
     if (p->kind == C_DEF) val = expTerm(d->value, 0);
@@ -748,7 +756,7 @@ static void expFlush(bool ok) {
       default: break;
     }
     fprintf(expOut, ")\n(size \"%s\" 1 1)\n", name_str(p->name));
-    expWritten++;
+    expWritten++; if (nleft) leftNote(p->name, false);
   }
   nexpPend = 0;
 }
@@ -2721,7 +2729,7 @@ void load_module(const char *path, const char *modName) {
   }
   rlFile = f; rl_close();
   if (rl_on && readyHead < nready) { drain(f, modName); rlFile = f; rl_close(); }
-  if (expOut) { printf("  relevelled export: %ld declarations written, %ld left out\n", expWritten, expSkipped); expFileClose(); }
+  if (expOut) { printf("  relevelled export: %ld declarations written, %ld left out\n", expWritten, expSkipped); for (int k = 0; k < nleft; k++) printf("  left out: %s\n", name_str(leftName[k])); nleft = 0; expFileClose(); }
   if (rl_on && rl_nunknowns() == 0) {   /* the ids once more, in a run with exports (maybeClear does not come to it) */
     static long at = -1; if (at < 0) { const char *e = getenv("MLCHECK_RENUMBER_AT"); at = e ? atol(e) : 2000; }
     if ((long)(nodeCounter() / 1000000u) >= at) {
