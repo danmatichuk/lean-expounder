@@ -377,7 +377,7 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
           *(uint64_t *)vpush(&roots) = (uint64_t)d.ty << 1;
           if (d.hasV) *(uint64_t *)vpush(&roots) = (uint64_t)d.v << 1;
           for (int k = 0; k < d.nroots; k++) *(uint64_t *)vpush(&roots) = (uint64_t)d.roots[k] << 1 | (d.rootRefl[k] ? 0 : 1);
-        }
+        } else if (isRec(&r, "(i ")) lastD = (long long)cr_offset(c);   /* it goes with the declaration before it */
         break;
       default: break;
     }

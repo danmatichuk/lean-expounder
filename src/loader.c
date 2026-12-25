@@ -618,6 +618,7 @@ static void derivationStatement(const char *name, const char *kind, int *lps, in
     derivation_decl(name, kind, lps, nlps, t, NULL, &r, 1);
   }
 }
+static void derivationStruct(const char *name, const CDecl *d) { if (derivation_on && !derivation_isDone(name)) derivation_struct(name, d); }
 static void derivationValue(const char *name, const char *kind, int *lps, int nlps, Term *t, Term *value) {
   if (derivation_on && !derivation_isDone(name)) {
     int r[3]; r[0] = tyFact(value); r[1] = stagesOn() ? subFactUp(tyOf(value), t) : derivation_get(tyOf(value), t); r[2] = tyFact(t);
@@ -1265,7 +1266,7 @@ static OutKind body(DeclCtx *c) {
     IList *nb = palloc(sizeof(IList)); nb->n = (block ? block->n : 0) + 1; nb->v = palloc(nb->n * sizeof(int));
     for (int k = 0; k + 1 < nb->n; k++) nb->v[k] = block->v[k];
     nb->v[nb->n - 1] = name_intern(c->name); block = nb;
-    derivationStatement(c->name, "ind", c->lps, c->nlps, t);
+    derivationStatement(c->name, "ind", c->lps, c->nlps, t); derivationStruct(c->name, d);
     return O_OK;
   }
   if (strcmp(c->kind, "ctor") == 0) {
@@ -1273,7 +1274,7 @@ static OutKind body(DeclCtx *c) {
     CDecl *d = newDecl(C_CTOR); d->ind = name_intern(sx_str(l[4])); d->np = (int)l[5]->i; d->nf = (int)l[6]->i;
     add(c->name, c->lps, c->nlps, t, d);
     checkCtor(t, d->ind, d->np, d->nf);
-    derivationStatement(c->name, "ctor", c->lps, c->nlps, t);
+    derivationStatement(c->name, "ctor", c->lps, c->nlps, t); derivationStruct(c->name, d);
     return O_OK;
   }
   if (strcmp(c->kind, "rec") == 0) {
@@ -1308,7 +1309,7 @@ static OutKind body(DeclCtx *c) {
       dropProofTier(f);
       try_pop(&h);
     } else { dropProofTier(f); rethrow(); }
-    derivationStatement(c->name, "rec", c->lps, c->nlps, t);
+    derivationStatement(c->name, "rec", c->lps, c->nlps, t); derivationStruct(c->name, d);
     return O_OK;
   }
   return O_OK;

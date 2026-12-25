@@ -23,8 +23,23 @@ One s-expression a line (`EXPOUND_DERIVATION_FORMAT=text`, or `expounder --text 
 (p ID) (q ID)                                                               marks on terms (proofs)
 (e ID RULE LHS RHS (PREMISES) (AUX TERMS) (NUMBERS))                        equations
 (y ID RULE TERM TYPE (PREMISES) (AUX TERMS) (NUMBERS))                      typings
-(d "name" KIND ("u" ...) TYPE [VALUE] (ROOT FACTS))                         declarations
+(d "name" KIND ("u" ...) TYPE [VALUE] (ROOT FACTS) SEQ)                     declarations
+(i "S" ind NP NI ("c" ...) REC)                                             of an inductive type
+(i "c" ctor "S" NP NF)                                                      of a constructor
+(i "S.rec" rec NP NI MOTIVES MINORS K)                                      of a recursor
 ```
+
+`SEQ` is the declaration's place in the order in which the module's were checked.
+
+The `(i ...)` record comes after the `(d ...)` record of each inductive type, constructor and recursor. With it a reader
+needs no file but the derivation:
+
+- a type: how many parameters and indices, its constructors in order, and whether it is recursive (1 or 0);
+- a constructor: its type `S`, the parameters of `S`, and how many fields follow them;
+- a recursor: how many parameters, indices, motives and minor premises, and whether it reduces on any proof (`K`, 1 or 0).
+
+Like the rest of a derivation, this is a claim that the second checker has to compare with the types. Derivations written
+before December 2026 have no such records. The readers from before then ignore them in binary files and stop at them in text files.
 
 ## Binary
 
@@ -33,5 +48,13 @@ Files start with the byte `0xFF` and the marker `MLCB3`. The marker dates from w
 mlcheck. It stays, because existing files and their readers in Isabelle depend on it.
 
 `expounder --index x.deriv` writes `x.deriv.idx`, the places of the records in the file (`src/index.c`).
+
+## The files that a derivation was made from
+
+A run on Lean's export with `EXPOUND_DERIVATION_DIR=<dir>` writes `<dir>/sources.sha256`: the SHA-256 and the name of the
+export and of the level file (`EXPOUND_LEVELS`), a line each, in the form of `sha256sum`. If the file is there, lines are
+added, so with derivations of several runs in one folder it has the files of all of them. Nothing in a derivation is
+checked with it: it says which files to look at if one asks whether this is the proof that Lean checked. Modules read
+from `.sexp` files are not in it.
 
 Files written before the renaming end in `.cert` and have the same contents.

@@ -94,6 +94,25 @@ static void addLines(const char *s) {
   for (int k = 0; k < d->nmods; k++) { str_init(&b); str_addf(&b, "%s#%s", s, d->mods[k].name); addLine(b.s); str_free(&b); }
 }
 
+/* EXPOUND_DERIVATION_DIR: <dir>/sources.sha256, the export and the level file that the derivations are made from, as sha256sum
+   writes them. A line that is not there yet is added: a folder can have derivations of several runs */
+static void sourceLine(const char *dir, const char *sha, const char *path) {
+  const char *b = path + strlen(path); while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
+  char f[4200], l[4200], x[4200]; snprintf(f, sizeof f, "%s/sources.sha256", dir); snprintf(l, sizeof l, "%s *%s\n", sha, b);
+  FILE *in = fopen(f, "rb"); bool there = false;
+  if (in) { while (!there && fgets(x, sizeof x, in)) there = strcmp(x, l) == 0; fclose(in); }
+  if (there) return;
+  FILE *o = fopen(f, "ab"); bool ok = o && fputs(l, o) >= 0; if (o && fclose(o) != 0) ok = false;
+  if (!ok) fatal("cannot write %s", f);
+}
+static void sources(const char *dir, const char *path) {
+  static Nd *last = NULL; Nd *d = nd_open(path); if (d == last) return;
+  last = d; sourceLine(dir, d->sha, d->path);
+  const char *lv = getenv("EXPOUND_LEVELS"); char sha[65]; if (!lv) return;
+  if (!nd_fileSha(lv, sha)) fatal("cannot read %s", lv);
+  sourceLine(dir, sha, lv);
+}
+
 int main(int argc, char **argv) {
   refuseOldSettings();
   if (sample_start) sample_start();
@@ -163,6 +182,7 @@ int main(int argc, char **argv) {
   /* with EXPOUND_DERIVATION_DIR, derivations are on from the start (trusted modules before the first
      checked one load as they do in a run that writes derivations), the first one nowhere */
   else if (getenv("EXPOUND_DERIVATION_DIR")) derivation_open("NUL");
+  if (getenv("EXPOUND_DERIVATION_DIR")) nd_shaOn();
 
   /* the list */
   char buf[8192]; FILE *lf = NULL; Handler hl;
@@ -278,7 +298,7 @@ int main(int argc, char **argv) {
       g_nresults = 0;
       double t1 = now_sec();
       Handler hm;
-      if (TRY(hm)) { load_module(path, m); try_pop(&hm); }
+      if (TRY(hm)) { load_module(path, m); if (derivationDir && !trust && nd_isPath(path)) sources(derivationDir, path); try_pop(&hm); }
       else {
         unread++;
         if (g_ex == EX_FAIL) printf("  module %s: reader failure %s\n", m, g_exmsg ? g_exmsg : "");

@@ -353,6 +353,7 @@ void derivation_link(uint32_t a, Term *t, Term *s, ParentFn parentOf);
 bool derivation_sameClass(Term *t, Term *s, ParentFn parentOf);
 bool derivation_known(Term *t, Term *s);
 void derivation_decl(const char *name, const char *kind, const int *lps, int nlps, Term *ty, Term *value, const int *roots, int nroots);
+void derivation_struct(const char *name, const CDecl *d);
 
 /* ---------------- loader / driver ---------------- */
 void load_module(const char *path, const char *modName);

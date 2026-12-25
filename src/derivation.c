@@ -901,6 +901,21 @@ void derivation_decl(const char *name, const char *kind, const int *lps, int nlp
   textRec(&b); str_free(&b);
 }
 
+/* after the declaration of an inductive type, a constructor or a recursor: what its type does not say
+   (docs/format.md). d: as the loader has checked it */
+void derivation_struct(const char *name, const CDecl *d) {
+  if (!derivation_on) return;
+  Str b; str_init(&b); str_add(&b, "(i "); sqstr(&b, name);
+  if (d->kind == C_IND) {
+    str_addf(&b, " ind %d %d (", d->np, d->ni);
+    for (int k = 0; k < d->nctors; k++) { if (k) str_add(&b, " "); sqstr(&b, name_str(d->ctors[k])); }
+    str_addf(&b, ") %d)", d->isRec ? 1 : 0);
+  } else if (d->kind == C_CTOR) { str_add(&b, " ctor "); sqstr(&b, name_str(d->ind)); str_addf(&b, " %d %d)", d->np, d->nf); }
+  else if (d->kind == C_REC) str_addf(&b, " rec %d %d %d %d %d)", d->np, d->ni, d->nmot, d->nmin, d->k ? 1 : 0);
+  else fatal("derivation: %s is no inductive type, constructor or recursor", name);
+  textRec(&b); str_free(&b);
+}
+
 /* a derivation to append to: its declarations, and the numbers past its own */
 static long numAt(const char *l, size_t i) {
   long n = 0; bool any = false;

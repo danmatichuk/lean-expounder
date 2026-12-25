@@ -142,7 +142,8 @@ New in the C version:
 - `EXPOUND_THREADS`: with more than one, a worker cannot use the results that the main thread keeps for closed terms, so
   derivations get larger (10%, 24% and 74% more facts with four threads on three modules). One thread writes the fewest facts.
 - `EXPOUND_ONLY=<name>`: checks only that declaration; the others are taken as trusted.
-- `EXPOUND_DERIVATION_DIR=<dir>`: one derivation per module that is not trusted, `<dir>/<module>.deriv`.
+- `EXPOUND_DERIVATION_DIR=<dir>`: one derivation per module that is not trusted, `<dir>/<module>.deriv`, and `<dir>/sources.sha256`
+  with the checksums of the export and the level file (`docs/format.md`).
 - `EXPOUND_KEEP_TERMS` (default 1): the temporary tier's hash table is never cleared, so a term
   made again is the same node, and a derivation states it once. `EXPOUND_TEMP_LIMIT` then bounds
   only the caches. With 0, the table is cleared past that limit, as in the SML version: the nodes
