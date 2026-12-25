@@ -1394,6 +1394,7 @@ static void report(const char *name, OutKind out, const char *msg, double dt) {
 }
 
 /* a queued proof checked (by a worker, or by the main thread again) */
+extern TLS long tc_proofSeq;
 static void proofCheck(File *f, PJob *j) {
   double t0 = now_sec();
   /* the larger limits for this proof only: cfg is the worker's for its batch */
@@ -1403,6 +1404,7 @@ static void proofCheck(File *f, PJob *j) {
   g_deadline = t0 + (more ? cfg.againTime : cfg.declTime); g_has_deadline = true; cfg.declNodes = 0; tc_declReset(); tc_implDecl = strncmp(j->name, "Impl.", 5) == 0 || strncmp(j->name, "ImplAux.", 8) == 0;
   free(j->msg); j->msg = NULL; j->fatal = false;
   stage_setSelf(stageOf(j->name));
+  { CDecl *self = lookup(name_intern(j->name)); tc_proofSeq = self ? self->seq : 0; }
   Handler h;
   if (TRY(h)) {
     cfg.inProof = true;
@@ -1428,6 +1430,7 @@ static void proofCheck(File *f, PJob *j) {
   g_has_deadline = false;
   cfg.nodeLimit = nodeLimit0;
   j->dt = now_sec() - t0;
+  tc_proofSeq = 0;
 }
 
 /* a worker: its file of records (one for its life, emptied when a batch it begins is the first

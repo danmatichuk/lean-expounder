@@ -1652,12 +1652,16 @@ void tc_natOpNeeds(int c, void (*f)(int)) {
   const char **ts = natOpThms(c); if (c == nBle || c == nBeq) f(c == nBle ? nBleEq : nBeqEq);
   for (; ts && *ts; ts++) { char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); f(name_intern(b)); }
 }
+/* the place of the theorem whose proof is checked, when the module's statements are all there before the proofs
+   (proofCheck in loader.c), else 0: its proof uses no rule that rests on itself or on a later theorem */
+TLS long tc_proofSeq = 0;
+static bool thmReady(int c) { CDecl *d = lookup(c); return d && (tc_proofSeq == 0 || d->seq < tc_proofSeq); }
 static bool natOpReady(int c) {
   const char **ts = natOpThms(c);
   if (!ts) return false;
   for (; *ts; ts++) {
     char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts);
-    if (!lookup(name_intern(b))) return false;
+    if (!thmReady(name_intern(b))) return false;
   }
   return true;
 }
@@ -1781,7 +1785,7 @@ static Term *boolOpByEq(Term *t) {
     mpz_t x; mpz_init(x);
     bool lits = natValue(s.args[0], x) && natValue(s.args[1], x);
     mpz_clear(x);
-    if (lits && lookup(thm) && natOpReady(s.h->x == nBle ? nOpBle : nOpBeq)) {
+    if (lits && thmReady(thm) && natOpReady(s.h->x == nBle ? nOpBle : nOpBeq)) {
       Term *thmC = mkConst(thm, ll_empty);
       Term *T = tyOf(thmC);
       for (int k = 0; k < 2 && T; k++) T = T->kind == K_PI ? inst1(T->u.c.b, T->u.c.a, s.args[k]) : NULL;
