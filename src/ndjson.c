@@ -342,3 +342,44 @@ NdModule *nd_module(Nd *d, const char *path) {
   for (int k = 0; k < d->nmods; k++) if (strcmp(d->mods[k].name, path + n + 1) == 0) return &d->mods[k];
   return NULL;
 }
+
+/* ---------------- the implementations put in place ---------------- */
+int nd_implName(int c) { const char *s = name_str(c); return strncmp(s, "Impl.", 5) == 0 ? name_intern(s + 5) : c; }
+NdDecl *nd_decl(Nd *d, const char *pre, int c) {
+  Str b; str_init(&b); str_add(&b, pre); str_add(&b, name_str(c)); int i = name_intern(b.s); str_free(&b);
+  uint64_t v; return im_find(&d->declOf, (uint64_t)i, &v) ? &d->decls[v] : NULL;
+}
+/* the inductive types, with their constructors and recursors, that the model has */
+static bool native(const char *s) {
+  static const char *const ns[] = {"Nat", "Nat.zero", "Nat.succ", "Nat.rec", "Eq", "Eq.refl", "Eq.rec", "PEmpty", "PEmpty.rec", "Bool", "Bool.false", "Bool.true", "Bool.rec",
+                                   "List", "List.nil", "List.cons", "List.rec", "Acc", "Acc.intro", "Acc.rec", "WType", "WType.mk", "WType.rec", NULL};
+  for (int k = 0; ns[k]; k++) if (strcmp(s, ns[k]) == 0) return true;
+  return false;
+}
+static bool isStructure(const NdDecl *x) { return x && x->kind == ND_IND && x->ni == 0 && !x->flag && x->nlist == 1; }
+bool nd_implemented(Nd *d, int k, NdDecl *out, int *name) {
+  NdDecl *x = &d->decls[k]; int c = nd_constName(d, x->name), o = nd_implName(c); *out = *x; *name = o;
+  if (o != c) return !nd_decl(d, "", o);
+  const char *s = name_str(c); if (native(s)) return true;
+  NdDecl *i = nd_decl(d, "Impl.", c);
+  if (i) { *out = *i; out->name = x->name; out->type = x->type; out->lps = x->lps; out->nlps = x->nlps; if (x->bad) out->bad = x->bad; return true; }
+  if (x->kind == ND_IND) return isStructure(x);
+  if (x->kind == ND_CTOR) return isStructure(nd_decl(d, "", nd_constName(d, x->value)));
+  size_t n = strlen(s);
+  if (x->kind == ND_REC && n > 4 && strcmp(s + n - 4, ".rec") == 0) return isStructure(nd_decl(d, "", name_intern_n(s, n - 4)));
+  return true;
+}
+/* S.field, defined as fun ps (x : S ps) => x.i */
+void nd_projFns(Nd *d) {
+  if (d->projFnMade) return;
+  d->projFnMade = true; im_init(&d->projFn, 1024); im_init(&d->isProjFn, 1024);
+  for (int k = 0; k < d->ndecls; k++) {
+    NdDecl *x = &d->decls[k]; if (x->kind != ND_DEF && x->kind != ND_THM) continue;
+    NdExpr *e = &d->exprs[x->value]; int n = 0; while (e->k == NE_LAM) { e = &d->exprs[e->b]; n++; }
+    if (e->k != NE_PROJ || n == 0 || d->exprs[e->c].k != NE_BVAR || d->exprs[e->c].a != 0 || !sameName(d, d->names[x->name].pre, e->a)) continue;
+    int s = nd_constName(d, e->a); NdDecl *t = nd_decl(d, "", s);
+    if (t && t->kind == ND_IND && t->np == n - 1) { int c = nd_constName(d, x->name); im_insert(&d->projFn, pair_key((uint32_t)s, e->b), (uint64_t)c); im_insert(&d->isProjFn, (uint64_t)c, 1); }
+  }
+}
+int nd_projFn(Nd *d, int s, int field) { uint64_t v; return im_find(&d->projFn, pair_key((uint32_t)s, (uint32_t)field), &v) ? (int)v : -1; }
+bool nd_projFnOf(Nd *d, int c) { return im_find(&d->isProjFn, (uint64_t)c, NULL); }

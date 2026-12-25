@@ -325,6 +325,54 @@ static bool unchecked(void) {
   static int off = -1; if (off < 0) off = getenv("EXPOUND_TRUST_CHECKED") ? 1 : 0;
   return (g_trustModule || convDone) && !off && !g_worker;
 }
+/* With the implementations in place a proposition S is no inductive type, and a projection x.i of a proof x : S ps is
+   written without one, as our exporter for .sexp files does: by the projection function, which has an implementation, if S
+   has one; else by the recursor of S into Prop, if the fields up to i are proofs: S.rec ps (fun _ => T) (fun fs => fs i) x, T
+   the type of field i with the projections before it in this form. NULL: it stays (its structure is data, or it has none) */
+static Nd *implNd = NULL;        /* the export whose implementations are put in place */
+static TLS bool plainProj = false;   /* in a projection function that has no implementation */
+extern Term *tc_unfold(Term *t), *tc_headBeta(Term *t);
+static Term *implProj(int s, int i, Term *x) {
+  NdDecl *d = nd_decl(implNd, "", s);
+  if (plainProj || !d || d->kind != ND_IND || d->ni != 0 || d->nlist != 1) return NULL;
+  CDecl *sd = declOf(s); Term *r = sd->ty; while (r->kind == K_PI) r = r->u.c.b;
+  if (r->kind == K_SORT && lv_leq(lv_succ(lv_zero), r->u.l)) return NULL;
+  Term *ty = tyOf(x);
+  for (Term *h; (h = headOf(ty))->kind != K_CONST || h->x != s; ) { Term *w = whnfCore(ty); if (w == ty && !(w = tc_unfold(ty))) return NULL; ty = w; }
+  if (!isProp(ty)) return NULL;
+  bool un = unchecked(); size_t m = smark(); Spine sp = spine(ty); Term *res = NULL;
+#define APP(f_, a_) (un ? mkApp(f_, a_) : cApp(f_, a_))
+  int fn = nd_decl(implNd, "Impl.", s) ? nd_projFn(implNd, s, i) : -1;
+  if (fn >= 0) {
+    declOf(fn); res = mkConst(fn, sp.h->u.ls);
+    for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
+    res = APP(res, x); srelease(m); return res;
+  }
+  int ctor = nd_constName(implNd, d->list[0]); NdDecl *cd = nd_decl(implNd, "", ctor);
+  Str b; str_init(&b); str_addf(&b, "%s.rec", name_str(s)); int rec = name_intern(b.s); str_free(&b);
+  if (!cd || sp.n != d->np || i >= cd->nf) { srelease(m); return NULL; }
+  CDecl *rd = declOf(rec); declOf(ctor);
+  Term *t = constType(ctor, sp.h->u.ls);
+  for (int k = 0; k < sp.n; k++) { t = whnf(t); if (t->kind != K_PI) { srelease(m); return NULL; } t = inst1(t->u.c.b, t->u.c.a, sp.args[k]); }
+  Level **ls = salloc((size_t)(sp.h->u.ls->n + 1) * sizeof(Level *)); int nl = 0;
+  if (rd->nlps == sp.h->u.ls->n + 1) ls[nl++] = lv_zero;
+  for (int k = 0; k < sp.h->u.ls->n; k++) ls[nl++] = sp.h->u.ls->l[k];
+  Term **fs = salloc((size_t)cd->nf * sizeof(Term *)); Term *u = t;
+  for (int k = 0; k < cd->nf; k++) { u = whnf(u); if (u->kind != K_PI) { srelease(m); return NULL; } fs[k] = u->u.c.a; u = u->u.c.b; }
+  for (int j = 0; j <= i; j++) {
+    t = whnf(t); Term *v = t->u.c.a, *T = varTy(v);
+    if (!isProp(T)) { srelease(m); return NULL; }
+    int32_t id = T->fvs && T->fvs->n ? T->fvs->v[T->fvs->n - 1] + 1 : 1;
+    Term *mot = mkLam(mkVar(id, ty, NULL), T), *min = fs[j];
+    /* the types of its binders with their heads reduced, those of the motives as they are: as Lean's mkLambdaFVars does */
+    for (int k = cd->nf - 1; k >= 0; k--) { Term *S = tc_headBeta(varTy(fs[k])), *w = S == varTy(fs[k]) ? fs[k] : mkVar(varId(fs[k]), S, NULL); min = mkLam(w, w == fs[k] ? min : inst1(min, fs[k], w)); }
+    res = cConst(rec, ls, nl); for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
+    res = APP(APP(APP(res, mot), min), x);
+    t = inst1(t->u.c.b, v, res);
+  }
+#undef APP
+  srelease(m); return res;
+}
 static Term *conv1(File *f, int i, const Ctx *ctx) {
   Expr e = *exprAt(f, i);
   tick();
@@ -358,7 +406,7 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
       char *s = salloc(e.natn + 1); memcpy(s, e.nat, e.natn); s[e.natn] = 0;
       mpz_t z; mpz_init_set_str(z, s, 10); Term *r = mkLit(z); mpz_clear(z); return r;
     }
-    case RJ: { Term *x = conv(f, e.c, ctx); return unchecked() ? mkProj(e.a, e.b, x) : cProj(e.a, e.b, x); }
+    case RJ: { Term *x = conv(f, e.c, ctx); if (implNd) { Term *r = implProj(e.a, e.b, x); if (r) return r; } return unchecked() ? mkProj(e.a, e.b, x) : cProj(e.a, e.b, x); }
   }
   return NULL;
 }
@@ -796,6 +844,61 @@ static void checkQuot(int k, Term *t, const int *lps, int nlps) {
       r->kind != C_CTOR || r->ind != name_intern("Eq") || r->nlps != 1 || r->np != 2 || r->nf != 0 || !likeType("PSuP0AAAEu100", r->ty, r->lps)) err("Eq is not Lean's");
 }
 
+/* ---------------- EXPOUND_HASHES=<file>: the content of each declaration as a number ----------------
+   a line for each: its kind, its name, a hash of its level parameters, type, value and numbers, up to the names of bound
+   variables; for the comparison of two exports, whatever their form (with "trusted" lines nothing is checked).
+   EXPOUND_HASHES_BETA=1: the types of binders with their heads reduced, as our .sexp exporter leaves all those of a value
+   in which it has rewritten a projection */
+static FILE *hashOut = NULL; static bool hashBeta = false;
+static uint64_t hName(int c) { const char *s = name_str(c); uint64_t h = 1469598103934665603ULL; for (; *s; s++) h = (h ^ (unsigned char)*s) * 1099511628211ULL; return mix64(h); }
+static uint64_t hTwo(uint64_t a, uint64_t b) { return mix64(a * 0x9E3779B97F4A7C15ULL + b + 1); }
+static uint64_t hLevel(Level *l) {
+  uint64_t h = mix64(l->kind + 11);
+  if (l->kind == L_PARAM) return hTwo(h, hName(l->p));
+  if (l->a) h = hTwo(h, hLevel(l->a));
+  if (l->b) h = hTwo(h, hLevel(l->b));
+  return h;
+}
+typedef struct { IMap depth, memo; int n; } HCtx;   /* depth: a variable's id -> how many binders are outside its own */
+static uint64_t hTerm(HCtx *c, Term *t);
+static uint64_t hUnder(HCtx *c, Term *v, Term *b) {
+  uint64_t old = 0; bool had = im_find(&c->depth, (uint64_t)(uint32_t)varId(v), &old); im_update(&c->depth, (uint64_t)(uint32_t)varId(v), (uint64_t)c->n++);
+  uint64_t h = hTerm(c, b); c->n--; im_update(&c->depth, (uint64_t)(uint32_t)varId(v), had ? old : UINT32_MAX); return h;
+}
+static uint64_t hTerm(HCtx *c, Term *t) {
+  uint64_t key = t->id, v, h = mix64(t->kind + 101);
+  if (t->kind != K_VAR) { for (int k = 0; k < fvs_len(t->fvs); k++) { if (!im_find(&c->depth, (uint64_t)(uint32_t)t->fvs->v[k], &v)) v = UINT32_MAX; key = hTwo(key, (uint64_t)c->n - v); } if (im_find(&c->memo, key, &v)) return v; }
+  switch (t->kind) {
+    case K_SORT: h = hTwo(h, hLevel(t->u.l)); break;
+    case K_CONST: h = hTwo(h, hName(t->x)); for (int k = 0; k < t->u.ls->n; k++) h = hTwo(h, hLevel(t->u.ls->l[k])); break;
+    case K_VAR: return hTwo(h, im_find(&c->depth, (uint64_t)(uint32_t)t->x, &v) ? (uint64_t)c->n - v : 0);
+    case K_APP: h = hTwo(h, hTerm(c, t->u.c.a)); h = hTwo(h, hTerm(c, t->u.c.b)); break;
+    case K_LIT: { char *s = mpz_get_str(NULL, 62, t->u.n); for (char *q = s; *q; q++) h = hTwo(h, (uint64_t)*q); free(s); break; }
+    case K_PROJ: h = hTwo(hTwo(h, hName(t->u.pj.s)), (uint64_t)t->x); h = hTwo(h, hTerm(c, t->u.pj.e)); break;
+    default: { Term *w = t->u.c.a; h = hTwo(h, hTerm(c, hashBeta ? tc_headBeta(varTy(w)) : varTy(w))); if (varValOpt(w)) h = hTwo(h, hTerm(c, varValOpt(w))); h = hTwo(h, hUnder(c, w, t->u.c.b)); }
+  }
+  im_insert(&c->memo, key, h); return h;
+}
+static uint64_t hSx(Sx *x) {
+  uint64_t h = 7;
+  if (x->k == SX_L && !(x->n && isA(x->l[0], "u"))) { for (int k = 0; k < x->n; k++) h = hTwo(h, hSx(x->l[k])); return h; }
+  return x->k == SX_I ? hTwo(8, (uint64_t)x->i) : hTwo(9, hName(x->k == SX_A ? name_intern_n(x->s, (size_t)x->n) : name_intern(sx_str(x))));
+}
+static void hashDecl(DeclCtx *c) {
+  Sx **l = c->l; bool val = strcmp(c->kind, "def") == 0 || strcmp(c->kind, "thm") == 0 || strcmp(c->kind, "opaque") == 0, rec = strcmp(c->kind, "rec") == 0;
+  HCtx x; im_init(&x.depth, 256); im_init(&x.memo, 1024); x.n = 0;
+  uint64_t t = hTerm(&x, conv(c->f, (int)l[3]->i, NULL)), v = 0, h = hSx(l[2]);
+  if (val) { cfg.inProof = true; v = hTerm(&x, conv(c->f, (int)l[4]->i, NULL)); cfg.inProof = false; }
+  for (int k = val ? 5 : 4; k < c->n; k++) {
+    if (rec && k == 9) for (int q = 0; q < l[9]->n; q++) { Sx **r = l[9]->l[q]->l; h = hTwo(hTwo(h, hSx(r[0])), hSx(r[1])); cfg.inProof = true; h = hTwo(h, hTerm(&x, conv(c->f, (int)r[2]->i, NULL))); cfg.inProof = false; }
+    else h = hTwo(h, hSx(l[k]));
+  }
+  im_free(&x.depth); im_free(&x.memo);
+  fprintf(hashOut, "%s\t%s\t%016llx\t%016llx\t%016llx\n", c->kind, c->name, (unsigned long long)t, (unsigned long long)v, (unsigned long long)h);
+}
+static bool hashing(void) { static int on = -1; if (on < 0) { const char *p = getenv("EXPOUND_HASHES"); hashOut = p ? fopen(p, "wb") : NULL; hashBeta = getenv("EXPOUND_HASHES_BETA") != NULL; on = hashOut != NULL; } return on; }
+void hash_close(void) { if (hashOut) fclose(hashOut); }
+
 /* the body of a declaration: its outcome (exceptions pass through) */
 static OutKind body(DeclCtx *c) {
   File *f = c->f; Sx **l = c->l;
@@ -961,7 +1064,14 @@ static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
   Handler h; volatile OutKind r;
   if (TRY(h)) {
     checkLps(c->f, c->lps, c->nlps, idxs, nidx);
-    r = body(c);
+    if (implNd) { int id = name_intern(c->name); NdDecl *x = nd_decl(implNd, "", id); plainProj = x && nd_projFnOf(implNd, id); }
+    bool hash = hashing() && g_trustModule, rec = strcmp(c->kind, "rec") == 0;   /* a recursor's rules name it */
+    if (rec) r = body(c);
+    if (hash) {
+      /* a constant that comes later in the module: the declaration is taken again after it */
+      Handler hh; if (TRY(hh)) { hashDecl(c); try_pop(&hh); } else { cfg.inProof = false; if (!rec || g_ex != EX_UNKNOWN) rethrow(); fprintf(hashOut, "rec\t%s\t-\t-\t-\n", c->name); }
+    }
+    if (!rec) r = body(c);
     try_pop(&h);
   } else {
     switch (g_ex) {
@@ -1605,7 +1715,7 @@ static void ndExpr(NdBuild *b, uint32_t i) {
   switch (e.k) {
     case NE_BVAR: x[0] = ndA("bvar"); x[1] = ndI(e.a); r = ndAdd(b, x, 2); break;
     case NE_SORT: x[1] = ndI(ndLevel(b, e.a)); x[0] = ndA("sort"); r = ndAdd(b, x, 2); break;
-    case NE_CONST: r = ndConst(b, name_str(nd_constName(d, e.a)), d->us + e.b, (int)e.c); break;
+    case NE_CONST: r = ndConst(b, name_str(implNd ? nd_implName(nd_constName(d, e.a)) : nd_constName(d, e.a)), d->us + e.b, (int)e.c); break;
     case NE_APP: case NE_LAM: case NE_PI: x[0] = ndA(e.k == NE_APP ? "app" : e.k == NE_LAM ? "lam" : "pi"); x[1] = AT(e.a); x[2] = AT(e.b); r = ndAdd(b, x, 3); break;
     case NE_LET: x[0] = ndA("let"); x[1] = AT(e.a); x[2] = AT(e.b); x[3] = AT(e.c); x[4] = ndI(0); r = ndAdd(b, x, 5); break;
     case NE_PROJ: x[0] = ndA("proj"); x[1] = ndN(nd_constName(d, e.a)); x[2] = ndI(e.b); x[3] = AT(e.c); r = ndAdd(b, x, 4); break;
@@ -1626,8 +1736,14 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
   Nd *d = nd_open(path); NdModule *m = nd_module(d, path);
   if (!m) raise_fail("the export has no such module");
   NdBuild B; memset(&B, 0, sizeof B); NdBuild *b = &B; b->d = d; b->f = f; b->str[0] = -1; im_init(&b->lv, 256); im_init(&b->ex, 4096);
+  implNd = NULL; if (getenv("EXPOUND_IMPLEMENTATIONS")) { nd_projFns(d); implNd = d; }
+  NdDecl *ds = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(NdDecl)); int *names = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(int)), nd = 0;
   for (int q = 0; q < m->n; q++) {
-    NdDecl *x = &d->decls[m->decls[q]]; ndWant(b, x->type);
+    if (!implNd) { ds[nd] = d->decls[m->decls[q]]; names[nd] = nd_constName(d, ds[nd].name); nd++; }
+    else if (nd_implemented(d, m->decls[q], &ds[nd], &names[nd])) nd++;
+  }
+  for (int q = 0; q < nd; q++) {
+    NdDecl *x = &ds[q]; ndWant(b, x->type);
     if (ndHasValue(x) && !(x->kind == ND_THM && cfg.skipProofs)) ndWant(b, x->value);
     if (x->kind == ND_REC) for (int k = 0; k < x->nlist; k++) ndWant(b, x->list[3 * k + 2]);
   }
@@ -1644,12 +1760,12 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
   qsort(b->todo, (size_t)b->ntodo, sizeof(uint32_t), u32Cmp);
   ndLevels(b);
   for (int k = 0; k < b->ntodo; k++) ndExpr(b, b->todo[k]);
-  Sx **decls = xmalloc((m->n ? m->n : 1) * sizeof(Sx *));
+  Sx **decls = xmalloc((nd ? nd : 1) * sizeof(Sx *));
 #define AT(j) ({ uint64_t v_; if (!im_find(&b->ex, (j), &v_)) raise_subscript(); sxInt((int64_t)v_); })
   static const char *const kinds[] = { "axiom", "def", "thm", "opaque", "quot", "ind", "ctor", "rec" };
-  for (int q = 0; q < m->n; q++) {
-    NdDecl *x = &d->decls[m->decls[q]]; Sx *s = sxList(10); Sx **l = s->l; int n = 4; decls[q] = s;
-    l[0] = sxAtom(kinds[x->kind]); l[1] = sxName(nd_constName(d, x->name));
+  for (int q = 0; q < nd; q++) {
+    NdDecl *x = &ds[q]; Sx *s = sxList(10); Sx **l = s->l; int n = 4; decls[q] = s;
+    l[0] = sxAtom(kinds[x->kind]); l[1] = sxName(names[q]);
     if (x->bad) { l[0] = sxAtom("refused"); l[2] = sxAtom(x->bad); s->n = 3; continue; }
     l[2] = ndNames(d, x->lps, x->nlps, false); l[3] = AT(x->type);
     if (ndHasValue(x)) l[n++] = x->kind == ND_THM && cfg.skipProofs ? sxInt(0) : AT(x->value);
@@ -1669,7 +1785,7 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
   }
 #undef AT
   im_free(&b->lv); im_free(&b->ex); free(b->todo);
-  *ndecls = m->n; return decls;
+  free(ds); free(names); *ndecls = nd; return decls;
 }
 
 static int groupCounter = 0;
@@ -1697,6 +1813,7 @@ void load_module(const char *path, const char *modName) {
        whnf, see tc.c) first: each waits for what it refers to and is then checked before the
        declarations that need its rule, which the module may list earlier */
     Sx **decls = NULL; int ndecls = 0, capdecls = 0;
+    implNd = NULL;
     if (nd) decls = exportModule(f, path, &ndecls);
     else for (;;) {
       ws();

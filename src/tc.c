@@ -2346,6 +2346,12 @@ static Term *unfoldProjApp(Term *t) {
   Term *r = whnfCoreF(t);
   return r != t ? r : NULL;
 }
+Term *tc_unfold(Term *t) { return unfold(t); }
+/* (fun x y => b) a c d as b[x := a, y := c] d; any other term itself */
+Term *tc_headBeta(Term *t) {
+  if (headOf(t)->kind != K_LAM || t->kind != K_APP) return t;
+  size_t m = smark(); Spine s = spine(t); Term *r = beta(s.h, s.args, s.n); srelease(m); return r;
+}
 /* Lean's lazy_delta_proj_reduction for c.i =?= d.i: c and d unfolded lazily, step by step, until
    they are known equal, or neither unfolds; then, when both are constructor applications, their
    fields i compared, else c and d. EXPOUND_PROJ_LAZY=0: c =?= d at once */

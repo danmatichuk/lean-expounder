@@ -34,6 +34,7 @@ typedef struct Nd {
   IMap declOf;                              /* interned name -> declaration */
   IMap owner;                               /* interned name -> the name that prints so (constName) */
   NdModule *mods; int nmods, capmods;
+  IMap projFn, isProjFn; bool projFnMade;             /* a structure and a field (interned name, number) -> its projection function */
 } Nd;
 
 /* "<file>.ndjson" or "<file>.ndjson#<module>" */
@@ -46,4 +47,14 @@ NdModule *nd_module(Nd *d, const char *path);
 int nd_constName(Nd *d, uint32_t name);
 /* any other name (a level parameter), interned */
 int nd_name(Nd *d, uint32_t name);
+/* the implementations in place (EXPOUND_IMPLEMENTATIONS): declaration k as it is checked, a copy, and the constant it
+   declares; false: it is left out. Impl.x is x: a constant with an implementation keeps its statement and has the
+   implementation's value; an inductive type that has none, is no structure and is not one of the model's is left out */
+bool nd_implemented(Nd *d, int k, NdDecl *out, int *name);
+int nd_implName(int c);                     /* x of Impl.x, any other name itself */
+NdDecl *nd_decl(Nd *d, const char *pre, int c);   /* the declaration of <pre><name of c>, or NULL */
+/* the projection function of a structure's field (interned names), -1: none. nd_projFns first, on the main thread */
+void nd_projFns(Nd *d);
+int nd_projFn(Nd *d, int s, int field);
+bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
 #endif

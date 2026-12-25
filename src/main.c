@@ -299,6 +299,7 @@ int main(int argc, char **argv) {
     stats_report();
     fclose(outS);
     derivation_close();
+    { extern void hash_close(void); hash_close(); }
     try_pop(&h);
   } else {
     unread++;

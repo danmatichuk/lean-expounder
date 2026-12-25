@@ -59,6 +59,17 @@ Leanabelle's model (`Impl.x` for `x`) in it. The first is imported by a small mo
 
 The GRH proof (146,485 constants, 4,303 modules, 1.4 GB): nine minutes for the implementations, two for the export.
 
+### Implementations
+
+With `EXPOUND_IMPLEMENTATIONS=1`, an export is taken as Leanabelle's model has it: `x` with the value of `Impl.x`, a name
+`Impl.x` read as `x`, and inductive types left out that have no implementation and are neither structures nor the model's own.
+A projection of a proof is written with the structure's projection function if the structure is implemented, else with its
+recursor. `--check` on Lean's export alone needs none of this.
+
+`EXPOUND_HASHES=<file>` writes a hash of the content of each declaration that is loaded with a `trusted` line, and
+`tools/compare_hashes.py` compares two such files, so two exports in any form. (`EXPOUND_HASHES_BETA=1`: with the types of
+binders head-reduced, which our `.sexp` exporter does in the values in which it rewrites a projection.)
+
 ## Environment variables
 
 A setting under its old name (`MLCHECK_...`) stops the run with a message that gives the new one.
