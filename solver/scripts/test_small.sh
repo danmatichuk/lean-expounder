@@ -7,7 +7,7 @@ t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; cd "$t" || exit 1; bad=0; no() { echo
 python "$here/small_export.py" . || exit 1; cp "$here/same.txt" "$here/nothm.txt" .
 mkdir r_t1; : > r_t1/lift.txt; { sed -n 's/^ //p' x.modules; for q in '' OAI.; do for k in X W V X1 W1 V1; do echo New.${q}use$k; done; done; } > r_t1/need.txt
 [ -n "$R" ] && cp "$R/conf.sh" r_t1/ || echo 'export MLCHECK_RL_CUMUL=1 MLCHECK_RL_ALT=1 MLCHECK_RL_NOINST=1 MLCHECK_RL_NOIRR=1 MLCHECK_RL_POLYTHM=OAI. MLCHECK_RL_POLYDEF=OAI. MLCHECK_RL_POLYIND=OAI. MLCHECK_RL_WIDEFIELD=OAI. MLCHECK_RL_POLYCANON=def: MLCHECK_CUM_NOTHM=@nothm.txt MLCHECK_CUM_SAME=@same.txt' > r_t1/conf.sh
-for x in t2 t3 t4 t5 t6 t7 t8; do cp -r r_t1 r_$x; done; export EXPOUNDER SOLVER; W=$(pwd -W 2>/dev/null || pwd)
+for x in t2 t3 t4 t5 t6 t7 t8; do cp -r r_t1 r_$x; done; cp r_t1/need.txt need0.txt; export EXPOUNDER SOLVER; W=$(pwd -W 2>/dev/null || pwd)
 FROM=from.list bash "$here/level_round.sh" t1 x.ndjson > t1.txt 2>&1 || { tail -5 t1.txt; no "round t1"; exit 1; }
 [ "$(tr '\n' ' ' < r_t1/order.txt)" = "A B New.impl Extra.impl C " ] || no "the order: $(tr '\n' ' ' < r_t1/order.txt)"
 # constructor, recursor and projections of a structure that got a height parameter have parameters of their own, more than it (as Tensor.Layout.rec
@@ -25,5 +25,16 @@ for x in t1 t2 t3 t4 t5 t6; do
   grep -q '^F\|^T' $x.tsv $x.check.tsv && { no "$x: declarations fail"; grep -h '^[FT]' $x.tsv $x.check.tsv | cut -f1-5 | cut -c1-250; }
   [ -s $x.unsolved.txt ] && grep -v '^#' $x.unsolved.txt | grep . && no "$x: not solved"; grep -a 'not given\|HEIGHTS\|seeds fail' $x.out && no "$x: see above"
   s=$($cmp t1.solved.hash $x.solved.hash | grep '^old'); echo "$x: $s"; case $s in *" 0 different, 0 only in new, 0 only in old"*) ;; *) no "$x: other declarations than t1's";; esac
+done
+# an added module with a structure over a constant that is not there (as Init.Data.Range.Polymorphic.SInt.impl in h7u): nothing of it is in the level
+# file, for a round that solves all neither; a round of one module skips it. One whose proof is wrong is another matter: its statement can be used
+cp in/Extra.impl.sexp in/Lost.impl.sexp; cp in/Extra.impl.sexp in/Wrong.impl.sexp
+printf '(\n(L 0 zero)\n(L 1 succ 0)\n(E 0 const "nowhere" ())\n(E 1 sort 1)\n(E 2 pi 0 1)\n(ind "Lost" () 2 1 0 ("Lost.mk") 0)\n(E 3 const "Lost" ())\n(E 4 bvar 0)\n(E 5 app 3 4)\n(E 6 pi 0 5)\n(ctor "Lost.mk" () 6 "Lost" 1 0)\n)\n' > in/Lost.impl.sexp
+printf '(\n(L 0 zero)\n(E 0 sort 0)\n(E 1 bvar 0)\n(E 2 pi 0 1)\n(E 3 lam 0 1)\n(thm "Wrong" () 2 3)\n)\n' > in/Wrong.impl.sexp
+for x in 't9 Lost' 'ta Wrong'; do set -- $x; sed "s|\(.*\)Extra.impl.sexp|&\n\1$2.impl.sexp|" from.list > $1.from.list0; for y in $1 $1c; do mkdir r_$y; cp r_t2/conf.sh r_t2/lift.txt r_$y/; cat need0.txt > r_$y/need.txt; echo Wrong >> r_$y/need.txt; done
+  SKIPCHECK=1 FROM=$1.from.list0 bash "$here/level_round.sh" $1 x.ndjson > $1.txt 2>&1 || { tail -5 $1.txt; no "round $1"; }; grep -q "^[^#].*$2" $1.unsolved.txt || no "$1: $2 should be unsolved"
+  cp r_$1/order.txt r_$1/need.txt r_$1c/; INPUT=$W/$1.input.levels.ndjson bash "$here/level_round.sh" $1c x.ndjson c.mods $W/$1.levels.ndjson > $1c.txt 2>&1; r=$?
+  if [ $2 = Lost ]; then [ $r = 0 ] && grep -q '^Lost.impl$' $1.left.txt && cmp -s $1.left.txt $1c.left.txt && cmp -s $1.solved.hash $1c.solved.hash && cmp -s $1.unsolved.txt $1c.unsolved.txt || { no "$1c: a round of one module beside Lost.impl"; tail -3 $1c.txt; }
+  else [ $r != 0 ] && grep -q '^1 added modules are neither.*: Wrong.impl$' $1c.txt || { no "$1c: Wrong.impl is missing and the round went on"; tail -3 $1c.txt; }; fi
 done
 [ $bad = 0 ] && echo ok; [ -z "$KEEP" ] || cp -r . "$KEEP"; exit $bad
