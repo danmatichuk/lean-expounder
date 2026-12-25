@@ -4,5 +4,7 @@
 here="$(cd "$(dirname "$0")" && pwd)"
 export PATH=/c/msys64/ucrt64/bin:$PATH
 cd "$here"
-gcc -std=c11 -O2 -g -Wall -Wno-unused-function -I. -I../../shared -o mlcheck.exe util.c level.c term.c cert.c certidx.c tc.c ind.c loader.c ../../shared/ndjson.c main.c \
+# PROF=1: mlcheck_prof.exe with the sampling profiler (prof.c)
+o=mlcheck.exe; [ -z "$PROF" ] || { o=mlcheck_prof.exe; set -- -DPROF prof.c -lwinmm "$@"; }
+gcc -std=c11 -O2 -g -Wall -Wno-unused-function -I. -I../../shared -o ${EXE:-$o} util.c level.c term.c cert.c certidx.c tc.c ind.c loader.c ../../shared/ndjson.c main.c \
   -static -lgmp -Wl,--stack,2147483648 -Wl,--no-insert-timestamp "$@"

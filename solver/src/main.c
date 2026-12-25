@@ -72,6 +72,10 @@ int main(int argc, char **argv) {
      checked one load as they do in a certified run), the first one nowhere */
   else if (getenv("MLCHECK_CERT_DIR")) cert_open("NUL");
 
+#ifdef PROF
+  { extern void prof_start(void); prof_start(); }
+#endif
+
   /* the list */
   FILE *lf = fopen(list, "rb");
   if (!lf) { printf("uncaught exception: cannot read %s\n", list); return getenv("MLCHECK_STOP_UNREAD") ? 2 : 0; }
@@ -132,6 +136,9 @@ int main(int argc, char **argv) {
       }
       if (skip) strncat(m, " [statements only]", sizeof m - strlen(m) - 1);
       g_nresults = 0;
+#ifdef PROF
+      { extern void prof_module(const char *); prof_module(m); }
+#endif
       double t1 = now_sec();
       Handler hm;
       if (TRY(hm)) { load_module(path, m); try_pop(&hm); }
@@ -182,6 +189,9 @@ int main(int argc, char **argv) {
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? name_str(g_exconst) : (g_exmsg ? g_exmsg : "Fail"));
   }
+#ifdef PROF
+  { extern void prof_stop(void); prof_stop(); }
+#endif
   fflush(stdout);
   return stopped ? 2 : 0;
 }
