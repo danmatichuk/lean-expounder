@@ -732,6 +732,43 @@ static bool g_compute(long lo, long hi, const long *ord) {
   return !gFail;
 }
 static bool noCross(void) { static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOCROSS") != NULL; return off; }
+/* MLCHECK_RL_SEEDGUIDE=1. noSeed[u]: some constraint keeps unknown u below a level that has no unknown which could take a free
+   level (max(?u, ?v) = 0), so no free level can be in its solution. In max(?u, ?w) the free level then goes to ?w. */
+static bool seedGuide(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_SEEDGUIDE") ? 1 : 0; return on; }
+static uint8_t *noSeed = NULL; static bool noSeedOn = false, noSeedCh;
+static bool takesSeed(Level *h) {
+  if (!h->hu || seenAt(h, 0)) return false;
+  switch (h->kind) {
+    case L_SUCC: return takesSeed(h->a);
+    case L_MAX: case L_IMAX: return takesSeed(h->a) || takesSeed(h->b);
+    case L_PARAM: { int u = unkOf(h->p); return u >= 0 && !noSeed[u]; }
+    default: return false;
+  }
+}
+static void markNoSeed(Level *h) {
+  if (!h->hu || seenAt(h, 0)) return;
+  switch (h->kind) {
+    case L_SUCC: markNoSeed(h->a); return;
+    case L_MAX: case L_IMAX: markNoSeed(h->a); markNoSeed(h->b); return;
+    case L_PARAM: { int u = unkOf(h->p); if (u >= 0 && !noSeed[u]) { noSeed[u] = 1; noSeedCh = true; } return; }
+    default: return;
+  }
+}
+static bool needsSeed(const NF *need) {
+  for (int i = 0; i < need->n; i++) if (need->v[i].p >= 0) for (int u = 0; u < nseedOf; u++) if (seedOf[u] == need->v[i].p) return true;
+  return false;
+}
+static void noSeedCompute(void) {
+  noSeedOn = seedGuide() && seedOf; if (!noSeedOn) return;
+  noSeed = xrealloc(noSeed, nunk + 1); memset(noSeed, 0, nunk + 1);
+  do {
+    noSeedCh = false;
+    for (long i = 0; i < ncons; i++) {
+      newWalk(); if (!takesSeed(cons[i].r)) { newWalk(); markNoSeed(cons[i].l); }
+      newWalk(); if (cons[i].kind == 0 && !takesSeed(cons[i].l)) { newWalk(); markNoSeed(cons[i].r); }
+    }
+  } while (noSeedCh);
+}
 /* raise an unknown of r so that r covers the terms of need, lowered by shift */
 static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
   switch (r->kind) {
@@ -740,6 +777,11 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
       /* either part would do: the unknown of a sort or of a sort-like level (imax(?x, l)) before
          that of a type former's level (max(?y, l)), which would change the type everywhere */
       newWalk(); bool ua = hasUnknown(r->a); newWalk(); bool ub = hasUnknown(r->b);
+      if (noSeedOn && ua && ub && needsSeed(need)) {
+        newWalk(); bool ta = takesSeed(r->a); newWalk(); bool tb = takesSeed(r->b);
+        if (ta && !tb) return nf_raise(r->a, need, shift, changed);
+        if (tb && !ta) return nf_raise(r->b, need, shift, changed);
+      }
       if (gOn && ua && ub) {
         long nv = 0;
         for (int i = 0; i < need->n; i++) if (need->v[i].k - shift > nv) nv = need->v[i].k - shift;
@@ -892,6 +934,7 @@ static bool rl_fix(void) {
   if (maxDepth < 0) { const char *e = getenv("MLCHECK_RL_ATOMDEPTH"); maxDepth = e ? atoi(e) : 6; }
   long rounds = 0;
   atomDeepest = 0;
+  noSeedCompute();
   if (seedOf) for (int u = 0; u < nunk && u < nseedOf; u++) if (seedOf[u] >= 0) nf_add(&sol[u], seedOf[u], seedUp ? seedUp[u] : 0);
   while (changed && !cyc) {
     if (++rounds > maxRounds || atomDeepest > maxDepth) { cyc = true; break; }
