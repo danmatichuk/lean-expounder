@@ -113,11 +113,12 @@ static void sfIns(uint64_t k1, uint64_t k2, uint64_t v) { km_insert(W->scope ? &
 static void textRec(Str *b) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = b->s; r.slen = b->n; cw_rec(&W->cw, &r); }
 
 enum { F_EQ, F_TY, F_SUB };   /* F_SUB (EXPOUND_STAGES): lhs is a subset of rhs; written as an equation is, told by its rule */
+/* need: the last place in the environment's order (CDecl.seq) that a fact rests on, needBy: the fact that names it (noteNeed); in the gaps */
 typedef struct {
-  uint8_t kind;
+  uint8_t kind; int needBy;
   const char *rule;
   Term *lhs, *rhs;
-  int *prem; int nprem;
+  int *prem; int nprem, need;
   Term **aux; int naux;
   int *nums; int nnums;
 } Fact;
@@ -269,7 +270,7 @@ static int fnew(int kind, const char *rule, Term *lhs, Term *rhs, const int *pre
     capFacts = nc;
   }
   Fact *f = &facts[nFacts];
-  f->kind = kind; f->rule = rule; f->lhs = lhs; f->rhs = rhs;
+  f->kind = kind; f->rule = rule; f->lhs = lhs; f->rhs = rhs; f->need = 0; f->needBy = 0;
   f->nprem = np; f->prem = np ? falloc(np * sizeof(int)) : NULL; if (np) memcpy(f->prem, prem, np * sizeof(int));
   f->naux = naux; f->aux = naux ? falloc(naux * sizeof(Term *)) : NULL; if (naux) memcpy(f->aux, aux, naux * sizeof(Term *));
   f->nnums = nnums; f->nums = nnums ? falloc(nnums * sizeof(int)) : NULL; if (nnums) memcpy(f->nums, nums, nnums * sizeof(int));
@@ -817,6 +818,34 @@ static void repair(const int *roots, int nroots) {
   }
 }
 
+/* What a fact rests on must come before the declaration that uses it, or its proof could be a circle that no step shows. The rules that rest
+   on theorems: nat, whose theorems the fact does not name (natops.h); eqn and thmEq, whose theorem is with it; const, any constant. The other
+   rules (proof irrelevance, eta, the unit, Quot, iota of the types that the model has, literals) are the model's own: they rest on no theorem
+   of the export, only on constants that the fact's terms name, and these came first. */
+static int needOf(const Fact *f, int *c) {
+  Term *t = NULL; *c = -1;
+  if (ruleIs(f->rule, "nat")) t = f->lhs; else if (ruleIs(f->rule, "eqn") || ruleIs(f->rule, "thmEq")) t = f->naux ? f->aux[0] : NULL; else if (ruleIs(f->rule, "const")) t = f->lhs;
+  while (t && t->kind == K_APP) t = t->u.c.a;
+  if (!t || t->kind != K_CONST) return 0;
+  if (ruleIs(f->rule, "nat")) return tc_natOpSeq(t->x, c);
+  CDecl *d = lookup(t->x); *c = t->x; return d ? (int)d->seq : INT_MAX;
+}
+static void f_same(int i, int r) { fact(i)->need = fact(r)->need; fact(i)->needBy = fact(r)->needBy; }
+/* when it is written, its premises are */
+static void noteNeed(int i) {
+  Fact *f = fact(i); int c; f->need = needOf(f, &c); f->needBy = i;
+  for (int k = 0; k < f->nprem; k++) { Fact *p = fact(f->prem[k]); if (p->need > f->need) { f->need = p->need; f->needBy = p->needBy; } }
+}
+static void checkOrder(long self, const int *roots, int nroots) {
+  for (int k = 0; k < nroots; k++) {
+    Fact *f = fact(roots[k]); if (f->need < self) continue;
+    int c; Fact *g = fact(f->needBy); needOf(g, &c); Term *h = g->lhs; while (h->kind == K_APP) h = h->u.c.a;
+    Str b; str_init(&b);
+    str_addf(&b, "circular: the rule %s", g->rule); if (h->kind == K_CONST && h->x != c) str_addf(&b, " of %s", name_str(h->x));
+    str_addf(&b, " rests on %s, which %s", c >= 0 ? name_str(c) : "?", f->need == INT_MAX ? "is not there" : f->need == self ? "is this declaration" : "comes after this declaration");
+    raise_type(b.s);
+  }
+}
 /* the facts reachable from i0 not yet written, premises first; an explicit stack */
 static void writeFact(int i0) {
   if (writtenF[i0]) reused++;
@@ -828,7 +857,7 @@ static void writeFact(int i0) {
     if (writtenF[i]) continue;
     { int r = repairOf(i);
       if (r) {
-        if (writtenF[r]) { writtenF[i] = writtenF[r]; continue; }
+        if (writtenF[r]) { writtenF[i] = writtenF[r]; f_same(i, r); continue; }
         if (n + 2 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
         st[n++] = e; st[n++] = 2 * r; continue;
       } }
@@ -837,7 +866,7 @@ static void writeFact(int i0) {
       /* writing a term may infer its type, making facts: f is fetched again */
       term(f->lhs); f = fact(i); term(f->rhs); f = fact(i);
       for (int k = 0; k < f->naux; k++) { term(f->aux[k]); f = fact(i); }
-      written++;
+      written++; noteNeed(i);
       if (f->rule == R_MISSING) { missingWritten++; ATOMIC_ADD(g_missingWritten, 1); }
       if (!writing()) { writtenF[i] = W->rawIds ? fnum(i) : ++W->fCount; continue; }
       {
@@ -881,6 +910,7 @@ void derivation_decl(const char *name, const char *kind, const int *lps, int nlp
   long miss0 = missingWritten;
   repair(roots, nroots);
   for (int k = 0; k < nroots; k++) writeFact(roots[k]);
+  { CDecl *own = lookup(name_intern(name)); checkOrder(own && own->seq > 0 ? own->seq : declSeqNext(), roots, nroots); }
   if (missingWritten > miss0) { printf("    [derivation] %s: %ld facts MISSING in its derivation\n", name, missingWritten - miss0); fflush(stdout); }
   term(ty); if (value) term(value);
   Str b; str_init(&b);
@@ -1016,6 +1046,8 @@ static void forgetFacts(void) {
   extern void tc_inferForget(void); tc_inferForget();
   im_clear(&pathM); npathE = 0;
 }
+/* a declaration refused as circular is checked once more with no fact from before it: one of them can rest on a later theorem */
+void derivation_forgetFacts(void) { forgetFacts(); }
 static void deferDrop(void); static bool defOn = false;
 void derivation_switch(const char *path) {
   if (!derivation_on) { derivation_open(path); return; }

@@ -11,12 +11,16 @@
                        Sem_Cert.tsize counts them, proofs 0) and as graphs
    OUTPREFIX.rule.tsv  per module and rule: how many facts
    OUTPREFIX.gap.tsv   the facts behind the counts (at most 40 of a kind in a module)
-   OUTPREFIX.const.tsv with CONSTS=1: per module, the constants its derivation names (Semantic/sem_derivs.py) */
+   OUTPREFIX.wrong.tsv what makes a derivation useless though each step has its reason: a declaration that rests on itself or on a
+                       later one of its module (a circle), a structure without its constructor (Semantic/sem_derivs.py)
+   OUTPREFIX.const.tsv with CONSTS=1: per module, the constants its derivation names, and the theorems on which its rule nat
+                       rests, which it does not name (Semantic/sem_derivs.py) */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include "natops.h"
 
 typedef uint32_t u32; typedef uint64_t u64;
 static unsigned char *B; static size_t N;
@@ -28,7 +32,7 @@ static u32 *own;      /* the first typing by a rule other than infer, inferu, co
 static u32 *okat;     /* infer_struct known to go through for the term, from this fact on */
 /* facts: 1.. */
 static unsigned char *fk; static unsigned short *fr; static u32 *fl, *frh; static u64 *fp; static size_t nf, capf;
-static int64_t *pool; static size_t npool, cappool;   /* np, then the premises (negative: refl) */
+static int64_t *pool; static size_t npool, cappool;   /* np, then the premises (negative: refl), then how many aux terms, and these */
 /* constants' names by term */
 static char **cname; static size_t ncname, capc;
 static char *rules[1024]; static int nrules;
@@ -166,6 +170,80 @@ static const char *const tyrules[] = {"var", "sort", "const", "lit", "app", "lam
 
 typedef struct { char *s; size_t n; } Line;
 
+/* ---- the order: each declaration has its place (SEQ), and all that its facts and terms rest on must come before it. For a term and for a
+   fact: the one of the module's declarations with the last place that it names, itself or by what it is made of or rests on (0: none).
+   A constant of another module is not looked at here: that its module is an earlier one shows in OUTPREFIX.const.tsv */
+typedef struct { char *name, *kind; long seq; u32 ty, v; char *roots; size_t line; } Dcl;
+static int cmpd(const void *a, const void *b) { return strcmp(((const Dcl *)a)->name, ((const Dcl *)b)->name); }
+static Dcl *dc; static size_t ndc, capdc;
+static u32 dclOf(const char *c) { Dcl k = {.name = (char *)c}, *r = bsearch(&k, dc, ndc, sizeof *dc, cmpd); return r ? (u32)(r - dc) + 1 : 0; }
+static u32 later(u32 a, u32 b) { return !a ? b : !b ? a : dc[a - 1].seq >= dc[b - 1].seq ? a : b; }
+static const char **natThms(const char *op) { for (int k = 0; natop_table[k].op; k++) if (!strcmp(natop_table[k].op, op)) return natop_table[k].thms; return NULL; }
+/* a quoted name, its escapes taken off, in place; what comes after it */
+static char *quoted(char *s, char **name) {
+  char *w = ++s; *name = w; while (*s && *s != '"') { if (*s == '\\' && s[1]) s++; *w++ = *s++; }
+  char *e = *s ? s + 1 : s; *w = 0; return e;
+}
+static bool declLine(char *s, Dcl *d) {   /* (d "name" kind ("u" ..) ty [value] (roots) seq) */
+  s = strchr(s, '"'); if (!s) return false;
+  s = quoted(s, &d->name); while (*s == ' ') s++; d->kind = s; while (*s && *s != ' ') s++; if (!*s) return false; *s++ = 0;
+  if (*s++ != '(') return false;
+  while (*s && *s != ')') { if (*s == '"') { char *x; s = quoted(s, &x); } else s++; }
+  if (!*s) return false;
+  d->ty = strtoul(s + 1, &s, 10); d->v = 0; while (*s == ' ') s++; if (*s >= '0' && *s <= '9') d->v = strtoul(s, &s, 10);
+  d->roots = strchr(s, '('); s = d->roots ? strchr(d->roots, ')') : NULL; if (!s) return false;
+  *s = 0; d->seq = strtol(s + 1, NULL, 10); return true;
+}
+static u32 *tw, *fw, *fo; static size_t captw, capfw;   /* fo: the fact that brings it, or that names a term that does */
+static void order(FILE *o, const char *mod, Line *dl, size_t nd, Line *il, size_t ni) {
+  ndc = 0;
+  for (size_t k = 0; k < nd; k++) {
+    if (ndc == capdc) { capdc = capdc ? 2 * capdc : 1024; dc = xr(dc, capdc * sizeof *dc); }
+    char *s = strdup(dl[k].s); dc[ndc].line = k;
+    if (declLine(s, &dc[ndc])) ndc++; else fprintf(o, "%s\t\ta declaration that is not read: %.200s\n", mod, dl[k].s);
+  }
+  qsort(dc, ndc, sizeof *dc, cmpd);
+  if (captw < capt) { tw = xr(tw, 4 * capt); captw = capt; }
+  if (capfw < capf) { fw = xr(fw, 4 * capf); fo = xr(fo, 4 * capf); capfw = capf; }
+  for (size_t t = 1; t <= nt; t++) switch (tk[t]) {
+    case CONST: tw[t] = dclOf(cname[ta[t]]); break;
+    case VAR: case PROJ: tw[t] = tw[ta[t]]; break;
+    case VARV: case APP: case LAM: case PI: case LET: tw[t] = later(tw[ta[t]], tw[tb[t]]); break;
+    default: tw[t] = 0;
+  }
+  for (size_t i = 1; i <= nf; i++) {
+    u32 w = later(tw[fl[i]], tw[frh[i]]), by = (u32)i; u64 q = fp[i]; int64_t n = pool[q++];
+    const char *r = rules[fr[i]] ? rules[fr[i]] : "";
+    if (!strcmp(r, "nat")) { const char **ts = natThms(constname(head(fl[i]))); for (; ts && *ts; ts++) { char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); w = later(w, dclOf(b)); } }
+    u64 a = q + n; int64_t m = pool[a++]; while (m--) w = later(w, tw[pool[a++]]);
+    for (; n--; q++) { u32 x = pool[q] > 0 ? fw[pool[q]] : tw[-pool[q]]; if (x && (!w || dc[x - 1].seq > dc[w - 1].seq)) { w = x; if (pool[q] > 0) by = fo[pool[q]]; } }
+    fw[i] = w; fo[i] = by;
+  }
+  for (size_t k = 0; k < ndc; k++) {
+    Dcl *d = &dc[k]; u32 w = later(tw[d->ty], d->v ? tw[d->v] : 0), by = 0;
+    for (char *s = d->roots; *s; ) {
+      if (*s == '=') { w = later(w, tw[strtoul(s + 1, &s, 10)]); continue; }
+      if (*s < '0' || *s > '9') { s++; continue; }
+      u32 i = strtoul(s, &s, 10), x = fw[i]; if (x && (!w || dc[x - 1].seq > dc[w - 1].seq)) { w = x; by = fo[i]; }
+    }
+    if (!w || dc[w - 1].seq < d->seq) continue;
+    fprintf(o, "%s\t%s\tcircular: it rests on %s, which %s", mod, d->name, dc[w - 1].name, dc[w - 1].seq == d->seq ? "is itself" : "comes after it");
+    if (by) { fprintf(o, " (fact %u, rule %s", by, rules[fr[by]] ? rules[fr[by]] : "?"); if (tk[head(fl[by])] == CONST) fprintf(o, " of %s", constname(head(fl[by]))); fprintf(o, ")"); }
+    fputc('\n', o);
+  }
+  /* (i "S" ind NP NI ("c" ...) REC): the model makes a structure's value from its constructor's type. The constructors of the types that it
+     has itself (more than one, or indices, or recursive) can be left out if nothing names them */
+  for (size_t k = 0; k < ni; k++) {
+    char *s = strchr(il[k].s, '"'), *name, *c; if (!s) continue;
+    s = quoted(s, &name); while (*s == ' ') s++; if (strncmp(s, "ind ", 4)) continue;
+    s += 4; strtol(s, &s, 10); long idx = strtol(s, &s, 10); s = strchr(s, '('); if (!s) continue;
+    char *cs[2] = {NULL, NULL}; int n = 0; s++;
+    while (*s && *s != ')') { if (*s == '"') { s = quoted(s, &c); if (n < 2) cs[n] = c; n++; } else s++; }
+    long rec = *s ? strtol(s + 1, NULL, 10) : 0;
+    if (n == 1 && idx == 0 && rec == 0 && !dclOf(cs[0])) fprintf(o, "%s\t%s\ta structure without its constructor %s\n", mod, name, cs[0]);
+  }
+}
+
 static char **tgt; static int ntgt; static int *tcnt;
 static int cmps(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 static int target(const char *s) { char **r = bsearch(&s, tgt, ntgt, sizeof *tgt, cmps); return r ? (int)(r - tgt) : -1; }
@@ -196,15 +274,16 @@ int main(int argc, char **argv) {
     snprintf(l, sizeof l, "%s.use.tsv", argv[1]); uo = fopen(l, "wb"); if (!uo) { perror(l); return 1; } argc = 3;
   }
   if (argc != 3) { fprintf(stderr, "scan OUTPREFIX LIST\n"); return 2; }
-  char path[4096], fn[4200]; FILE *o[4]; const char *sfx[4] = {"mod", "decl", "rule", "gap"};
+  char path[4096], fn[4200]; FILE *o[5]; const char *sfx[5] = {"mod", "decl", "rule", "gap", "wrong"};
   /* with NAMES or CONSTS only that table is written: the others may be there from the scan before; a bad file is named on stderr */
-  bool all = !uo && !getenv("CONSTS"); for (int k = 0; k < 4; k++) o[k] = stderr;
-  if (all) for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
+  bool all = !uo && !getenv("CONSTS"); for (int k = 0; k < 5; k++) o[k] = stderr;
+  if (all) for (int k = 0; k < 5; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
   if (all) {
   fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\n");
   fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\tlocal_defs\tshared_size\n");
   fprintf(o[2], "module\tkind\trule\tcount\n");
   fprintf(o[3], "module\twhat\tfact\tterm\tdetail\n");
+  fprintf(o[4], "module\tdecl\twhat\n");
   }
   FILE *co = NULL; if (getenv("CONSTS")) { snprintf(fn, sizeof fn, "%s.const.tsv", argv[1]); co = fopen(fn, "wb"); if (!co) { perror(fn); return 1; } }
   FILE *lst = fopen(argv[2], "rb"); if (!lst) { perror(argv[2]); return 1; }
@@ -217,13 +296,15 @@ int main(int argc, char **argv) {
     char *x = strstr(mod, ".deriv"); if (x) *x = 0; x = strstr(mod, ".impl"); if (x && !x[5]) *x = 0;
     if (N < 6 || memcmp(B, "\xFFMLCB3", 6)) { fprintf(stderr, "not MLCB3: %s\n", path); fprintf(o[0], "%s\tnot MLCB3\n", mod); continue; }
     nt = nf = npool = 0; for (size_t k = 0; k < ncname; k++) free(cname[k]); ncname = 0; nrules = 0; memset(rules, 0, sizeof rules); rinfer = rinferu = rconv = rtyconv = -1;
-    Line *dl = NULL; size_t nd = 0, cd = 0; int bad = 0;
+    Line *dl = NULL, *il = NULL; size_t nd = 0, cd = 0, ni = 0, ci = 0; int bad = 0;
     size_t p = 0;
     while (p < N) {
       unsigned char t = B[p++];
       if (t == 0xFF) p += 5;
       else if (t == 1) { u64 c = rv(&p), n = rv(&p); if (c >= 1024) { bad = 1; break; } rules[c] = xr(NULL, n + 1); memcpy(rules[c], B + p, n); rules[c][n] = 0; p += n; if ((int)c >= nrules) nrules = c + 1; }
-      else if (t == 2) { u64 n = rv(&p); if (n > 3 && B[p] == '(' && B[p + 1] == 'd') { if (nd == cd) { cd = cd ? 2 * cd : 1024; dl = xr(dl, cd * sizeof *dl); } dl[nd].s = xr(NULL, n + 1); memcpy(dl[nd].s, B + p, n); dl[nd].s[n] = 0; dl[nd++].n = n; } p += n; }
+      else if (t == 2) { u64 n = rv(&p); if (n > 3 && B[p] == '(' && B[p + 1] == 'd') { if (nd == cd) { cd = cd ? 2 * cd : 1024; dl = xr(dl, cd * sizeof *dl); } dl[nd].s = xr(NULL, n + 1); memcpy(dl[nd].s, B + p, n); dl[nd].s[n] = 0; dl[nd++].n = n; }
+        else if (all && n > 3 && B[p] == '(' && B[p + 1] == 'i') { if (ni == ci) { ci = ci ? 2 * ci : 256; il = xr(il, ci * sizeof *il); } il[ni].s = xr(NULL, n + 1); memcpy(il[ni].s, B + p, n); il[ni].s[n] = 0; il[ni++].n = n; }
+        p += n; }
       else if (t == 0x20) { u64 d = rv(&p); tproof[nt - d] = 1; }
       else if (t == 0x21) { rv(&p); }
       else if (t >= 16 && t <= 25) {
@@ -243,11 +324,17 @@ int main(int argc, char **argv) {
         u64 n = rv(&p); if (npool + n + 1 > cappool) { cappool = cappool ? 2 * cappool + n : (1 << 20) + n; pool = xr(pool, 8 * cappool); }
         fp[i] = npool; pool[npool++] = n;
         while (n--) { u64 d = rv(&p); if (!d) { int64_t e = rz(&p); pool[npool++] = -((int64_t)fl[i] + e); } else pool[npool++] = (int64_t)i - (int64_t)d; }
-        n = rv(&p); while (n--) rz(&p); n = rv(&p); while (n--) rz(&p);
+        n = rv(&p); if (npool + n + 1 > cappool) { cappool = 2 * cappool + n; pool = xr(pool, 8 * cappool); }
+        pool[npool++] = n; while (n--) pool[npool++] = (int64_t)fl[i] + rz(&p);
+        n = rv(&p); while (n--) rz(&p);
       }
       else { fprintf(stderr, "%s: unknown record %d at %zu\n", mod, t, p - 1); bad = 1; break; }
     }
     if (bad) { fprintf(o[0], "%s\tbad\n", mod); continue; }
+    if (co) for (int k = 0; natop_table[k].op; k++) {
+      bool used = false; for (u32 i = 1; i <= nf && !used; i++) used = rules[fr[i]] && !strcmp(rules[fr[i]], "nat") && !strcmp(constname(head(fl[i])), natop_table[k].op);
+      if (used) for (const char **ts = natop_table[k].thms; *ts; ts++) fprintf(co, "%s\tImplAux.NatOp.%s\n", mod, *ts);
+    }
     if (co) { qsort(cname, ncname, sizeof *cname, cmps); for (size_t k = 0; k < ncname; k++) if (!k || strcmp(cname[k], cname[k - 1])) fprintf(co, "%s\t%s\n", mod, cname[k]); for (size_t k = 0; k < nd; k++) free(dl[k].s); free(dl); for (int c = 0; c < nrules; c++) free(rules[c]); continue; }
     if (uo) {
       int any = 0, rc = -1; tof = xr(tof, (ncname + 1) * sizeof *tof);
@@ -276,6 +363,7 @@ int main(int argc, char **argv) {
     for (int c = 0; c < nrules; c++) if (rules[c]) { if (!strcmp(rules[c], "infer")) rinfer = c; if (!strcmp(rules[c], "inferu")) rinferu = c;
       if (!strcmp(rules[c], "conv")) rconv = c; if (!strcmp(rules[c], "tyconv")) rtyconv = c; }
     for (int c = 0; c < nrules; c++) if (!rules[c]) rules[c] = strdup("");
+    order(o[4], mod, dl, nd, il, ni); for (size_t k = 0; k < ni; k++) free(il[k].s); free(il);
     sizes();
     static u64 cnt[2][1024]; memset(cnt, 0, sizeof cnt);
     for (u32 i = 1; i <= nf; i++) { cnt[fk[i]][fr[i]]++;
@@ -314,7 +402,7 @@ int main(int argc, char **argv) {
       (unsigned long long)g, (unsigned long long)gi, (unsigned long long)gn, (unsigned long long)gr, (unsigned long long)gm, (unsigned long long)gl);
     for (int k = 0; k < 2; k++) for (int c = 0; c < nrules; c++) if (cnt[k][c]) fprintf(o[2], "%s\t%s\t%s\t%llu\n", mod, k ? "e" : "y", rules[c], (unsigned long long)cnt[k][c]);
     for (int c = 0; c < nrules; c++) free(rules[c]);
-    for (int k = 0; k < 4; k++) fflush(o[k]);
+    for (int k = 0; k < 5; k++) fflush(o[k]);
   }
   return 0;
 }

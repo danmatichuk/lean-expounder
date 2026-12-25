@@ -792,6 +792,14 @@ static void needAll(Nd *d) {
       im_update(&nee.iota, (uint64_t)c, (uint64_t)i);
     }
   } }
+  /* a type whose constructors a level file has left out (nothing used them) is on its own: not of one block with the next type */
+  for (int i = 0; i < nee.n; i++) {
+    NeedDecl *x = &nee.v[i]; bool all = true; if (x->d.kind != ND_IND) continue;
+    for (int q = 0; q < x->d.nlist; q++) all &= im_find(&nee.of, (uint64_t)needConst(x->d.list[q]), NULL);
+    if (all) continue;
+    int u = x->unit; if (u != i) raise_fail("EXPOUND_THEOREMS: a type without its constructors within a block of types");
+    for (int q = i + 1; q < nee.n && nee.v[q].unit == u; q++) nee.v[q].unit = i + 1;
+  }
   nee.seen = xcalloc(d->nexprs ? d->nexprs : 1, 1); nee.decls = xcalloc((size_t)(d->ndecls ? d->ndecls : 1), 1);
   if (*r == '@') {
     FILE *in = fopen(r + 1, "rb"); char *b = xmalloc(1 << 16); if (!in) { snprintf(b, 700, "EXPOUND_THEOREMS: cannot read %.500s", r + 1); raise_fail(b); }

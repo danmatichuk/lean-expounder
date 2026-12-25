@@ -38,6 +38,7 @@ _Noreturn void errf(const char *fmt, ...) {
 _Noreturn void raise_unknown(int c) { g_exconst = c; throw_ex(EX_UNKNOWN); }
 _Noreturn void raise_timeout(void) { throw_ex(EX_TIMEOUT); }
 _Noreturn void raise_subscript(void) { throw_ex(EX_SUBSCRIPT); }
+_Noreturn void raise_type(const char *msg) { setmsg(msg); throw_ex(EX_TYPE); }
 _Noreturn void raise_fail(const char *msg) { setmsg(msg); throw_ex(EX_FAIL); }
 _Noreturn void fatal(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt); fprintf(stdout, "fatal: "); vfprintf(stdout, fmt, ap); va_end(ap);

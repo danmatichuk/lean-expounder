@@ -38,6 +38,11 @@ needs no file but the derivation:
 - a constructor: its type `S`, the parameters of `S`, and how many fields follow them;
 - a recursor: how many parameters, indices, motives and minor premises, and whether it reduces on any proof (`K`, 1 or 0).
 
+What a declaration's facts and terms rest on must come before it in this order, or its proof could be a circle. That includes what a
+rule rests on without naming it: `nat`, on the theorems `ImplAux.NatOp.*` of its operation (`src/natops.h`). The program refuses such a
+declaration when it writes it ("circular: ..."), and a structure without its constructor; `src/scan.c` lists both for finished
+derivations (`PREFIX.wrong.tsv`), and `sem_derivs.py` stops at them.
+
 Like the rest of a derivation, this is a claim that the second checker has to compare with the types. Derivations written
 before December 2026 have no such records. The readers from before then ignore them in binary files and stop at them in text files.
 

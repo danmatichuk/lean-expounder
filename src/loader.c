@@ -785,6 +785,7 @@ typedef struct {
   bool retry;      /* checked again alone, after it was stopped at a limit (stoppedAtLimit) */
 } PJob;
 static PJob *pjobs = NULL; static int npj = 0, cappj = 0;
+extern TLS long tc_proofSeq;   /* the place of the theorem whose proof is checked: its statement is there already (tc.c) */
 static void queueProof(const char *name, int *lps, int nlps, Term *t, int vi) {
   if (npj == cappj) { cappj = cappj ? 2 * cappj : 256; pjobs = xrealloc(pjobs, cappj * sizeof(PJob)); }
   PJob *j = &pjobs[npj++]; memset(j, 0, sizeof *j);
@@ -1213,15 +1214,15 @@ static OutKind body(DeclCtx *c) {
           if (lv_isZero(levelAt(f, e->a))) res = O_NOPROOF;
           else { free(g_exmsg); g_exmsg = xstrdup("proof does not prove the statement"); res = O_FAILED; }
         } else {
-          cfg.inProof = true;
+          cfg.inProof = true; tc_proofSeq = lookup(name_intern(c->name))->seq;
           Handler h2; bool okp = false;
           if (TRY(h2)) {
             Term *value = conv(f, vi, NULL);
             okp = subtypeT(tyOf(value), t);
             if (okp) derivationValue(c->name, "thm", c->lps, c->nlps, t, value);
             try_pop(&h2);
-          } else { cfg.inProof = false; rethrow(); }
-          cfg.inProof = false;
+          } else { cfg.inProof = false; tc_proofSeq = 0; rethrow(); }
+          cfg.inProof = false; tc_proofSeq = 0;
           if (okp) res = O_OK;
           else { free(g_exmsg); g_exmsg = xstrdup("proof does not prove the statement"); res = O_FAILED; }
         }
@@ -1354,6 +1355,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   if (out == O_QUEUED) { stage_setSelf(-1); g_has_deadline = false; return; }
   if (out == O_FAILED) {
     char *m = xstrdup(g_exmsg ? g_exmsg : "");
+    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0; tc_declReset();
     OutKind o2 = attempt(c, idxs, nidx);
@@ -1404,6 +1406,7 @@ static void proofCheck(File *f, PJob *j) {
   g_deadline = t0 + (more ? cfg.againTime : cfg.declTime); g_has_deadline = true; cfg.declNodes = 0; tc_declReset(); tc_implDecl = strncmp(j->name, "Impl.", 5) == 0 || strncmp(j->name, "ImplAux.", 8) == 0;
   free(j->msg); j->msg = NULL; j->fatal = false;
   stage_setSelf(stageOf(j->name));
+  { CDecl *self = lookup(name_intern(j->name)); tc_proofSeq = self ? self->seq : 0; }
   Handler h;
   if (TRY(h)) {
     cfg.inProof = true;
@@ -1429,6 +1432,7 @@ static void proofCheck(File *f, PJob *j) {
   g_has_deadline = false;
   cfg.nodeLimit = nodeLimit0;
   j->dt = now_sec() - t0;
+  tc_proofSeq = 0;
 }
 
 /* a worker: its file of records (one for its life, emptied when a batch it begins is the first
@@ -1604,6 +1608,7 @@ static void runProofsSync(File *f) {
     if (j->out != O_FAILED) continue;
     /* checked again, as run does, the caches dropped */
     char *m = j->msg ? xstrdup(j->msg) : xstrdup("");
+    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     proofCheck(f, j);
     if (j->fatal) { if (fatalK < 0) fatalK = k; free(m); continue; }
@@ -2178,6 +2183,14 @@ void load_module(const char *path, const char *modName) {
     char msg[4096]; snprintf(msg, sizeof msg, "unknown constant %s", name_str(pending[k].c));
     addResult(pending[k].name, O_FAILED, msg, 0.0);
     free(pending[k].name);
+  }
+  /* a structure without its constructor (a level file leaves out what nothing uses): Lean needs none, but the second checker makes the
+     structure's value from the constructor's type */
+  for (int k = 0; derivation_on && !g_trustModule && k < g_nresults; k++) {
+    Result *r = &g_results[k]; CDecl *d = r->kind == O_OK ? lookup(name_intern(r->name)) : NULL;
+    if (!d || d->kind != C_IND || d->nctors != 1 || d->ni != 0 || d->isRec || lookup(d->ctors[0])) continue;
+    char msg[4096]; snprintf(msg, sizeof msg, "a structure without its constructor %s", name_str(d->ctors[0]));
+    r->kind = O_FAILED; r->msg = xstrdup(msg); printf("    %s: FAIL %s\n", r->name, msg);
   }
   npending = 0;
   free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);

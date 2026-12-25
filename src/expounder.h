@@ -41,6 +41,7 @@ _Noreturn void errf(const char *fmt, ...);
 _Noreturn void raise_unknown(int c);
 _Noreturn void raise_timeout(void);
 _Noreturn void raise_subscript(void);
+_Noreturn void raise_type(const char *msg);
 _Noreturn void raise_fail(const char *msg);
 _Noreturn void fatal(const char *fmt, ...);
 
@@ -260,6 +261,7 @@ void stage_finish(void);
 bool stage_check(int c, bool native); bool stage_native(int c);
 int stage_wanted(int **v);
 int stage_self(void);
+extern TLS long tc_proofSeq; bool tc_thmReady(int c); int tc_natOpSeq(int c, int *thm);
 void stage_setSelf(int c);
 int stage_thmName(int c);
 int stage_thm(int c);
@@ -311,6 +313,7 @@ void derivation_close(void);
 void derivation_partWait(void);   /* the derivations closed so far partitioned (EXPOUND_SCOPED=3) */
 void derivation_switch(const char *path);
 bool derivation_isDone(const char *name);
+void derivation_forgetFacts(void);
 extern long derivation_skipped;
 int derivation_refl(Term *t);
 int derivation_sym(int i);
