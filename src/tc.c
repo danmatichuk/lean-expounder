@@ -86,6 +86,19 @@ void addDecl(int c, CDecl *d) {
   stage_added(c, d);
 }
 
+/* the place of the theorem whose proof is checked, else 0. Its statement is there before the proof, and with threads the module's later
+   ones, with EXPOUND_OVERLAP also later modules' (body and proofCheck in loader.c). Its proof uses no rule that rests on itself or on a
+   later theorem: the operations on Nat literals (natOpReady), the equations of the implemented recursors (eqnRed), the theorems for two
+   levels of a constant (stage_levels). derivation_decl looks at the facts themselves, also those that were there before */
+TLS long tc_proofSeq = 0;
+bool tc_thmReady(int c) {
+  CDecl *d = lookup(c);
+#ifdef TEST_UNGUARDED   /* tests/circular.sh: the circles are made, to see that they are found */
+  return d != NULL;
+#endif
+  return d && (tc_proofSeq == 0 || d->seq < tc_proofSeq);
+}
+
 static int nNat, nZero, nSucc, nTrue, nFalse, nQuotMk;
 static int nAdd, nSub, nMul, nDiv, nMod, nGcd, nPow, nLand, nLor, nXor, nShl, nShr, nBeq, nBle;
 static int nOpBle, nOpBeq, nBleEq, nBeqEq;
@@ -1486,6 +1499,7 @@ static Term *eqnRed(Term *f, Term **args, int n) {
   Term *major = toRuleCtor(major0, rs, &chain);
   if (!major) return NULL;
   EqRule *rule = ruleAt(rs, major);
+  if (!tc_thmReady(rule->thm)) return NULL;
   size_t m = smark();
   Spine ms = spine(major);
   Term *res = NULL;
@@ -1612,39 +1626,13 @@ static long log2z(const mpz_t x) { return mpz_sgn(x) <= 0 ? 0 : (long)mpz_sizein
 /* in derivation mode, an operation is computed on literals only once the theorems of
    ImplAux.NatOp that determine it (and the operations it is made of) are checked: the
    derivation's fact is proved from them (Sem_Cert natop_*); the others go by definitions */
+#include "natops.h"
 static const char **natOpThms(int c) {
-  static const char *add[] = {"add_zero", "add_succ", NULL};
-  static const char *mul[] = {"add_zero", "add_succ", "mul_zero", "mul_succ", NULL};
-  static const char *sub[] = {"pred_zero", "pred_succ", "sub_zero", "sub_succ", NULL};
-  static const char *pow[] = {"add_zero", "add_succ", "mul_zero", "mul_succ", "pow_zero", "pow_succ", NULL};
-  static const char *ble[] = {"ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
-  static const char *beq[] = {"beq_zz", "beq_zs", "beq_sz", "beq_ss", NULL};
-  /* div and mod by natop_divmod: with add, mul and ble */
-  static const char *divmod[] = {"div_zero", "div_mod", "mod_lt", "add_zero", "add_succ", "mul_zero", "mul_succ",
-                                 "ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
-  /* the bitwise operations by their halves (natop_land and the like): with add, mul, div, mod and beq,
-     lor and xor with sub too; the shifts with mul, or div; gcd by Euclid's step, with mod */
-  static const char *land[] = {"land_zl", "land_sz", "land_ss", "add_zero", "add_succ", "mul_zero", "mul_succ",
-                               "div_zero", "div_mod", "mod_lt", "ble_zz", "ble_zs", "ble_sz", "ble_ss",
-                               "beq_zz", "beq_zs", "beq_sz", "beq_ss", NULL};
-  static const char *lor[] = {"lor_zl", "lor_sz", "lor_ss", "add_zero", "add_succ", "mul_zero", "mul_succ",
-                              "pred_zero", "pred_succ", "sub_zero", "sub_succ",
-                              "div_zero", "div_mod", "mod_lt", "ble_zz", "ble_zs", "ble_sz", "ble_ss",
-                              "beq_zz", "beq_zs", "beq_sz", "beq_ss", NULL};
-  static const char *xor[] = {"xor_zl", "xor_sz", "xor_ss", "add_zero", "add_succ", "mul_zero", "mul_succ",
-                              "pred_zero", "pred_succ", "sub_zero", "sub_succ",
-                              "div_zero", "div_mod", "mod_lt", "ble_zz", "ble_zs", "ble_sz", "ble_ss",
-                              "beq_zz", "beq_zs", "beq_sz", "beq_ss", NULL};
-  static const char *shl[] = {"shl_zero", "shl_succ", "add_zero", "add_succ", "mul_zero", "mul_succ", NULL};
-  static const char *shr[] = {"shr_zero", "shr_succ", "div_zero", "div_mod", "mod_lt", "add_zero", "add_succ",
-                              "mul_zero", "mul_succ", "ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
-  static const char *gcd[] = {"gcd_zero", "gcd_succ", "div_zero", "div_mod", "mod_lt", "add_zero", "add_succ",
-                              "mul_zero", "mul_succ", "ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
   static const char *none[] = {NULL};
-  const char **ts = c == nSucc ? none : c == nAdd ? add : c == nMul ? mul : c == nSub ? sub :
-                    c == nPow ? pow : c == nOpBle ? ble : c == nOpBeq ? beq : c == nDiv || c == nMod ? divmod :
-                    c == nLand ? land : c == nLor ? lor : c == nXor ? xor : c == nShl ? shl : c == nShr ? shr :
-                    c == nGcd ? gcd : NULL;
+  const char **ts = c == nSucc ? none : c == nAdd ? natop_add : c == nMul ? natop_mul : c == nSub ? natop_sub :
+                    c == nPow ? natop_pow : c == nOpBle ? natop_ble : c == nOpBeq ? natop_beq : c == nDiv || c == nMod ? natop_divmod :
+                    c == nLand ? natop_land : c == nLor ? natop_lor : c == nXor ? natop_xor : c == nShl ? natop_shl : c == nShr ? natop_shr :
+                    c == nGcd ? natop_gcd : NULL;
   return ts;
 }
 /* the theorems that a constant's operation on literals rests on, for the choice of what is checked (EXPOUND_THEOREMS) */
@@ -1652,16 +1640,21 @@ void tc_natOpNeeds(int c, void (*f)(int)) {
   const char **ts = natOpThms(c); if (c == nBle || c == nBeq) f(c == nBle ? nBleEq : nBeqEq);
   for (; ts && *ts; ts++) { char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); f(name_intern(b)); }
 }
-/* the place of the theorem whose proof is checked (its statement, and with threads the module's later ones, are there before the proof
-   (decl1 and proofCheck in loader.c), else 0: its proof uses no rule that rests on itself or on a later theorem */
-TLS long tc_proofSeq = 0;
-static bool thmReady(int c) { CDecl *d = lookup(c); return d && (tc_proofSeq == 0 || d->seq < tc_proofSeq); }
+/* the last place among the theorems on which the rule nat rests for the operation c, which theorem it is; INT_MAX: one is not there */
+int tc_natOpSeq(int c, int *thm) {
+  const char **ts = natOpThms(c); int r = 0; *thm = -1;
+  for (; ts && *ts; ts++) {
+    char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); int n = name_intern(b); CDecl *d = lookup(n);
+    int q = d ? (int)d->seq : INT_MAX; if (q > r) { r = q; *thm = n; }
+  }
+  return r;
+}
 static bool natOpReady(int c) {
   const char **ts = natOpThms(c);
   if (!ts) return false;
   for (; *ts; ts++) {
     char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts);
-    if (!thmReady(name_intern(b))) return false;
+    if (!tc_thmReady(name_intern(b))) return false;
   }
   return true;
 }
@@ -1785,7 +1778,7 @@ static Term *boolOpByEq(Term *t) {
     mpz_t x; mpz_init(x);
     bool lits = natValue(s.args[0], x) && natValue(s.args[1], x);
     mpz_clear(x);
-    if (lits && thmReady(thm) && natOpReady(s.h->x == nBle ? nOpBle : nOpBeq)) {
+    if (lits && tc_thmReady(thm) && natOpReady(s.h->x == nBle ? nOpBle : nOpBeq)) {
       Term *thmC = mkConst(thm, ll_empty);
       Term *T = tyOf(thmC);
       for (int k = 0; k < 2 && T; k++) T = T->kind == K_PI ? inst1(T->u.c.b, T->u.c.a, s.args[k]) : NULL;

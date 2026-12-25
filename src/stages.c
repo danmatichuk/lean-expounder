@@ -339,6 +339,7 @@ int stage_levels(int c, int n, LevelList *a, LevelList *b) {
   if (!d || n < d->cumArity || d->kind == C_THM || (d->kind == C_AX && strcmp(name_str(c), "Classical.choice") != 0)) return 0;
   for (int i = 0; i < a->n; i++) if (!(i < d->cumN && d->cum[i]) && !lv_eq(a->l[i], b->l[i])) return 0;
   if (c == curSelf) return d->kind == C_DEF || d->kind == C_OPQ ? 0 : 2;
+  if (d->stageAr && !tc_thmReady(d->stageThm - 1)) return 0;
   if (d->stageAr) {   /* its theorem is there: it must fit, else the constant is compared by its value */
     int m = 0; for (int i = 0; i < d->nlps; i++) if (i < d->cumN && d->cum[i]) m++;
     return n >= d->stageAr - 1 && lookup(d->stageThm - 1)->nlps == d->nlps + m;

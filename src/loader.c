@@ -1354,6 +1354,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   if (out == O_QUEUED) { stage_setSelf(-1); g_has_deadline = false; return; }
   if (out == O_FAILED) {
     char *m = xstrdup(g_exmsg ? g_exmsg : "");
+    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0; tc_declReset();
     OutKind o2 = attempt(c, idxs, nidx);
@@ -1606,6 +1607,7 @@ static void runProofsSync(File *f) {
     if (j->out != O_FAILED) continue;
     /* checked again, as run does, the caches dropped */
     char *m = j->msg ? xstrdup(j->msg) : xstrdup("");
+    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     proofCheck(f, j);
     if (j->fatal) { if (fatalK < 0) fatalK = k; free(m); continue; }
@@ -2180,6 +2182,14 @@ void load_module(const char *path, const char *modName) {
     char msg[4096]; snprintf(msg, sizeof msg, "unknown constant %s", name_str(pending[k].c));
     addResult(pending[k].name, O_FAILED, msg, 0.0);
     free(pending[k].name);
+  }
+  /* a structure without its constructor (a level file leaves out what nothing uses): Lean needs none, but the second checker makes the
+     structure's value from the constructor's type */
+  for (int k = 0; derivation_on && !g_trustModule && k < g_nresults; k++) {
+    Result *r = &g_results[k]; CDecl *d = r->kind == O_OK ? lookup(name_intern(r->name)) : NULL;
+    if (!d || d->kind != C_IND || d->nctors != 1 || d->ni != 0 || d->isRec || lookup(d->ctors[0])) continue;
+    char msg[4096]; snprintf(msg, sizeof msg, "a structure without its constructor %s", name_str(d->ctors[0]));
+    r->kind = O_FAILED; r->msg = xstrdup(msg); printf("    %s: FAIL %s\n", r->name, msg);
   }
   npending = 0;
   free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);
