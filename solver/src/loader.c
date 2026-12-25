@@ -483,22 +483,24 @@ static Term *implProj(int s, int i, Term *x) {
   for (Term *h; (h = headOf(ty))->kind != K_CONST || h->x != s; ) { Term *w = whnfCore(ty); if (w == ty && !(w = tc_unfold(ty))) return NULL; ty = w; }
   if (!isProp(ty)) return NULL;
   size_t m = smark(); Spine sp = spine(ty); Term *res = NULL;
+  /* Lean's levels of S: its seed parameters are not those of its constructor, recursor and functions. cConst writes the heights into ls */
+  int nl0 = sp.h->u.ls->n - (g_given ? 0 : sd->nseeds); Level **ls = salloc((size_t)(nl0 + 1) * sizeof(Level *));
+#define LS(at) for (int k_ = 0; k_ < nl0; k_++) ls[(at) + k_] = g_given ? sp.h->u.ls->l[k_] : lv_lean(sp.h->u.ls->l[k_])
 #define APP(f_, a_) cApp(f_, a_)
   int fn = nd_decl(implNd, "Impl.", s) ? nd_projFn(implNd, s, i) : -1;
   if (fn >= 0) {
-    declOf(fn); res = mkConst(fn, sp.h->u.ls);
+    if (!declOf(fn)->nseeds && !sd->nseeds) res = mkConst(fn, sp.h->u.ls); else { LS(0); res = cConst(fn, ls, nl0); }
     for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
     res = APP(res, x); srelease(m); return res;
   }
   int ctor = nd_constName(implNd, d->list[0]); NdDecl *cd = nd_decl(implNd, "", ctor);
   Str b; str_init(&b); str_addf(&b, "%s.rec", name_str(s)); int rec = name_intern(b.s); str_free(&b);
   if (!cd || sp.n != d->np || i >= cd->nf) { srelease(m); return NULL; }
-  CDecl *rd = declOf(rec); declOf(ctor);
-  Term *t = constType(ctor, sp.h->u.ls);
+  CDecl *rd = declOf(rec); bool same = sd->kind == C_IND || (!declOf(ctor)->nseeds && !sd->nseeds); declOf(ctor);
+  if (!same) LS(0);
+  Term *t = same ? constType(ctor, sp.h->u.ls) : tyOf(cConst(ctor, ls, nl0));
   for (int k = 0; k < sp.n; k++) { t = whnf(t); if (t->kind != K_PI) { srelease(m); return NULL; } t = inst1(t->u.c.b, t->u.c.a, sp.args[k]); }
-  Level **ls = salloc((size_t)(sp.h->u.ls->n + 1) * sizeof(Level *)); int nl = 0;
-  if (rd->nlps == sp.h->u.ls->n + 1) ls[nl++] = lv_zero;
-  for (int k = 0; k < sp.h->u.ls->n; k++) ls[nl++] = g_given ? sp.h->u.ls->l[k] : lv_lean(sp.h->u.ls->l[k]);   /* cConst adds the heights */
+  int el = rd->nlps - (g_given ? 0 : rd->nseeds) == nl0 + 1;   /* a level for the motive */
   Term **fs = salloc((size_t)cd->nf * sizeof(Term *)); Term *u = t;
   for (int k = 0; k < cd->nf; k++) { u = whnf(u); if (u->kind != K_PI) { srelease(m); return NULL; } fs[k] = u->u.c.a; u = u->u.c.b; }
   for (int j = 0; j <= i; j++) {
@@ -508,11 +510,13 @@ static Term *implProj(int s, int i, Term *x) {
     Term *mot = mkLam(mkVar(id, ty, NULL), T), *min = fs[j];
     /* the types of its binders with their heads reduced, those of the motives as they are: as Lean's mkLambdaFVars does */
     for (int k = cd->nf - 1; k >= 0; k--) { Term *S = tc_headBeta(varTy(fs[k])), *w = S == varTy(fs[k]) ? fs[k] : mkVar(varId(fs[k]), S, NULL); min = mkLam(w, w == fs[k] ? min : inst1(min, fs[k], w)); }
-    res = cConst(rec, ls, nl); for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
+    if (el) ls[0] = lv_zero;
+    LS(el); res = cConst(rec, ls, nl0 + el); for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
     res = APP(APP(APP(res, mot), min), x);
     t = inst1(t->u.c.b, v, res);
   }
 #undef APP
+#undef LS
   srelease(m); return res;
 }
 static Term *conv1(File *f, int i, const Ctx *ctx) {
