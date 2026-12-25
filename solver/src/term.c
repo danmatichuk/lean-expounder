@@ -94,15 +94,19 @@ Fvs *fvs_remove(int32_t x, Fvs *a) {
 }
 
 /* ---------------- node tables ---------------- */
-typedef struct { Term **a; uint32_t cap; uint64_t cnt; } TTable;
+/* a slot: the node's address in the low 48 bits, the upper half of its hash above it, so that a search looks at a node
+   only if that agrees (a miss of the processor's cache otherwise) */
+typedef struct { uint64_t *a; uint32_t cap; uint64_t cnt; } TTable;
+#define TT_PTR(s) ((Term *)(uintptr_t)((s) & 0xffffffffffffULL))
+#define TT_SLOT(x) ((uint64_t)(uintptr_t)(x) | (uint64_t)((x)->hash >> 16) << 48)
 static TTable permT, envT, tempT;
-static void tt_init(TTable *t, uint32_t cap) { t->cap = cap; t->cnt = 0; t->a = xcalloc(cap, sizeof(Term *)); }
+static void tt_init(TTable *t, uint32_t cap) { t->cap = cap; t->cnt = 0; t->a = xcalloc(cap, sizeof(uint64_t)); }
 static void tt_insert(TTable *t, Term *x) {
   if ((t->cnt + 1) * 2 > t->cap) {
-    uint32_t oc = t->cap; Term **oa = t->a;
-    t->cap = oc * 2; t->a = xcalloc(t->cap, sizeof(Term *));
+    uint32_t oc = t->cap; uint64_t *oa = t->a;
+    t->cap = oc * 2; t->a = xcalloc(t->cap, sizeof(uint64_t));
     for (uint32_t j = 0; j < oc; j++) if (oa[j]) {
-      uint32_t i = oa[j]->hash & (t->cap - 1);
+      uint32_t i = TT_PTR(oa[j])->hash & (t->cap - 1);
       while (t->a[i]) i = (i + 1) & (t->cap - 1);
       t->a[i] = oa[j];
     }
@@ -110,7 +114,7 @@ static void tt_insert(TTable *t, Term *x) {
   }
   uint32_t i = x->hash & (t->cap - 1);
   while (t->a[i]) i = (i + 1) & (t->cap - 1);
-  t->a[i] = x; t->cnt++;
+  t->a[i] = TT_SLOT(x); t->cnt++;
 }
 
 uint64_t g_built = 0, g_found = 0;
@@ -219,11 +223,11 @@ static bool eqNode(const Term *n, const Term *m) {
   return false;
 }
 static Term *tt_find(const TTable *t, uint32_t h, const Term *n) {
-  uint32_t i = h & (t->cap - 1);
+  uint32_t i = h & (t->cap - 1); uint64_t tag = h >> 16;
   for (;;) {
-    Term *x = t->a[i];
-    if (!x) return NULL;
-    if (x->hash == h && eqNode(n, x)) return x;
+    uint64_t s = t->a[i];
+    if (!s) return NULL;
+    if (s >> 48 == tag) { Term *x = TT_PTR(s); if (x->hash == h && eqNode(n, x)) return x; }
     i = (i + 1) & (t->cap - 1);
   }
 }
@@ -402,20 +406,20 @@ void term_init(void) {
 /* x out of the table (linear probing: the entries after it move back) */
 static void tt_remove(TTable *t, Term *x) {
   uint32_t m = t->cap - 1, i = x->hash & m;
-  while (t->a[i] && t->a[i] != x) i = (i + 1) & m;
+  while (t->a[i] && TT_PTR(t->a[i]) != x) i = (i + 1) & m;
   if (!t->a[i]) return;
   t->cnt--;
   uint32_t j = i;
   for (;;) {
     j = (j + 1) & m;
-    Term *y = t->a[j];
+    Term *y = TT_PTR(t->a[j]);
     if (!y) break;
     uint32_t k = y->hash & m;
     /* y stays if its home k lies cyclically in (i, j] */
     if (i <= j ? (i < k && k <= j) : (i < k || k <= j)) continue;
-    t->a[i] = y; i = j;
+    t->a[i] = t->a[j]; i = j;
   }
-  t->a[i] = NULL;
+  t->a[i] = 0;
 }
 /* the end of a relevelling unit, after the temporary tier was dropped: the nodes in which the
    unit's unknowns occur leave the tables and go back to the pool. Nothing refers to them: the
@@ -436,7 +440,7 @@ void clearTemp(void) { if (cfg.keepTerms) return; free(tempT.a); tt_init(&tempT,
 void clearEnvGen(void) {
   free(envT.a); tt_init(&envT, 65536);
   for (uint32_t i = 0; i < permT.cap; i++) {
-    Term *t = permT.a[i];
+    Term *t = TT_PTR(permT.a[i]);
     if (t && t->ty && !isPerm(t->ty)) t->ty = NULL;
   }
   if (g_free_dropped) { free(tempT.a); tt_init(&tempT, 65536); freeGen(1); }
@@ -450,7 +454,7 @@ uint32_t nodeCounter(void) { return counter; }
 static int idCmp(const void *x, const void *y) { uint32_t a = (*(Term *const *)x)->id, b = (*(Term *const *)y)->id; return a < b ? -1 : a > b; }
 void renumberPerm(void) {
   size_t n = 0; Term **v = xmalloc((permT.cnt ? permT.cnt : 1) * sizeof(Term *));
-  for (uint32_t i = 0; i < permT.cap; i++) if (permT.a[i]) v[n++] = permT.a[i];
+  for (uint32_t i = 0; i < permT.cap; i++) if (permT.a[i]) v[n++] = TT_PTR(permT.a[i]);
   qsort(v, n, sizeof(Term *), idCmp);
   uint32_t cap = permT.cap;
   free(permT.a); tt_init(&permT, cap);
