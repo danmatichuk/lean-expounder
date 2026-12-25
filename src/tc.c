@@ -86,7 +86,7 @@ void addDecl(int c, CDecl *d) {
   stage_added(c, d);
 }
 
-static int nNat, nZero, nSucc, nTrue, nFalse, nQuotMk, nLog2;
+static int nNat, nZero, nSucc, nTrue, nFalse, nQuotMk;
 static int nAdd, nSub, nMul, nDiv, nMod, nGcd, nPow, nLand, nLor, nXor, nShl, nShr, nBeq, nBle;
 static int nOpBle, nOpBeq, nBleEq, nBeqEq;
 static Term *natConst = NULL;
@@ -268,7 +268,6 @@ void tc_init(void) {
   km_init(&instC, 4096); km_init(&instE, 4096);
   nNat = name_intern("Nat"); nZero = name_intern("Nat.zero"); nSucc = name_intern("Nat.succ");
   nTrue = name_intern("Bool.true"); nFalse = name_intern("Bool.false"); nQuotMk = name_intern("Quot.mk");
-  nLog2 = name_intern("Nat.log2");
   nAdd = name_intern("Nat.add"); nSub = name_intern("Nat.sub"); nMul = name_intern("Nat.mul"); nDiv = name_intern("Nat.div");
   nMod = name_intern("Nat.mod"); nGcd = name_intern("Nat.gcd"); nPow = name_intern("Nat.pow"); nLand = name_intern("Nat.land");
   nLor = name_intern("Nat.lor"); nXor = name_intern("Nat.xor"); nShl = name_intern("Nat.shiftLeft"); nShr = name_intern("Nat.shiftRight");
@@ -1678,7 +1677,6 @@ static Term *reduceNat0(Term *t) {
     mpz_t x, y, z; mpz_inits(x, y, z, NULL);
     if (s.n == 1) {
       if (c == nSucc) { if (natValue(s.args[0], x)) { mpz_add_ui(z, x, 1); r = mkLit(z); } }
-      else if (c == nLog2) { if (natValue(s.args[0], x)) { mpz_set_ui(z, mpz_sgn(x) <= 0 ? 0 : log2z(x)); r = mkLit(z); } }
     } else if (s.n == 2) {
       bool bin = c == nAdd || c == nSub || c == nMul || c == nDiv || c == nMod || c == nGcd || c == nPow ||
                  c == nLand || c == nLor || c == nXor || c == nShl || c == nShr || c == nOpBle || c == nOpBeq;

@@ -2,7 +2,7 @@
 
 Lean's elaborator produces proof terms; the expounder expounds them into derivations.
 
-It reads Lean 4 declarations exported as `.sexp` module files, type-checks them, and writes for each module
+It reads Lean 4 declarations, from Lean's own export (`.ndjson`) or as our `.sexp` module files, type-checks them, and writes for each module
 a **derivation**: a numbered sequence of steps, each with its rule, its conclusion and the earlier steps it
 rests on. A second checker can replay a derivation step by step without searching. [Leanabelle](https://github.com/danmatichuk/Leanabelle)
 does this in Isabelle.
@@ -18,7 +18,7 @@ Lean: it has no parser, elaborator or tactics.
 | `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`) |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build
@@ -31,7 +31,14 @@ Lean: it has no parser, elaborator or tactics.
     ./expounder.exe <list file>             # or EXPOUND_LIST=<list file>
 
 The list file has one module file per line, dependencies first. A line `statements <file>` loads a module
-with its theorems taken by their statements. Console lines (per declaration, TOTAL, `derivation: ...`), the TSV in
+with its theorems taken by their statements. A line `<file>.ndjson` is an export written by Lean's exporter (`leanexport`,
+format 3.1), and stands for all its modules; `<file>.ndjson#<module>` is one of them. The export does not say which module a
+declaration is of: that is read from `<file>.modules` beside it (a line `module <name>`, then a line for each declaration,
+a space before its name). Without that file the export is one module. An export can be given in place of the list.
+
+    ./expounder.exe --check <file>.ndjson     # exit code 0: accepted, 1: rejected, 2: not known (a limit, or not readable)
+
+Console lines (per declaration, TOTAL, `derivation: ...`), the TSV in
 `EXPOUND_OUT` (M/S/F/T lines) and the derivation format are as in the Standard ML version. `EXPOUND_DERIVATION_REUSE=1`
 extends a derivation: the run reads the existing derivation (`EXPOUND_DERIVATION_BASE`), writes
 `<derivation>.part`, and the part is appended when the run succeeds.

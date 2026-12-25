@@ -1,5 +1,6 @@
 /* Reading a module file and checking its declarations (loader.sml). */
 #include "expounder.h"
+#include "ndjson.h"
 #include <io.h>
 #include <process.h>
 
@@ -371,6 +372,7 @@ static void addResult(const char *name, OutKind k, const char *msg, double secs)
 }
 
 static void checkLps(File *f, const int *lps, int nlps, const int64_t *idxs, int nidx) {
+  for (int k = 0; k < nlps; k++) for (int j = 0; j < k; j++) if (lps[j] == lps[k]) errf("universe parameter declared twice: %s", name_str(lps[k]));
   for (int k = 0; k < nidx; k++) {
     Expr *e = exprAt(f, idxs[k]);
     for (int j = 0; j < e->nlpar; j++) {
@@ -1437,6 +1439,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   char kind[16]; int kn = l[0]->n < 15 ? l[0]->n : 15; memcpy(kind, l[0]->s, kn); kind[kn] = 0;
   c.kind = kind;
   if (isA(l[0], "size")) return;
+  if (isA(l[0], "refused")) { report(sx_str(l[1]), O_FAILED, l[2]->s, 0.0); return; }
   bool isI[12] = {0};
   for (int k = 0; k < n && k < 12; k++) isI[k] = l[k]->k == SX_I;
   int64_t idxs[4096]; int nidx = 0;
@@ -1498,14 +1501,155 @@ static void drain(File *f, const char *modName) {
   nready = readyHead = 0;
 }
 
+/* ---------------- a module of Lean's own export (ndjson.c) ---------------- */
+/* its levels and expressions, numbered from 0 in the export's order, added to f as those of a module file are;
+   its declarations as items of a module file. Lean's reader and ours then share all that follows */
+static Sx *sxNew(int k) { Sx *x = malloc_m(sizeof(Sx)); memset(x, 0, sizeof *x); x->k = (uint8_t)k; return x; }
+static Sx *sxAtom(const char *s) { Sx *x = sxNew(SX_A); x->s = s; x->n = (int)strlen(s); return x; }
+static Sx *sxInt(int64_t i) { Sx *x = sxNew(SX_I); x->i = i; return x; }
+static Sx *sxName(int c) { Sx *x = sxNew(SX_S); x->s = name_str(c); x->n = (int)strlen(x->s); return x; }
+static Sx *sxList(int n) { Sx *x = sxNew(SX_L); x->n = n; x->l = malloc_m((n ? n : 1) * sizeof(Sx *)); return x; }
+typedef struct { Nd *d; File *f; IMap lv, ex; int nlv, nex; uint32_t *todo; int ntodo, captodo; int str[4]; } NdBuild;
+/* an item for addLevel or addExpr, which keep none of it but a literal's digits */
+static Sx ndA(const char *s) { return (Sx){ .k = SX_A, .s = s, .n = (int)strlen(s) }; }
+static Sx ndI(int64_t i) { return (Sx){ .k = SX_I, .i = i }; }
+static Sx ndN(int c) { const char *s = name_str(c); return (Sx){ .k = SX_S, .s = s, .n = (int)strlen(s) }; }
+static int ndLevel(NdBuild *b, uint32_t i) {
+  uint64_t v; if (im_find(&b->lv, i, &v)) return (int)v;
+  NdLevel *l = &b->d->levels[i]; Sx x[3]; Sx *r[3] = { x, x + 1, x + 2 }; int n = 2;
+  switch (l->k) {
+    case L_ZERO: x[0] = ndA("zero"); n = 1; break;
+    case L_SUCC: { int a = ndLevel(b, l->a); x[0] = ndA("succ"); x[1] = ndI(a); break; }
+    case L_PARAM: x[0] = ndA("param"); x[1] = ndN(nd_name(b->d, l->a)); break;
+    default: { int a = ndLevel(b, l->a), c = ndLevel(b, l->b); x[0] = ndA(l->k == L_MAX ? "max" : "imax"); x[1] = ndI(a); x[2] = ndI(c); n = 3; }
+  }
+  addLevel(b->f, b->nlv, r, n); im_insert(&b->lv, i, (uint64_t)b->nlv); return b->nlv++;
+}
+static int u32Cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+/* the levels of the expressions in todo made in the export's order: a derivation depends on the order they are made in */
+static void ndLevels(NdBuild *b) {
+  IMap seen; im_init(&seen, 256); uint32_t *v = NULL; int n = 0, cap = 0;
+#define WANT(j) do { uint32_t j_ = (j); if (!im_find(&seen, j_, NULL)) { im_insert(&seen, j_, 1); if (n == cap) { cap = cap ? 2 * cap : 256; v = xrealloc(v, cap * sizeof *v); } v[n++] = j_; } } while (0)
+  for (int k = 0; k < b->ntodo; k++) {
+    NdExpr *e = &b->d->exprs[b->todo[k]];
+    if (e->k == NE_SORT) WANT(e->a);
+    else if (e->k == NE_CONST) for (uint32_t q = 0; q < e->c; q++) WANT(b->d->us[e->b + q]);
+  }
+  for (int k = 0; k < n; k++) { NdLevel l = b->d->levels[v[k]]; if (l.k == L_SUCC || l.k == L_MAX || l.k == L_IMAX) WANT(l.a); if (l.k == L_MAX || l.k == L_IMAX) WANT(l.b); }
+#undef WANT
+  if (n) qsort(v, (size_t)n, sizeof *v, u32Cmp);
+  for (int k = 0; k < n; k++) ndLevel(b, v[k]);
+  free(v); im_free(&seen);
+}
+static int ndAdd(NdBuild *b, Sx *x, int n) { Sx *r[5]; for (int k = 0; k < n; k++) r[k] = x + k; addExpr(b->f, b->nex, r, n); return b->nex++; }
+static int ndConst(NdBuild *b, const char *name, const uint32_t *us, int n) {
+  Sx x[3], *ls = sxList(n); for (int k = 0; k < n; k++) ls->l[k] = sxInt(ndLevel(b, us[k]));
+  x[0] = ndA("const"); x[1] = (Sx){ .k = SX_S, .s = name, .n = (int)strlen(name) }; x[2] = *ls; return ndAdd(b, x, 3);
+}
+static int ndTwo(NdBuild *b, const char *k, int a, int c) { Sx x[3] = { ndA(k), ndI(a), ndI(c) }; return ndAdd(b, x, 3); }
+/* a string: String.ofList of its characters, each Char.ofNat of its number, as our exporter writes it */
+static int ndString(NdBuild *b, const char *s, uint32_t n) {
+  static const uint32_t zero = 0;
+  if (b->str[0] < 0) {
+    int ch = ndConst(b, "Char", NULL, 0);
+    b->str[1] = ndTwo(b, "app", ndConst(b, "List.nil", &zero, 1), ch); b->str[2] = ndTwo(b, "app", ndConst(b, "List.cons", &zero, 1), ch);
+    b->str[3] = ndConst(b, "Char.ofNat", NULL, 0); b->str[0] = ndConst(b, "String.ofList", NULL, 0);
+  }
+  int r = b->str[1];
+  for (uint32_t e = n; e > 0; ) {
+    uint32_t st = e - 1; while (st > 0 && ((unsigned char)s[st] & 0xC0) == 0x80) st--;
+    unsigned char c = (unsigned char)s[st]; uint32_t len = e - st, want = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    if (len != want || (c >= 0x80 && c < 0xC2) || c > 0xF4) raise_fail("a string is not UTF-8");
+    uint32_t u = want == 1 ? c : c & (0x7Fu >> want); for (uint32_t k = st + 1; k < e; k++) u = u << 6 | ((unsigned char)s[k] & 0x3F);
+    char *t = malloc_m(12); Sx x[2] = { ndA("natlit"), { .k = SX_I, .s = t, .n = snprintf(t, 12, "%u", u) } };
+    r = ndTwo(b, "app", ndTwo(b, "app", b->str[2], ndTwo(b, "app", b->str[3], ndAdd(b, x, 2))), r); e = st;
+  }
+  return ndTwo(b, "app", b->str[0], r);
+}
+static void ndExpr(NdBuild *b, uint32_t i) {
+  Nd *d = b->d; NdExpr e = d->exprs[i]; Sx x[5]; int r;
+#define AT(j) ({ uint64_t v_; if (!im_find(&b->ex, (j), &v_)) raise_subscript(); ndI((int64_t)v_); })
+  switch (e.k) {
+    case NE_BVAR: x[0] = ndA("bvar"); x[1] = ndI(e.a); r = ndAdd(b, x, 2); break;
+    case NE_SORT: x[1] = ndI(ndLevel(b, e.a)); x[0] = ndA("sort"); r = ndAdd(b, x, 2); break;
+    case NE_CONST: r = ndConst(b, name_str(nd_constName(d, e.a)), d->us + e.b, (int)e.c); break;
+    case NE_APP: case NE_LAM: case NE_PI: x[0] = ndA(e.k == NE_APP ? "app" : e.k == NE_LAM ? "lam" : "pi"); x[1] = AT(e.a); x[2] = AT(e.b); r = ndAdd(b, x, 3); break;
+    case NE_LET: x[0] = ndA("let"); x[1] = AT(e.a); x[2] = AT(e.b); x[3] = AT(e.c); x[4] = ndI(0); r = ndAdd(b, x, 5); break;
+    case NE_PROJ: x[0] = ndA("proj"); x[1] = ndN(nd_constName(d, e.a)); x[2] = ndI(e.b); x[3] = AT(e.c); r = ndAdd(b, x, 4); break;
+    case NE_NAT: x[0] = ndA("natlit"); x[1] = (Sx){ .k = SX_I, .s = d->text + e.a, .n = (int)e.b }; r = ndAdd(b, x, 2); break;
+    default: r = ndString(b, d->text + e.a, e.b);
+  }
+#undef AT
+  im_insert(&b->ex, i, (uint64_t)r);
+}
+static void ndWant(NdBuild *b, uint32_t i) {
+  if (im_find(&b->ex, i, NULL)) return;
+  if (b->ntodo == b->captodo) { b->captodo = b->captodo ? 2 * b->captodo : 4096; b->todo = xrealloc(b->todo, b->captodo * sizeof(uint32_t)); }
+  im_insert(&b->ex, i, 0); b->todo[b->ntodo++] = i;
+}
+static Sx *ndNames(Nd *d, const uint32_t *v, int n, bool consts) { Sx *l = sxList(n); for (int k = 0; k < n; k++) l->l[k] = sxName(consts ? nd_constName(d, v[k]) : nd_name(d, v[k])); return l; }
+static bool ndHasValue(const NdDecl *x) { return x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE; }
+static Sx **exportModule(File *f, const char *path, int *ndecls) {
+  Nd *d = nd_open(path); NdModule *m = nd_module(d, path);
+  if (!m) raise_fail("the export has no such module");
+  NdBuild B; memset(&B, 0, sizeof B); NdBuild *b = &B; b->d = d; b->f = f; b->str[0] = -1; im_init(&b->lv, 256); im_init(&b->ex, 4096);
+  for (int q = 0; q < m->n; q++) {
+    NdDecl *x = &d->decls[m->decls[q]]; ndWant(b, x->type);
+    if (ndHasValue(x) && !(x->kind == ND_THM && cfg.skipProofs)) ndWant(b, x->value);
+    if (x->kind == ND_REC) for (int k = 0; k < x->nlist; k++) ndWant(b, x->list[3 * k + 2]);
+  }
+  for (int at = 0; at < b->ntodo; at++) {
+    NdExpr e = d->exprs[b->todo[at]];
+    switch (e.k) {
+      case NE_APP: case NE_LAM: case NE_PI: ndWant(b, e.a); ndWant(b, e.b); break;
+      case NE_LET: ndWant(b, e.a); ndWant(b, e.b); ndWant(b, e.c); break;
+      case NE_PROJ: ndWant(b, e.c); break;
+      default: break;
+    }
+  }
+  /* an expression comes after its parts in the export */
+  qsort(b->todo, (size_t)b->ntodo, sizeof(uint32_t), u32Cmp);
+  ndLevels(b);
+  for (int k = 0; k < b->ntodo; k++) ndExpr(b, b->todo[k]);
+  Sx **decls = xmalloc((m->n ? m->n : 1) * sizeof(Sx *));
+#define AT(j) ({ uint64_t v_; if (!im_find(&b->ex, (j), &v_)) raise_subscript(); sxInt((int64_t)v_); })
+  static const char *const kinds[] = { "axiom", "def", "thm", "opaque", "quot", "ind", "ctor", "rec" };
+  for (int q = 0; q < m->n; q++) {
+    NdDecl *x = &d->decls[m->decls[q]]; Sx *s = sxList(10); Sx **l = s->l; int n = 4; decls[q] = s;
+    l[0] = sxAtom(kinds[x->kind]); l[1] = sxName(nd_constName(d, x->name));
+    if (x->bad) { l[0] = sxAtom("refused"); l[2] = sxAtom(x->bad); s->n = 3; continue; }
+    l[2] = ndNames(d, x->lps, x->nlps, false); l[3] = AT(x->type);
+    if (ndHasValue(x)) l[n++] = x->kind == ND_THM && cfg.skipProofs ? sxInt(0) : AT(x->value);
+    switch (x->kind) {
+      case ND_DEF: l[n++] = x->hint == -1 ? sxAtom("abbrev") : x->hint == -2 ? sxAtom("opaque") : sxInt(x->hint); break;
+      case ND_IND: l[n++] = sxInt(x->np); l[n++] = sxInt(x->ni); l[n++] = ndNames(d, x->list, x->nlist, true); l[n++] = sxInt(x->flag); break;
+      case ND_CTOR: l[n++] = sxName(nd_constName(d, x->value)); l[n++] = sxInt(x->np); l[n++] = sxInt(x->nf); break;
+      case ND_REC: {
+        l[n++] = sxInt(x->np); l[n++] = sxInt(x->ni); l[n++] = sxInt(x->nmot); l[n++] = sxInt(x->nmin); l[n++] = sxInt(x->flag);
+        Sx *rs = sxList(x->nlist); l[n++] = rs;
+        for (int k = 0; k < x->nlist; k++) { Sx *r = sxList(3); rs->l[k] = r; r->l[0] = sxName(nd_constName(d, x->list[3 * k])); r->l[1] = sxInt(x->list[3 * k + 1]); r->l[2] = AT(x->list[3 * k + 2]); }
+        break;
+      }
+      default: break;
+    }
+    s->n = n;
+  }
+#undef AT
+  im_free(&b->lv); im_free(&b->ex); free(b->todo);
+  *ndecls = m->n; return decls;
+}
+
 static int groupCounter = 0;
 static bool initDone = false;
 void load_module(const char *path, const char *modName) {
   if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); im_share(&groupOf); im_share(&groups); initDone = true; }
+  bool nd = nd_isPath(path); char *buf = NULL; size_t rd = 0;
+  if (!nd) {
   FILE *in = fopen(path, "rb");
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
   fseek(in, 0, SEEK_END); long sz = ftell(in); fseek(in, 0, SEEK_SET);
-  char *buf = xmalloc(sz + 1); size_t rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
+  buf = xmalloc(sz + 1); rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
+  }
   src = buf; srclen = rd; pos = 0;
   File F; memset(&F, 0, sizeof F); File *f = &F;
   im_init(&f->openC, 4096);
@@ -1514,13 +1658,14 @@ void load_module(const char *path, const char *modName) {
   Handler h;
   if (TRY(h)) {
     ws();
-    if (peekc() == '(') pos++; else raise_fail("module file: no (");
+    if (!nd) { if (peekc() == '(') pos++; else raise_fail("module file: no ("); }
     /* first the levels and expressions, which are only stored, and the declarations in order;
        then the declarations, the equations of implemented recursors (ImplAux.Iota.*, rules for
        whnf, see tc.c) first: each waits for what it refers to and is then checked before the
        declarations that need its rule, which the module may list earlier */
     Sx **decls = NULL; int ndecls = 0, capdecls = 0;
-    for (;;) {
+    if (nd) decls = exportModule(f, path, &ndecls);
+    else for (;;) {
       ws();
       if (pos >= srclen || peekc() == ')') break;
       Sx *x = item();

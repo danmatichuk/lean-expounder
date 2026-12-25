@@ -1,0 +1,49 @@
+/* Lean's own export (NDJSON, https://github.com/leanprover/lean4export), read into tables.
+   The loader makes a module's levels, expressions and declarations from them (loader.c, exportModule). */
+#ifndef NDJSON_H
+#define NDJSON_H
+#include "expounder.h"
+
+enum { NE_BVAR, NE_SORT, NE_CONST, NE_APP, NE_LAM, NE_PI, NE_LET, NE_NAT, NE_STR, NE_PROJ };
+/* BVAR a: index; SORT a: level; CONST a: name, b: where its levels begin in us, c: how many; APP, LAM, PI a b;
+   LET a: type, b: value, c: body; NAT, STR a: position in text, b: length; PROJ a: type's name, b: field, c: term */
+typedef struct { uint32_t a, b, c; uint8_t k; } NdExpr;
+typedef struct { uint32_t a, b; uint8_t k; } NdLevel;   /* k as L_ZERO...; L_PARAM a: name */
+typedef struct { uint32_t pre; uint32_t s, n; bool num; int id; } NdName;   /* s, n: the last component in text; id: interned, -1 not yet */
+
+enum { ND_AXIOM, ND_DEF, ND_THM, ND_OPAQUE, ND_QUOT, ND_IND, ND_CTOR, ND_REC };
+typedef struct {
+  uint8_t kind; const char *bad;            /* bad: why it is refused without being checked, or NULL */
+  uint32_t name, type, value;               /* value: also a constructor's inductive type (a name) */
+  uint32_t *lps; int nlps;
+  int hint;                                 /* a definition's: -1 abbrev, -2 opaque, else its height */
+  int np, ni, nmot, nmin, nf; bool flag;    /* flag: a type's isRec, a recursor's k */
+  uint32_t *list; int nlist;                /* a type's constructors; a recursor's rules, three numbers each */
+} NdDecl;
+
+typedef struct { char *name; int *decls; int n, cap; } NdModule;
+typedef struct NdIds { IMap other; uint64_t direct; } NdIds;   /* the file's numbers to positions in the tables */
+typedef struct Nd {
+  char *path; struct Nd *next;
+  char *text; size_t ntext, captext;
+  NdName *names; size_t nnames, capnames; NdIds nameIds;
+  NdLevel *levels; size_t nlevels, caplevels; NdIds levelIds;
+  NdExpr *exprs; size_t nexprs, capexprs; NdIds exprIds;
+  uint32_t *us; size_t nus, capus;
+  NdDecl *decls; int ndecls, capdecls;
+  IMap declOf;                              /* interned name -> declaration */
+  IMap owner;                               /* interned name -> the name that prints so (constName) */
+  NdModule *mods; int nmods, capmods;
+} Nd;
+
+/* "<file>.ndjson" or "<file>.ndjson#<module>" */
+bool nd_isPath(const char *path);
+/* the export of a path, read the first time it is asked for. Raises Fail with the line and the reason */
+Nd *nd_open(const char *path);
+/* the module that a path names (NULL: there is no such module) */
+NdModule *nd_module(Nd *d, const char *path);
+/* a name of a constant, interned; two different names that print alike are refused */
+int nd_constName(Nd *d, uint32_t name);
+/* any other name (a level parameter), interned */
+int nd_name(Nd *d, uint32_t name);
+#endif

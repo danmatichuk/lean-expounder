@@ -1,5 +1,6 @@
 /* The driver (main.sml): checks a list of module files in order, in one environment. */
 #include "expounder.h"
+#include "ndjson.h"
 
 static const char *envs(const char *v, const char *d) { const char *s = getenv(v); return s ? s : d; }
 static long envl(const char *v, long d) { const char *s = getenv(v); return s ? strtol(s, NULL, 10) : d; }
@@ -49,7 +50,7 @@ extern void sample_start(void) __attribute__((weak));
 extern void sample_module(const char *m) __attribute__((weak));
 
 /* a module's end: its line, its results to the results file */
-static FILE *outS; static long tot[5]; static int doneCount = 0;
+static FILE *outS; static long tot[5]; static int doneCount = 0, unread = 0;
 static void finishModule(const char *m, double dt) {
   long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
   for (int k = 0; k < g_nresults; k++) switch (g_results[k].kind) {
@@ -80,6 +81,19 @@ static void finishModule(const char *m, double dt) {
 typedef struct { char m[4096]; double dt; } ModEnd;
 static void finishCb(void *arg) { ModEnd *e = arg; finishModule(e->m, e->dt); free(e); }
 
+/* a line of the list that names a whole export of Lean becomes one line for each of its modules */
+static char **lines = NULL; static int nl = 0, cl = 0;
+static void addLine(const char *s) {
+  if (nl == cl) { cl = cl ? 2 * cl : 64; lines = xrealloc(lines, cl * sizeof(char *)); }
+  lines[nl++] = xstrdup(s);
+}
+static void addLines(const char *s) {
+  const char *path = strncmp(s, "statements ", 11) == 0 ? s + 11 : strncmp(s, "trusted ", 8) == 0 ? s + 8 : s;
+  if (!nd_isPath(path) || strchr(path, '#')) { addLine(s); return; }
+  Nd *d = nd_open(path); Str b;
+  for (int k = 0; k < d->nmods; k++) { str_init(&b); str_addf(&b, "%s#%s", s, d->mods[k].name); addLine(b.s); str_free(&b); }
+}
+
 int main(int argc, char **argv) {
   refuseOldSettings();
   if (sample_start) sample_start();
@@ -90,6 +104,9 @@ int main(int argc, char **argv) {
   if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int derivation_to_text(const char *, const char *); return derivation_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
   /* expounder --post outdir list ...: finished derivations reorganized, without checking (post.c) */
   if (argc > 1 && strcmp(argv[1], "--post") == 0) { extern int derivation_postMain(int, char **); return derivation_postMain(argc - 2, argv + 2); }
+  /* expounder --check x.ndjson: 0 if Lean's export is accepted, 1 if a declaration is rejected, 2 if the
+     answer is not known (a limit, a file that is not read), as the Lean Kernel Arena asks */
+  bool check = argc > 2 && strcmp(argv[1], "--check") == 0; if (check) argv++, argc--;
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("EXPOUND_LIST", "files.txt");
@@ -148,20 +165,25 @@ int main(int argc, char **argv) {
   else if (getenv("EXPOUND_DERIVATION_DIR")) derivation_open("NUL");
 
   /* the list */
-  FILE *lf = fopen(list, "rb");
-  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return 0; }
-  char **lines = NULL; int nl = 0, cl = 0; char buf[8192];
+  char buf[8192]; FILE *lf = NULL; Handler hl;
+  if (TRY(hl)) {
+  if (nd_isPath(list)) addLines(list);
+  else {
+  lf = fopen(list, "rb");
+  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return check ? 2 : 0; }
   while (fgets(buf, sizeof buf, lf)) {
     size_t k = 0; char clean[8192];
     for (char *p = buf; *p; p++) if (*p != '\n' && *p != '\r') clean[k++] = *p;
     clean[k] = 0;
     if (!k) continue;
-    if (nl == cl) { cl = cl ? 2 * cl : 64; lines = xrealloc(lines, cl * sizeof(char *)); }
-    lines[nl++] = xstrdup(clean);
+    addLines(clean);
   }
   fclose(lf);
+  }
+  try_pop(&hl);
+  } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 2; }
   outS = fopen(outPath, "w");
-  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return 0; }
+  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return check ? 2 : 0; }
   double t0 = now_sec();
   const char *budgetS = getenv("EXPOUND_BUDGET");
   double budget = budgetS ? strtod(budgetS, NULL) : -1;
@@ -230,6 +252,7 @@ int main(int argc, char **argv) {
       while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
       char m[4096]; snprintf(m, sizeof m, "%s", b);
       size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
+      if (nd_isPath(path)) { const char *h = strrchr(path, '#'); if (h) snprintf(m, sizeof m, "%s", h + 1); else if (ml > 7) m[ml - 7] = 0; }
       if (sample_module) sample_module(m);
       /* EXPOUND_DERIVATION_DIR=<dir>: a derivation for each module checked, <dir>/<module>.deriv */
       const char *derivationDir = getenv("EXPOUND_DERIVATION_DIR");
@@ -251,6 +274,7 @@ int main(int argc, char **argv) {
       Handler hm;
       if (TRY(hm)) { load_module(path, m); try_pop(&hm); }
       else {
+        unread++;
         if (g_ex == EX_FAIL) printf("  module %s: reader failure %s\n", m, g_exmsg ? g_exmsg : "");
         else if (g_ex == EX_FAIL + 100) printf("  module %s: cannot read\n", m);
         else rethrow();
@@ -277,10 +301,11 @@ int main(int argc, char **argv) {
     derivation_close();
     try_pop(&h);
   } else {
+    unread++;
     derivation_partWait();
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
   }
   fflush(stdout);
-  return 0;
+  return !check ? 0 : tot[1] ? 1 : tot[2] || tot[4] || unread || doneCount < nl ? 2 : 0;
 }
