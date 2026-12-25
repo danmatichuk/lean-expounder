@@ -59,11 +59,15 @@ void nd_projFns(Nd *d);
 int nd_projFn(Nd *d, int s, int field);
 bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
 /* The level file (EXPOUND_LEVELS=<file>.levels.ndjson), read after the export. First line
-     {"levels":{"format":1,"export":"sha256:<of the export>","in":N,"il":N,"ie":N}}
+     {"levels":{"format":2,"export":"sha256:<of the export>","in":N,"il":N,"ie":N}}
    with the last number of a name, level and expression in the export; then lines as in the export, whose numbers go on
    from those and which may name any earlier number of either file. A declaration takes the place of the one of its name
    (or of Impl.<name>, if only that is there). Any other is new, and its line says where it goes, next to "thm", "def"...:
-   "before":<name of a declaration of the export>, or "after": at the end of that one's module.
+   "before":<name of a declaration of the export>, or "after": at the end of that one's module, or "of":"<module>": at the
+   end of that module, which is one of the export or one that the level file adds with a line
+     {"module":"<name>","after":"<module of the export>"}            ("after":"": before all of the export's)
+   anywhere in the file. Modules added after the same one come in the order of their lines, declarations "of" a module in
+   the order of theirs. Format 1 had no modules, and is still read.
    What the file declares is taken as it is: no implementation is put in its place. */
 void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
 extern char nd_sha[65];                     /* of the last export read */

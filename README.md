@@ -18,7 +18,7 @@ Lean: it has no parser, elaborator or tactics.
 | `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`) |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/levels.sh`: level files |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build
@@ -79,6 +79,24 @@ It is written from the solver's modules:
     EXPOUND_IMPLEMENTATIONS=1 EXPOUND_HASHES=export.hash ./expounder.exe list1    # list1: trusted proof.ndjson
     EXPOUND_LEVELS_FROM=proof.ndjson EXPOUND_LEVELS_HASHES=export.hash \
       EXPOUND_LEVELS_OUT=proof.levels.ndjson ./expounder.exe list2                # list2: a line trusted <file>.sexp for each module
+
+The hashes must be of that same export, with the same settings: they decide what is written. A declaration is left to the
+export only if it is the same there with every level written the same way (`max u u` is not `u`), up to the names of bound
+variables. A module of which the export has nothing is added, after the last module that it uses.
+
+The file has its name only once it is complete. If a module cannot be read, or a declaration cannot go into the file, the run
+prints `level file: left out: ...`, writes no file and ends with exit code 2. A declaration that fails, or uses a constant that
+is nowhere, is written all the same: the file says what the solver gave, not that it is right.
+
+The solver's modules need the settings of its own check, when a level file is written from them, when it is read, and when
+they are checked:
+
+    export EXPOUND_STAGES=1 EXPOUND_STAGE_NEED=<a file that is written> EXPOUND_CTOR_STUCK=0 \
+      EXPOUND_CUM_STAGETY=Cardinal,Ordinal EXPOUND_CUM_STAGEVAL=Cardinal,Ordinal \
+      EXPOUND_CUM_NOT=Cardinal.univ,Ordinal.univ EXPOUND_CUM_SAME=@same.txt      # same.txt comes with the solver's rounds
+
+Without `EXPOUND_STAGE_NEED`, constants are compared at different levels only if their `._stage` theorems are in the modules:
+a round's own output has none, and most of it fails. (`src/stages.c` says more.)
 
 ## Environment variables
 

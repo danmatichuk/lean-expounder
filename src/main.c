@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
   if (nd_isPath(list)) addLines(list);
   else {
   lf = fopen(list, "rb");
-  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return check ? 2 : 0; }
+  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return check || getenv("EXPOUND_LEVELS_OUT") ? 2 : 0; }
   while (fgets(buf, sizeof buf, lf)) {
     size_t k = 0; char clean[8192];
     for (char *p = buf; *p; p++) if (*p != '\n' && *p != '\r') clean[k++] = *p;
@@ -183,7 +183,8 @@ int main(int argc, char **argv) {
   try_pop(&hl);
   } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 2; }
   outS = fopen(outPath, "w");
-  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return check ? 2 : 0; }
+  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return check || getenv("EXPOUND_LEVELS_OUT") ? 2 : 0; }
+  extern bool hash_close(bool); extern void hash_left(const char *, const char *); bool written = true;
   double t0 = now_sec();
   const char *budgetS = getenv("EXPOUND_BUDGET");
   double budget = budgetS ? strtod(budgetS, NULL) : -1;
@@ -278,7 +279,9 @@ int main(int argc, char **argv) {
         if (g_ex == EX_FAIL) printf("  module %s: reader failure %s\n", m, g_exmsg ? g_exmsg : "");
         else if (g_ex == EX_FAIL + 100) printf("  module %s: cannot read\n", m);
         else rethrow();
+        hash_left(m, g_exmsg ? g_exmsg : "cannot read");
       }
+      if (!trust) hash_left(m, "its line in the list does not begin with \"trusted\"");
       double dt = now_sec() - t1;
       /* a checked module's derivation closed and, with EXPOUND_DERIVATION_FORGET, its facts and nodes
          freed now, not at the next checked module: the heap counted below is what it leaves */
@@ -299,14 +302,15 @@ int main(int argc, char **argv) {
     stats_report();
     fclose(outS);
     derivation_close();
-    { extern void hash_close(void); hash_close(); }
+    written = hash_close(doneCount >= nl);
     try_pop(&h);
   } else {
     unread++;
     derivation_partWait();
     printf("uncaught exception: %s\n", g_ex == EX_TYPE ? "TypeError" : g_ex == EX_SUBSCRIPT ? "Subscript" :
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? "Unknown" : (g_exmsg ? g_exmsg : "Fail"));
+    written = hash_close(false);
   }
   fflush(stdout);
-  return !check ? 0 : tot[1] ? 1 : tot[2] || tot[4] || unread || doneCount < nl ? 2 : 0;
+  return !written ? 2 : !check ? 0 : tot[1] ? 1 : tot[2] || tot[4] || unread || doneCount < nl ? 2 : 0;
 }

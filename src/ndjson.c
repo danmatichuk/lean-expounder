@@ -356,8 +356,11 @@ static void readModules(Nd *d) {
 /* ---------------- the level file ---------------- */
 static bool levelsSeen;
 /* where a name's module and place are: "before" and "after" are looked up once all lines are read */
-typedef struct { int decl; int at; bool before; } LevPlace;
+typedef struct { int decl; int at; bool before; int of; } LevPlace;   /* of: a module's name (interned), -1: none */
 static struct { LevPlace *v; size_t n, cap; } lev;
+typedef struct { int name, after; int at; } LevMod;                     /* names interned; at: the module of the export that it follows, -1: none */
+static struct { LevMod *v; size_t n, cap; } levMod;
+static int textName(Nd *d, int v) { uint32_t s, n; addText(d, v, &s, &n); return name_intern_n(d->text + s, n); }
 static uint64_t lastOf(NdIds *t, size_t n) { if (t->direct != n) bad("the export's numbers are not consecutive: no level file can go with it"); return n - 1; }
 static void levelsLine(void *arg, const char *s, size_t n) {
   Nd *d = arg; p = s; pend = s + n; njs = 0;
@@ -366,7 +369,7 @@ static void levelsLine(void *arg, const char *s, size_t n) {
   int v;
   if (!levelsSeen) {
     v = opt(o, "levels"); if (v < 0) bad("not a level file: no \"levels\" in the first line");
-    if (num(get(v, "format")) != 1) bad("this program reads format 1 of a level file only");
+    uint64_t form = num(get(v, "format")); if (form != 1 && form != 2) bad("this program reads formats 1 and 2 of a level file only");
     int x = get(v, "export"); if (js[x].t != J_STR || js[x].n != 71 || memcmp(js[x].s, "sha256:", 7) != 0 || memcmp(js[x].s + 7, nd_sha, 64) != 0) bad("the level file was made from another export than %.300s (sha256:%s)", d->path, nd_sha);
     if (num(get(v, "in")) != lastOf(&d->nameIds, d->nnames) || num(get(v, "il")) != lastOf(&d->levelIds, d->nlevels) || num(get(v, "ie")) != lastOf(&d->exprIds, d->nexprs)) bad("the last numbers are not those of the export");
     levelsSeen = true; return;
@@ -374,14 +377,19 @@ static void levelsLine(void *arg, const char *s, size_t n) {
   if ((v = opt(o, "ie")) >= 0) { exprLine(d, o, v); return; }
   if ((v = opt(o, "in")) >= 0) { nameLine(d, o, v); return; }
   if ((v = opt(o, "il")) >= 0) { levelLine(d, o, v); return; }
+  if ((v = opt(o, "module")) >= 0) {
+    LevMod m = { .name = textName(d, v), .after = textName(d, get(o, "after")), .at = -1 };
+    GROW(levMod.v, levMod.n, levMod.cap, 64); levMod.v[levMod.n++] = m; return;
+  }
   int first = d->ndecls; declLine(d, o);
+  int of = (v = opt(o, "of")) >= 0 ? textName(d, v) : -1;
   int b = opt(o, "before"), a = opt(o, "after"), at = -1;
-  if (b >= 0 && a >= 0) bad("both \"before\" and \"after\"");
+  if ((b >= 0) + (a >= 0) + (of >= 0) > 1) bad("more than one of \"before\", \"after\" and \"of\"");
   if (b >= 0 || a >= 0) at = nd_constName(d, nameRef(d, b >= 0 ? b : a));
   for (int k = first; k < d->ndecls; k++) {
     NdDecl *x = &d->decls[k]; x->level = true;
     if (x->bad && strcmp(x->bad, "a declaration with this name came before") == 0) x->bad = NULL;
-    GROW(lev.v, lev.n, lev.cap, 256); lev.v[lev.n++] = (LevPlace){ .decl = k, .at = at, .before = b >= 0 };
+    GROW(lev.v, lev.n, lev.cap, 256); lev.v[lev.n++] = (LevPlace){ .decl = k, .at = at, .before = b >= 0, .of = of };
   }
 }
 static int levCmp(const void *a, const void *b) {   /* by the place, then as in the file */
@@ -390,10 +398,18 @@ static int levCmp(const void *a, const void *b) {   /* by the place, then as in 
 static void readLevels(Nd *d, const char *path) {
   int old = d->ndecls; int *modOf = xmalloc((size_t)(old ? old : 1) * sizeof(int));
   for (int k = 0; k < d->nmods; k++) for (int q = 0; q < d->mods[k].n; q++) modOf[d->mods[k].decls[q]] = k;
-  fileName = path; lineNo = 0; levelsSeen = false; lev.n = 0;
+  fileName = path; lineNo = 0; levelsSeen = false; lev.n = levMod.n = 0;
   eachLine(path, levelsLine, d);
   if (!levelsSeen) bad("an empty file");
-  size_t nnew = 0; int replaced = 0; IMap done, before, after; im_init(&done, 1024);
+  size_t nnew = 0; int replaced = 0, oldMods = d->nmods; IMap done, before, after, mods; im_init(&done, 1024);
+  /* the added modules, at first behind those of the export */
+  im_init(&mods, 1024); for (int k = 0; k < oldMods; k++) im_update(&mods, (uint64_t)name_intern(d->mods[k].name), (uint64_t)k);
+  for (size_t k = 0; k < levMod.n; k++) {
+    LevMod *x = &levMod.v[k]; uint64_t at; const char *s = name_str(x->name);
+    if (im_find(&mods, (uint64_t)x->name, NULL)) bad("module %s is there already", s);
+    if (*name_str(x->after)) { if (!im_find(&mods, (uint64_t)x->after, &at) || at >= (uint64_t)oldMods) bad("module %s goes after %s, which is not in the export", s, name_str(x->after)); x->at = (int)at; }
+    im_insert(&mods, (uint64_t)x->name, (uint64_t)d->nmods); modNew(d, s, strlen(s));
+  }
   for (size_t k = 0; k < lev.n; k++) {
     NdDecl x = d->decls[lev.v[k].decl]; int c = nd_constName(d, x.name);
     if (im_find(&done, (uint64_t)c, NULL)) bad("two declarations of %s", name_str(c));
@@ -404,6 +420,10 @@ static void readLevels(Nd *d, const char *path) {
       have = im_find(&d->declOf, (uint64_t)i, &at) && at < (uint64_t)old; if (have) im_update(&d->declOf, (uint64_t)c, at);
     }
     if (have) { d->decls[at] = x; replaced++; continue; }
+    if (lev.v[k].of >= 0) {
+      if (!im_find(&mods, (uint64_t)lev.v[k].of, &at)) bad("%s is of module %s, which neither file has", name_str(c), name_str(lev.v[k].of));
+      lev.v[nnew] = lev.v[k]; lev.v[nnew++].at = (int)at; continue;
+    }
     if (lev.v[k].at < 0) bad("%s is not in the export, and nothing says where it goes", name_str(c));
     if (!im_find(&d->declOf, (uint64_t)lev.v[k].at, &at) || at >= (uint64_t)old) {
       Str b; str_init(&b); str_addf(&b, "Impl.%s", name_str(lev.v[k].at)); int i = name_intern(b.s); str_free(&b);
@@ -424,8 +444,15 @@ static void readLevels(Nd *d, const char *path) {
     if (im_find(&after, (uint64_t)m, &v)) for (size_t k = v; k < nnew && lev.v[k].at == m; k++) if (!lev.v[k].before) modAdd(x, lev.v[k].decl);
     free(ds);
   }
-  printf("%s: %d declarations replaced, %zu new\n", path, replaced, nnew);
-  im_free(&done); im_free(&before); im_free(&after); free(modOf);
+  if (levMod.n) {   /* each added module after its own of the export, those after the same one as in the file */
+    NdModule *ms = xmalloc((size_t)d->nmods * sizeof *ms); int n = 0; size_t *next = xmalloc((levMod.n + 1) * sizeof *next), *head = xmalloc((size_t)(oldMods + 1) * sizeof *head);
+    for (int m = 0; m <= oldMods; m++) head[m] = SIZE_MAX;
+    for (size_t k = levMod.n; k-- > 0; ) { next[k] = head[levMod.v[k].at + 1]; head[levMod.v[k].at + 1] = k; }
+    for (int m = -1; m < oldMods; m++) { if (m >= 0) ms[n++] = d->mods[m]; for (size_t k = head[m + 1]; k != SIZE_MAX; k = next[k]) ms[n++] = d->mods[(size_t)oldMods + k]; }
+    free(d->mods); d->mods = ms; d->capmods = d->nmods; free(next); free(head);
+  }
+  printf("%s: %d declarations replaced, %zu new; %zu modules added\n", path, replaced, nnew, levMod.n);
+  im_free(&mods); im_free(&done); im_free(&before); im_free(&after); free(modOf);
 }
 
 static Nd *opened = NULL;
