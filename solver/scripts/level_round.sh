@@ -36,8 +36,9 @@ python - "$N" "$P" "$M" <<'Y' || exit 1
 import os,re,sys
 N,P,M=sys.argv[1:]; mods=[l[7:].strip() for l in open(P[:-7]+'.modules',encoding='utf-8') if l.startswith('module ')]; W=os.getcwd().replace('\\','/')
 # r_N/changed/<module>[.impl].sexp; one that the export does not have needs its place: order.txt, all modules in checking order
-C=os.listdir('r_%s/changed'%N) if os.path.isdir('r_%s/changed'%N) else []; ch={re.sub(r'(\.impl)?\.sexp$','',f):f for f in C}
+C=os.listdir('r_%s/changed'%N) if os.path.isdir('r_%s/changed'%N) else []; ch={}
 o='r_%s/order.txt'%N; order=[l.strip() for l in open(o,encoding='utf-8') if l.strip()] if os.path.exists(o) else mods
+for f in C: m=re.sub(r'\.sexp$','',f); ch[m if m in order else re.sub(r'\.impl$','',m)]=f
 miss=(set(ch)|set(mods))-set(order)
 if miss: sys.exit('modules without a place in the order (r_%s/order.txt): %s'%(N,' '.join(sorted(miss)[:5])))
 only={l.strip() for l in open(M,encoding='utf-8') if l.strip()} if M else set(order)
