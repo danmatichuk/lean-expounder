@@ -343,8 +343,10 @@ T = {'Cardinal.lift': (lift_stage, 'Cardinal.mk_congr'), 'Cardinal.aleph0': (sam
 L = [l.rstrip('\n') for l in open(need, encoding='utf-8')]
 num = lambda k: max((int(m[1]) for m in (re.match(r'\(%s (\d+) ' % k, l) for l in L) if m), default=-1) + 1
 axs = [m[1] for m in (re.match(r'\(axiom "(.*)\._stage"', l) for l in L) if m and m[1] not in T]
+hasSelf = False   # an earlier run has put it in
 for p in open(lst, encoding='utf-8'):
     t = open(p.strip(), encoding='utf-8').read()
+    hasSelf = hasSelf or '\n(thm "%s" ' % SELF in t
     for x in axs:
         for n in (x + "_def'", x + '_def'):   # irreducible_def with a lemma name of its own: X_def'
             if '\n(thm "%s" ' % n in t and unfolds(n, x): T[x] = (bydef(n), n); break
@@ -365,7 +367,7 @@ for g in G:
     f, after = T[m[1]]
     keep = g[:-1]; lps = re.findall(r'"([^"]*)"', m[2])
     last.append((m[1], keep, emit(after, m[1] + '._stage', lps, int(m[3]), f(lps, *([reader(lps, m[3], L)] if f.__qualname__.startswith('bydef') else [])) if after in (m[1] + '_def', m[1] + "_def'", m[1] + '_congr') and m[1] != 'Module.rank' else f())))
-if needSelf:
+if needSelf and not hasSelf:
     ps, ty, v = lift_self(); last.insert(0, (SELF, None, emit(selfAfter, SELF, ps, ty, v)))
 order = [SELF] + list(T)
 if any('(axiom "Cardinal.mk._stage"' in g[-1] for g in G):
