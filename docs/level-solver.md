@@ -40,3 +40,9 @@ correction in one may be needed in the other. Functions: in both, and of these w
 - The longest chain of modules that need each other (7 minutes) bounds a round. Most of it is in a few modules: `Mathlib.RepresentationTheory.Homological.Resolution`
   (96 s), `OAI.NumberTheory.Transcendence.Arith.Adele.Ray` (91 s), `...CFT.Lower` and `Mathlib.RingTheory.Smooth.Kaehler` (42 s each). The time there goes into
   substitution and the lookup of terms, not into the levels: `PROF=1 bash solver/src/build.sh`, `MLCHECK_PROF=<file>`, `solver/tools/prof.py`.
+- **The old names.** The expounder was renamed, the solver not yet. It is still built as `solver/src/mlcheck.exe`; its settings are `MLCHECK_...` (sources, `solver/scripts/`,
+  among them the `conf*.sh` of all rounds, and `solver/tools/`); it calls what it can write itself certificates, `.cert` (`cert.c`, `certidx.c`). To be renamed together with these: `build.sh`, which
+  names the program, and `src/main.c`, `tools/derivs.py` and `tools/pass.py`, which refuse or drop `MLCHECK_...`. An earlier round's `.reuse.json` holds the names of the
+  settings, so the first round after the renaming solves everything. To stay: the marker `MLCB3` in derivations (`docs/format.md`), and `docs/design.md`, which describes the program of then.
+- **Two copies of the same code.** The pairs in the table above are kept apart by hand. The variable of a proof's projection (`implProj`) had to be corrected in both in
+  December 2026. First candidates for `shared/`: `ind.c`, nearly the same in both, and the reading of an export (`exportModule`, `implProj`); `term.c` and `tc.c` differ in how they keep terms.
