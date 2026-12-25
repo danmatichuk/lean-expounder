@@ -1,0 +1,2 @@
+# Unix line endings everywhere, also in a Windows checkout: bash and the scripts read the carriage returns
+* text=auto eol=lf
