@@ -17,13 +17,21 @@ open(T+'.list','w',encoding='utf8',newline='\n').write('\n'.join(O)+'\n')
 S={os.path.basename(l) for l in O if not l.startswith('given ')}
 B=[os.path.basename(l.strip()) for l in open('er13.list',encoding='utf8') if l.strip()]
 Q=[('exp_%s/%s'%(T,b) if b in S else 'trusted exp_gy/%s'%b) for b in B]
+# addq.txt: modules to add to the check list, each 'name.sexp<TAB>after:anchor.sexp'
+A=[l.split('\t') for l in open(R+'/addq.txt',encoding='utf8').read().splitlines() if l.strip()] if os.path.exists(R+'/addq.txt') else []
+for nm,spec in A:
+    ent='exp_%s/%s'%(T,nm) if nm in S else 'trusted exp_gy/%s'%nm
+    anc=spec.split(':',1)[1]
+    pos=next((i for i,q in enumerate(Q) if q.split('/')[-1]==anc),len(Q)-1)
+    Q.insert(pos+1,ent)
 open(T+'q.list','w',encoding='utf8',newline='\n').write('\n'.join(Q)+'\n')
 miss=[p for p in [l.split(' ')[-1] for l in O]+[q[15:] and q.split(' ')[1] for q in Q if q.startswith('trusted ')] if not os.path.exists(p)]
 print(len(S),'modules to solve,',len(B),'to check;','missing: '+' '.join(miss[:5]) if miss else 'all files there'); sys.exit(bool(miss))
 P
 [ $? = 0 ] || exit 1
-. r_$T/conf.sh; date
-env MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/nr14.txt MLCHECK_RL_LIFT=$PWD/r_$T/lift.txt MLCHECK_RL_OUT=$(pwd -W)/exp_$T MLCHECK_HEAP_MB=6000 MLCHECK_OUT=$T.tsv timeout ${SECS:-3000} r_$T/mlcheck.exe $T.list > $T.out 2>$T.err; echo "solver: exit $?"; date
+if [ -e ckw.py ] && [ -e decls.tsv ]; then grep -v "^given " $T.list > $T.solved; echo "widen-name check:"; python ckw.py r_$T/conf.sh decls.tsv $T.solved || exit 1; fi
+. r_$T/conf.sh; NEED=nr14.txt; [ -e r_$T/need.txt ] && NEED=r_$T/need.txt; date
+env MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/$NEED MLCHECK_RL_LIFT=$PWD/r_$T/lift.txt MLCHECK_RL_OUT=$(pwd -W)/exp_$T MLCHECK_HEAP_MB=6000 MLCHECK_OUT=$T.tsv timeout ${SECS:-3000} r_$T/mlcheck.exe $T.list > $T.out 2>$T.err; echo "solver: exit $?"; date
 grep -a TOTAL $T.out | cut -c1-160
 env MLCHECK_STAGES=1 MLCHECK_CUM_STAGETY=Cardinal,Ordinal MLCHECK_CUM_STAGEVAL=Cardinal,Ordinal MLCHECK_CUM_NOT=Cardinal.univ,Ordinal.univ MLCHECK_CUM_SAME=@same.txt MLCHECK_OUT=${T}q.tsv MLCHECK_DECL_SECONDS=30 MLCHECK_NODE_LIMIT=40000000 MLCHECK_STACK_MB=1500 MLCHECK_CTOR_STUCK=0 MLCHECK_HEAP_MB=14000 MLCHECK_TEMP_LIMIT=20000000 MLCHECK_KEEP_TERMS=0 MLCHECK_STAGE_NEED=${T}q.need MLCHECK_ERR_DEPTH=9 timeout ${SECS:-3000} r_$T/mlcheck_st.exe ${T}q.list > ${T}q.out 2>&1; echo "mlcheck: exit $?"; date
 grep -a TOTAL ${T}q.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" ${T}q.tsv | grep -v "unknown constant" | cut -f1,3

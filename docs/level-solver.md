@@ -13,7 +13,9 @@ the name that its scripts use; its settings are called `MLCHECK_...`, except tho
 
     EXPOUNDER=$PWD/expounder.exe SOLVER=$PWD/solver/src/mlcheck.exe bash solver/scripts/test_small.sh
 
-Its history came with it, filtered to these files, from another repository. The tag `level-solver-h7u` is the version that made round h7u.
+Its history came with it, filtered to these files, from another repository. The tag `level-solver-h7u` is the version that made round h7u. It has the change
+"a constant with added level parameters gets its own levels at each use"; without it, constructors, recursors and projections of structures with
+parameters for their heights get too few of them (`Tensor.Layout.rec` 5 instead of 9).
 
 ## Files that both programs have
 
