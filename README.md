@@ -43,6 +43,22 @@ Console lines (per declaration, TOTAL, `derivation: ...`), the TSV in
 extends a derivation: the run reads the existing derivation (`EXPOUND_DERIVATION_BASE`), writes
 `<derivation>.part`, and the part is appended when the run succeeds.
 
+### The export of a proof
+
+`lean/ImplModule.lean` and `lean/ExportProof.lean` write the export and its module list, with the implementations of
+Leanabelle's model (`Impl.x` for `x`) in it. The first is imported by a small module that is compiled:
+
+    import <the module of the proof>
+    import ImplModule
+    #implementations "roots.txt" "GenImpl.also"
+
+`roots.txt` has a constant's name a line, or `module <name>` for a module's theorems. Then
+
+    lean/build_export.sh exportProof.exe                                  # once, with Lean 4.35's bin in PATH
+    ./exportProof.exe GenImpl roots.txt GenImpl.also proof.ndjson         # LEAN_PATH as for compiling GenImpl
+
+The GRH proof (146,485 constants, 4,303 modules, 1.4 GB): nine minutes for the implementations, two for the export.
+
 ## Environment variables
 
 A setting under its old name (`MLCHECK_...`) stops the run with a message that gives the new one.
