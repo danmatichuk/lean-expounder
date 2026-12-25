@@ -239,6 +239,41 @@ static void metaLine(int m) {
 }
 
 /* ---------------- files ---------------- */
+/* SHA-256 (FIPS 180-4) */
+static struct { bool on; uint32_t h[8]; uint8_t b[64]; uint64_t n; } sha;
+char nd_sha[65];
+static void shaBlock(const uint8_t *q) {
+  static const uint32_t K[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+#define R(x, k) ((x) >> (k) | (x) << (32 - (k)))
+  uint32_t w[64], v[8]; memcpy(v, sha.h, sizeof v);
+  for (int k = 0; k < 16; k++) w[k] = (uint32_t)q[4 * k] << 24 | (uint32_t)q[4 * k + 1] << 16 | (uint32_t)q[4 * k + 2] << 8 | q[4 * k + 3];
+  for (int k = 16; k < 64; k++) w[k] = w[k - 16] + (R(w[k - 15], 7) ^ R(w[k - 15], 18) ^ w[k - 15] >> 3) + w[k - 7] + (R(w[k - 2], 17) ^ R(w[k - 2], 19) ^ w[k - 2] >> 10);
+  for (int k = 0; k < 64; k++) {
+    uint32_t a = v[7] + (R(v[4], 6) ^ R(v[4], 11) ^ R(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + K[k] + w[k];
+    uint32_t b = (R(v[0], 2) ^ R(v[0], 13) ^ R(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+    memmove(v + 1, v, 7 * sizeof *v); v[4] += a; v[0] = a + b;
+  }
+#undef R
+  for (int k = 0; k < 8; k++) sha.h[k] += v[k];
+}
+static void shaAdd(const void *s, size_t n) {
+  const uint8_t *q = s; size_t at = sha.n & 63; sha.n += n;
+  if (at) { size_t k = 64 - at < n ? 64 - at : n; memcpy(sha.b + at, q, k); q += k; n -= k; if (at + k < 64) return; shaBlock(sha.b); }
+  for (; n >= 64; q += 64, n -= 64) shaBlock(q);
+  memcpy(sha.b, q, n);
+}
+static void shaStart(void) { static const uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }; memcpy(sha.h, h, sizeof h); sha.n = 0; }
+static void shaEnd(void) {
+  uint64_t bits = sha.n * 8; uint8_t e[72] = { 0x80 }; size_t k = (sha.n & 63) < 56 ? 56 - (sha.n & 63) : 120 - (sha.n & 63);
+  for (int j = 0; j < 8; j++) e[k + (size_t)j] = (uint8_t)(bits >> (56 - 8 * j));
+  shaAdd(e, k + 8); for (int j = 0; j < 8; j++) snprintf(nd_sha + 8 * j, 9, "%08x", sha.h[j]);
+}
+static bool wantSha = false;
+void nd_shaOn(void) { wantSha = true; }
 /* fn on every line, the line in a buffer of its own */
 static void eachLine(const char *path, void (*fn)(void *, const char *, size_t), void *arg) {
   FILE *in = fopen(path, "rb"); if (!in) { char m[600]; snprintf(m, sizeof m, "cannot read %.500s", path); raise_fail(m); }
@@ -246,7 +281,7 @@ static void eachLine(const char *path, void (*fn)(void *, const char *, size_t),
   Handler h;
   if (TRY(h)) {
     while (!end) {
-      size_t r = fread(b + n, 1, cap - n, in); n += r; end = r == 0;
+      size_t r = fread(b + n, 1, cap - n, in); if (sha.on) shaAdd(b + n, r); n += r; end = r == 0;
       size_t at = 0;
       for (;;) {
         char *e = memchr(b + at, '\n', n - at);
@@ -318,6 +353,81 @@ static void readModules(Nd *d) {
   im_free(&a.of); free(mp);
 }
 
+/* ---------------- the level file ---------------- */
+static bool levelsSeen;
+/* where a name's module and place are: "before" and "after" are looked up once all lines are read */
+typedef struct { int decl; int at; bool before; } LevPlace;
+static struct { LevPlace *v; size_t n, cap; } lev;
+static uint64_t lastOf(NdIds *t, size_t n) { if (t->direct != n) bad("the export's numbers are not consecutive: no level file can go with it"); return n - 1; }
+static void levelsLine(void *arg, const char *s, size_t n) {
+  Nd *d = arg; p = s; pend = s + n; njs = 0;
+  sp(); if (p >= pend) return;
+  int o = jvalue(0); sp(); if (p < pend) bad("text after the end of the object");
+  int v;
+  if (!levelsSeen) {
+    v = opt(o, "levels"); if (v < 0) bad("not a level file: no \"levels\" in the first line");
+    if (num(get(v, "format")) != 1) bad("this program reads format 1 of a level file only");
+    int x = get(v, "export"); if (js[x].t != J_STR || js[x].n != 71 || memcmp(js[x].s, "sha256:", 7) != 0 || memcmp(js[x].s + 7, nd_sha, 64) != 0) bad("the level file was made from another export than %.300s (sha256:%s)", d->path, nd_sha);
+    if (num(get(v, "in")) != lastOf(&d->nameIds, d->nnames) || num(get(v, "il")) != lastOf(&d->levelIds, d->nlevels) || num(get(v, "ie")) != lastOf(&d->exprIds, d->nexprs)) bad("the last numbers are not those of the export");
+    levelsSeen = true; return;
+  }
+  if ((v = opt(o, "ie")) >= 0) { exprLine(d, o, v); return; }
+  if ((v = opt(o, "in")) >= 0) { nameLine(d, o, v); return; }
+  if ((v = opt(o, "il")) >= 0) { levelLine(d, o, v); return; }
+  int first = d->ndecls; declLine(d, o);
+  int b = opt(o, "before"), a = opt(o, "after"), at = -1;
+  if (b >= 0 && a >= 0) bad("both \"before\" and \"after\"");
+  if (b >= 0 || a >= 0) at = nd_constName(d, nameRef(d, b >= 0 ? b : a));
+  for (int k = first; k < d->ndecls; k++) {
+    NdDecl *x = &d->decls[k]; x->level = true;
+    if (x->bad && strcmp(x->bad, "a declaration with this name came before") == 0) x->bad = NULL;
+    GROW(lev.v, lev.n, lev.cap, 256); lev.v[lev.n++] = (LevPlace){ .decl = k, .at = at, .before = b >= 0 };
+  }
+}
+static int levCmp(const void *a, const void *b) {   /* by the place, then as in the file */
+  const LevPlace *x = a, *y = b; return x->at != y->at ? (x->at < y->at ? -1 : 1) : (x->decl > y->decl) - (x->decl < y->decl);
+}
+static void readLevels(Nd *d, const char *path) {
+  int old = d->ndecls; int *modOf = xmalloc((size_t)(old ? old : 1) * sizeof(int));
+  for (int k = 0; k < d->nmods; k++) for (int q = 0; q < d->mods[k].n; q++) modOf[d->mods[k].decls[q]] = k;
+  fileName = path; lineNo = 0; levelsSeen = false; lev.n = 0;
+  eachLine(path, levelsLine, d);
+  if (!levelsSeen) bad("an empty file");
+  size_t nnew = 0; int replaced = 0; IMap done, before, after; im_init(&done, 1024);
+  for (size_t k = 0; k < lev.n; k++) {
+    NdDecl x = d->decls[lev.v[k].decl]; int c = nd_constName(d, x.name);
+    if (im_find(&done, (uint64_t)c, NULL)) bad("two declarations of %s", name_str(c));
+    im_insert(&done, (uint64_t)c, 1);
+    uint64_t at; bool have = im_find(&d->declOf, (uint64_t)c, &at) && at < (uint64_t)old;
+    if (!have) {
+      Str b; str_init(&b); str_addf(&b, "Impl.%s", name_str(c)); int i = name_intern(b.s); str_free(&b);
+      have = im_find(&d->declOf, (uint64_t)i, &at) && at < (uint64_t)old; if (have) im_update(&d->declOf, (uint64_t)c, at);
+    }
+    if (have) { d->decls[at] = x; replaced++; continue; }
+    if (lev.v[k].at < 0) bad("%s is not in the export, and nothing says where it goes", name_str(c));
+    if (!im_find(&d->declOf, (uint64_t)lev.v[k].at, &at) || at >= (uint64_t)old) {
+      Str b; str_init(&b); str_addf(&b, "Impl.%s", name_str(lev.v[k].at)); int i = name_intern(b.s); str_free(&b);
+      if (!im_find(&d->declOf, (uint64_t)i, &at) || at >= (uint64_t)old) bad("%s goes next to %s, which is not in the export", name_str(c), name_str(lev.v[k].at));
+    }
+    lev.v[nnew] = lev.v[k]; lev.v[nnew++].at = lev.v[k].before ? (int)at : modOf[at];
+  }
+  /* the new ones, before their declarations and at the ends of their modules */
+  if (nnew) qsort(lev.v, nnew, sizeof *lev.v, levCmp);
+  im_init(&before, 256); im_init(&after, 256);
+  for (size_t k = 0; k < nnew; k++) if (!im_find(lev.v[k].before ? &before : &after, (uint64_t)lev.v[k].at, NULL)) im_insert(lev.v[k].before ? &before : &after, (uint64_t)lev.v[k].at, k);
+  if (nnew) for (int m = 0; m < d->nmods; m++) {
+    NdModule *x = &d->mods[m]; int *ds = x->decls, n = x->n; uint64_t v; x->decls = NULL; x->n = x->cap = 0;
+    for (int q = 0; q < n; q++) {
+      if (im_find(&before, (uint64_t)ds[q], &v)) for (size_t k = v; k < nnew && lev.v[k].at == ds[q]; k++) if (lev.v[k].before) modAdd(x, lev.v[k].decl);
+      modAdd(x, ds[q]);
+    }
+    if (im_find(&after, (uint64_t)m, &v)) for (size_t k = v; k < nnew && lev.v[k].at == m; k++) if (!lev.v[k].before) modAdd(x, lev.v[k].decl);
+    free(ds);
+  }
+  printf("%s: %d declarations replaced, %zu new\n", path, replaced, nnew);
+  im_free(&done); im_free(&before); im_free(&after); free(modOf);
+}
+
 static Nd *opened = NULL;
 static void idsInit(NdIds *t) { im_init(&t->other, 64); t->direct = 0; }
 Nd *nd_open(const char *path) {
@@ -330,9 +440,13 @@ Nd *nd_open(const char *path) {
   GROW(d->levels, d->nlevels, d->caplevels, 4096); memset(&d->levels[0], 0, sizeof(NdLevel)); d->levels[0].k = L_ZERO; d->nlevels = 1; idNew(&d->levelIds, 0, 0);
   fileName = d->path; lineNo = 0; metaSeen = false;
   double t0 = now_sec();
+  const char *levels = getenv("EXPOUND_LEVELS"); sha.on = levels || wantSha; if (sha.on) shaStart();
   eachLine(d->path, exportLine, d);
+  if (sha.on) shaEnd();
+  sha.on = false;
   if (!metaSeen) bad("an empty file");
   readModules(d);
+  if (levels) { nd_projFns(d); readLevels(d, levels); }
   printf("%s: %d declarations in %d modules, %zu names, %zu levels, %zu expressions; read in %.2f s, %.0f MB\n", d->path, d->ndecls, d->nmods, d->nnames - 1, d->nlevels - 1, d->nexprs,
          now_sec() - t0, (double)(d->captext + d->capnames * sizeof(NdName) + d->caplevels * sizeof(NdLevel) + d->capexprs * sizeof(NdExpr) + d->capus * 4 + (size_t)d->capdecls * sizeof(NdDecl)) / 1048576.0);
   d->next = opened; opened = d; return d;
@@ -359,6 +473,7 @@ static bool native(const char *s) {
 static bool isStructure(const NdDecl *x) { return x && x->kind == ND_IND && x->ni == 0 && !x->flag && x->nlist == 1; }
 bool nd_implemented(Nd *d, int k, NdDecl *out, int *name) {
   NdDecl *x = &d->decls[k]; int c = nd_constName(d, x->name), o = nd_implName(c); *out = *x; *name = o;
+  if (x->level) return true;
   if (o != c) return !nd_decl(d, "", o);
   const char *s = name_str(c); if (native(s)) return true;
   NdDecl *i = nd_decl(d, "Impl.", c);

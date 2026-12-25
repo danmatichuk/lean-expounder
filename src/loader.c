@@ -884,20 +884,157 @@ static uint64_t hSx(Sx *x) {
   if (x->k == SX_L && !(x->n && isA(x->l[0], "u"))) { for (int k = 0; k < x->n; k++) h = hTwo(h, hSx(x->l[k])); return h; }
   return x->k == SX_I ? hTwo(8, (uint64_t)x->i) : hTwo(9, hName(x->k == SX_A ? name_intern_n(x->s, (size_t)x->n) : name_intern(sx_str(x))));
 }
+/* EXPOUND_LEVELS_OUT=<file> writes the level file (ndjson.h) of the modules of the list, given with "trusted":
+   EXPOUND_LEVELS_FROM=<export>, EXPOUND_LEVELS_HASHES=<the export's hashes, from a run with EXPOUND_HASHES>.
+   Written are the declarations that the export does not have or has otherwise */
+static FILE *levOut = NULL; static Nd *levNd; static IMap levHash, levNames, levLv, levClosed, levOpen, levVar;
+static long levN, levL, levE; static int levNew = 0, levChanged = 0;
+static Sx **levDecls = NULL; static int levNDecls = 0; static IMap levPos;
+static void jStr(const char *s, size_t n) {
+  fputc('"', levOut);
+  for (size_t k = 0; k < n; k++) { unsigned char c = (unsigned char)s[k]; if (c == '"' || c == '\\') fprintf(levOut, "\\%c", c); else if (c < 32) fprintf(levOut, "\\u%04x", c); else fputc(c, levOut); }
+  fputc('"', levOut);
+}
+/* a name's number: the export's, if it has a name that prints so; else a new one, a component for each part between dots */
+static long jName(const char *s, size_t n) {
+  if (n == 0) return 0;
+  uint64_t v; int c = name_intern_n(s, n); if (im_find(&levNames, (uint64_t)c, &v)) return (long)v;
+  size_t k = n; while (k > 0 && s[k - 1] != '.') k--;
+  if (k == n) k = 0;   /* a dot at the end: one component */
+  long pre = k ? jName(s, k - 1) : 0; long i = ++levN;
+  fprintf(levOut, "{\"in\":%ld,\"str\":{\"pre\":%ld,\"str\":", i, pre); jStr(s + k, n - k); fputs("}}\n", levOut);
+  im_insert(&levNames, (uint64_t)c, (uint64_t)i); return i;
+}
+static long jNm(int c) { const char *s = name_str(c); return jName(s, strlen(s)); }
+static long jLevel(Level *l) {
+  uint64_t v; if (l->kind == L_ZERO) return 0;
+  if (im_find(&levLv, (uint64_t)l->id, &v)) return (long)v;
+  long a = l->kind == L_PARAM ? jNm(l->p) : jLevel(l->a), b = l->kind == L_MAX || l->kind == L_IMAX ? jLevel(l->b) : 0, i = ++levL;
+  if (l->kind == L_PARAM) fprintf(levOut, "{\"il\":%ld,\"param\":%ld}\n", i, a);
+  else if (l->kind == L_SUCC) fprintf(levOut, "{\"il\":%ld,\"succ\":%ld}\n", i, a);
+  else fprintf(levOut, "{\"il\":%ld,\"%s\":[%ld,%ld]}\n", i, l->kind == L_MAX ? "max" : "imax", a, b);
+  im_insert(&levLv, (uint64_t)l->id, (uint64_t)i); return i;
+}
+static long jVar(int32_t x) { uint64_t v; if (!im_find(&levVar, (uint64_t)(uint32_t)x, &v) || v == EXP_ABSENT) raise_fail("level file: a free variable"); return (long)v; }
+static long jTerm(Term *t, long depth) {
+  uint64_t v, key = 0; bool closed = fvs_len(t->fvs) == 0; long a, b, c, i;
+  if (closed) { if (im_find(&levClosed, (uint64_t)t->id, &v)) return (long)v; }
+  else {
+    key = expMix(0x51ed270b, t->id); for (int k = 0; k < t->fvs->n; k++) key = expMix(key, (uint64_t)(depth - jVar(t->fvs->v[k])));
+    if (im_find(&levOpen, key, &v)) return (long)v;
+  }
+  switch (t->kind) {
+    case K_SORT: a = jLevel(t->u.l); fprintf(levOut, "{\"ie\":%ld,\"sort\":%ld}\n", i = ++levE, a); break;
+    case K_CONST: {
+      int n = t->u.ls->n; long *ls = xmalloc((size_t)(n ? n : 1) * sizeof(long)); a = jNm(t->x);
+      for (int k = 0; k < n; k++) ls[k] = jLevel(t->u.ls->l[k]);
+      fprintf(levOut, "{\"ie\":%ld,\"const\":{\"name\":%ld,\"us\":[", i = ++levE, a);
+      for (int k = 0; k < n; k++) fprintf(levOut, k ? ",%ld" : "%ld", ls[k]);
+      fputs("]}}\n", levOut); free(ls); break;
+    }
+    case K_VAR: a = depth - 1 - jVar(t->x); fprintf(levOut, "{\"ie\":%ld,\"bvar\":%ld}\n", i = ++levE, a); break;
+    case K_APP: a = jTerm(t->u.c.a, depth); b = jTerm(t->u.c.b, depth); fprintf(levOut, "{\"ie\":%ld,\"app\":{\"fn\":%ld,\"arg\":%ld}}\n", i = ++levE, a, b); break;
+    case K_LAM: case K_PI: case K_LET: {
+      Term *x = t->u.c.a; a = jTerm(varTy(x), depth); c = t->kind == K_LET ? jTerm(varVal(x), depth) : 0;
+      uint64_t old; bool had = im_find(&levVar, (uint64_t)(uint32_t)varId(x), &old);
+      im_update(&levVar, (uint64_t)(uint32_t)varId(x), (uint64_t)depth);
+      b = jTerm(t->u.c.b, depth + 1);
+      im_update(&levVar, (uint64_t)(uint32_t)varId(x), had ? old : EXP_ABSENT); i = ++levE;
+      if (t->kind == K_LET) fprintf(levOut, "{\"ie\":%ld,\"letE\":{\"name\":0,\"type\":%ld,\"value\":%ld,\"body\":%ld,\"nondep\":false}}\n", i, a, c, b);
+      else fprintf(levOut, "{\"ie\":%ld,\"%s\":{\"name\":0,\"type\":%ld,\"body\":%ld,\"binderInfo\":\"default\"}}\n", i, t->kind == K_LAM ? "lam" : "forallE", a, b);
+      break;
+    }
+    case K_LIT: fprintf(levOut, "{\"ie\":%ld,\"natVal\":\"", i = ++levE); mpz_out_str(levOut, 10, t->u.n); fputs("\"}\n", levOut); break;
+    case K_PROJ: a = jTerm(t->u.pj.e, depth); b = jNm(t->u.pj.s); fprintf(levOut, "{\"ie\":%ld,\"proj\":{\"typeName\":%ld,\"idx\":%d,\"struct\":%ld}}\n", i = ++levE, b, t->x, a); break;
+    default: raise_fail("level file: term");
+  }
+  im_insert(closed ? &levClosed : &levOpen, closed ? (uint64_t)t->id : key, (uint64_t)i); return i;
+}
+static long jSxName(Sx *x) { const char *s = x->k == SX_A ? name_str(name_intern_n(x->s, (size_t)x->n)) : sx_str(x); return jName(s, strlen(s)); }
+static void levelsDecl(DeclCtx *c, Term *ty, Term *val, uint64_t t, uint64_t v, uint64_t h) {
+  uint64_t o; int id = name_intern(c->name); bool had = im_find(&levHash, (uint64_t)id, &o);
+  if (had && o == hTwo(hTwo(hTwo(t, v), h), hName(name_intern(c->kind)))) return;
+  if (had) levChanged++; else levNew++;
+  Sx **l = c->l; im_clear(&levClosed); im_clear(&levOpen); im_clear(&levVar);
+  long a = jTerm(ty, 0), b = 0; if (val) { cfg.inProof = true; b = jTerm(val, 0); cfg.inProof = false; }
+  bool ind = strcmp(c->kind, "ind") == 0, ctor = strcmp(c->kind, "ctor") == 0, rec = strcmp(c->kind, "rec") == 0;
+  long rs[256][2], name = jNm(id), *ps = xmalloc((size_t)(c->nlps + 1) * sizeof(long)), in = ctor ? jSxName(l[4]) : 0; int nr = 0;
+  for (int k = 0; k < c->nlps; k++) ps[k] = jNm(c->lps[k]);
+  if (rec) for (int k = 0; k < l[9]->n; k++, nr++) {
+    if (nr == 256) raise_fail("level file: a recursor with more than 256 rules");
+    im_clear(&levClosed); im_clear(&levOpen); im_clear(&levVar);
+    cfg.inProof = true; rs[nr][0] = jSxName(l[9]->l[k]->l[0]); rs[nr][1] = jTerm(conv(c->f, (int)l[9]->l[k]->l[2]->i, NULL), 0); cfg.inProof = false;
+  }
+  long cs[256]; if (ind) { if (l[6]->n > 256) raise_fail("level file: a type with more than 256 constructors"); for (int k = 0; k < l[6]->n; k++) cs[k] = jSxName(l[6]->l[k]); }
+  /* a new one: before the next declaration of the module that the export has, or after the last one */
+  long at = 0; const char *where = NULL; uint64_t p0;
+  if (!had && im_find(&levPos, (uint64_t)id, &p0)) {
+    for (int k = (int)p0 + 1; k < levNDecls && !where; k++) if (im_find(&levHash, (uint64_t)name_intern(sx_str(levDecls[k]->l[1])), NULL)) { where = "before"; at = jSxName(levDecls[k]->l[1]); }
+    for (int k = (int)p0 - 1; k >= 0 && !where; k--) if (im_find(&levHash, (uint64_t)name_intern(sx_str(levDecls[k]->l[1])), NULL)) { where = "after"; at = jSxName(levDecls[k]->l[1]); }
+    if (!where) raise_fail("level file: the export has nothing of this module");
+  }
+  fputc('{', levOut); if (where) fprintf(levOut, "\"%s\":%ld,", where, at);
+  if (ind || ctor || rec) fprintf(levOut, "\"inductive\":{%s\"%s\":[", ind ? "\"ctors\":[],\"recs\":[]," : ctor ? "\"types\":[],\"recs\":[]," : "\"types\":[],\"ctors\":[],", ind ? "types" : ctor ? "ctors" : "recs");
+  else fprintf(levOut, "\"%s\":", c->kind);
+  fprintf(levOut, "{\"name\":%ld,\"levelParams\":[", name); for (int k = 0; k < c->nlps; k++) fprintf(levOut, k ? ",%ld" : "%ld", ps[k]);
+  fprintf(levOut, "],\"type\":%ld", a); if (val) fprintf(levOut, ",\"value\":%ld", b);
+#define I(k) ((long)l[k]->i)
+  if (strcmp(c->kind, "def") == 0) { if (l[5]->k == SX_I) fprintf(levOut, ",\"hints\":{\"regular\":%ld}", I(5)); else fprintf(levOut, ",\"hints\":\"%s\"", isA(l[5], "abbrev") ? "abbrev" : "opaque"); }
+  if (ind) { fprintf(levOut, ",\"numParams\":%ld,\"numIndices\":%ld,\"isRec\":%s,\"ctors\":[", I(4), I(5), I(7) ? "true" : "false"); for (int k = 0; k < l[6]->n; k++) fprintf(levOut, k ? ",%ld" : "%ld", cs[k]); fputc(']', levOut); }
+  if (ctor) fprintf(levOut, ",\"induct\":%ld,\"numParams\":%ld,\"numFields\":%ld", in, I(5), I(6));
+  if (rec) {
+    fprintf(levOut, ",\"numParams\":%ld,\"numIndices\":%ld,\"numMotives\":%ld,\"numMinors\":%ld,\"k\":%s,\"rules\":[", I(4), I(5), I(6), I(7), I(8) ? "true" : "false");
+    for (int k = 0; k < nr; k++) fprintf(levOut, "%s{\"ctor\":%ld,\"nfields\":%ld,\"rhs\":%ld}", k ? "," : "", rs[k][0], (long)l[9]->l[k]->l[1]->i, rs[k][1]);
+    fputc(']', levOut);
+  }
+#undef I
+  fputs(ind || ctor || rec ? "}]}}\n" : "}}\n", levOut); free(ps);
+}
+static void levelsOpen(void) {
+  const char *out = getenv("EXPOUND_LEVELS_OUT"), *from = getenv("EXPOUND_LEVELS_FROM"), *hs = getenv("EXPOUND_LEVELS_HASHES");
+  if (!out) return;
+  if (!from || !hs) raise_fail("EXPOUND_LEVELS_OUT needs EXPOUND_LEVELS_FROM and EXPOUND_LEVELS_HASHES");
+  nd_shaOn(); levNd = nd_open(from); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
+  IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos }; for (int k = 0; k < 7; k++) im_init(ms[k], 1024);
+  size_t cap = 1 << 16; char *b = xmalloc(cap);
+  while (fgets(b, (int)cap, in)) {
+    char *x[5]; int n = 0; for (char *q = b; n < 5; q++) { x[n++] = q; q = strchr(q, '\t'); if (!q) break; *q = 0; }
+    if (n != 5) raise_fail("EXPOUND_LEVELS_HASHES: not a file of EXPOUND_HASHES");
+    im_update(&levHash, (uint64_t)name_intern(x[1]), hTwo(hTwo(hTwo(strtoull(x[2], NULL, 16), strtoull(x[3], NULL, 16)), strtoull(x[4], NULL, 16)), hName(name_intern(x[0]))));
+  }
+  free(b); fclose(in);
+  /* names of declarations first: a name that only prints so is another name */
+  for (int k = 0; k < levNd->ndecls; k++) { int c = nd_constName(levNd, levNd->decls[k].name); if (!im_find(&levNames, (uint64_t)c, NULL)) im_insert(&levNames, (uint64_t)c, levNd->decls[k].name); }
+  for (size_t k = 1; k < levNd->nnames; k++) { int c = nd_name(levNd, (uint32_t)k); if (!im_find(&levNames, (uint64_t)c, NULL)) im_insert(&levNames, (uint64_t)c, k); }
+  if (levNd->nameIds.direct != levNd->nnames || levNd->levelIds.direct != levNd->nlevels || levNd->exprIds.direct != levNd->nexprs) raise_fail("the export's numbers are not consecutive: no level file can go with it");
+  levN = (long)levNd->nnames - 1; levL = (long)levNd->nlevels - 1; levE = (long)levNd->nexprs - 1;
+  levOut = fopen(out, "wb"); if (!levOut) raise_fail("cannot write EXPOUND_LEVELS_OUT");
+  fprintf(levOut, "{\"levels\":{\"format\":1,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld}}\n", nd_sha, levN, levL, levE);
+}
+static void levelsModule(Sx **decls, int n) {
+  if (!levOut) return;
+  levDecls = decls; levNDecls = n; im_clear(&levPos);
+  for (int k = 0; k < n; k++) im_update(&levPos, (uint64_t)name_intern(sx_str(decls[k]->l[1])), (uint64_t)k);
+}
 static void hashDecl(DeclCtx *c) {
   Sx **l = c->l; bool val = strcmp(c->kind, "def") == 0 || strcmp(c->kind, "thm") == 0 || strcmp(c->kind, "opaque") == 0, rec = strcmp(c->kind, "rec") == 0;
   HCtx x; im_init(&x.depth, 256); im_init(&x.memo, 1024); x.n = 0;
-  uint64_t t = hTerm(&x, conv(c->f, (int)l[3]->i, NULL)), v = 0, h = hSx(l[2]);
-  if (val) { cfg.inProof = true; v = hTerm(&x, conv(c->f, (int)l[4]->i, NULL)); cfg.inProof = false; }
+  Term *ty = conv(c->f, (int)l[3]->i, NULL), *vl = NULL;
+  uint64_t t = hTerm(&x, ty), v = 0, h = hSx(l[2]);
+  if (val) { cfg.inProof = true; vl = conv(c->f, (int)l[4]->i, NULL); v = hTerm(&x, vl); cfg.inProof = false; }
   for (int k = val ? 5 : 4; k < c->n; k++) {
     if (rec && k == 9) for (int q = 0; q < l[9]->n; q++) { Sx **r = l[9]->l[q]->l; h = hTwo(hTwo(h, hSx(r[0])), hSx(r[1])); cfg.inProof = true; h = hTwo(h, hTerm(&x, conv(c->f, (int)r[2]->i, NULL))); cfg.inProof = false; }
     else h = hTwo(h, hSx(l[k]));
   }
   im_free(&x.depth); im_free(&x.memo);
-  fprintf(hashOut, "%s\t%s\t%016llx\t%016llx\t%016llx\n", c->kind, c->name, (unsigned long long)t, (unsigned long long)v, (unsigned long long)h);
+  if (levOut) levelsDecl(c, ty, vl, t, v, h);
+  if (hashOut) fprintf(hashOut, "%s\t%s\t%016llx\t%016llx\t%016llx\n", c->kind, c->name, (unsigned long long)t, (unsigned long long)v, (unsigned long long)h);
 }
-static bool hashing(void) { static int on = -1; if (on < 0) { const char *p = getenv("EXPOUND_HASHES"); hashOut = p ? fopen(p, "wb") : NULL; hashBeta = getenv("EXPOUND_HASHES_BETA") != NULL; on = hashOut != NULL; } return on; }
-void hash_close(void) { if (hashOut) fclose(hashOut); }
+static bool hashing(void) { static int on = -1; if (on < 0) { const char *p = getenv("EXPOUND_HASHES"); hashOut = p ? fopen(p, "wb") : NULL; hashBeta = getenv("EXPOUND_HASHES_BETA") != NULL; levelsOpen(); on = hashOut || levOut; } return on; }
+void hash_close(void) {
+  if (hashOut) fclose(hashOut);
+  if (levOut) { fclose(levOut); printf("level file: %d declarations of the export replaced, %d new\n", levChanged, levNew); }
+}
 
 /* the body of a declaration: its outcome (exceptions pass through) */
 static OutKind body(DeclCtx *c) {
@@ -1069,7 +1206,7 @@ static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
     if (rec) r = body(c);
     if (hash) {
       /* a constant that comes later in the module: the declaration is taken again after it */
-      Handler hh; if (TRY(hh)) { hashDecl(c); try_pop(&hh); } else { cfg.inProof = false; if (!rec || g_ex != EX_UNKNOWN) rethrow(); fprintf(hashOut, "rec\t%s\t-\t-\t-\n", c->name); }
+      Handler hh; if (TRY(hh)) { hashDecl(c); try_pop(&hh); } else { cfg.inProof = false; if (!rec || g_ex != EX_UNKNOWN) rethrow(); if (hashOut) fprintf(hashOut, "rec\t%s\t-\t-\t-\n", c->name); }
     }
     if (!rec) r = body(c);
     try_pop(&h);
@@ -1834,6 +1971,7 @@ void load_module(const char *path, const char *modName) {
     bool *done = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     IMap posOf; im_init(&posOf, 1024);
+    if (g_trustModule && hashing()) levelsModule(decls, ndecls);
     for (int q = 0; q < ndecls; q++) {
       Sx *x = decls[q];
       if (x->n >= 2 && x->l[1]->k == SX_S && (isA(x->l[0], "def") || isA(x->l[0], "thm") || isA(x->l[0], "opaque") || isA(x->l[0], "axiom")))

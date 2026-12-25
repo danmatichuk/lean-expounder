@@ -19,6 +19,7 @@ typedef struct {
   int hint;                                 /* a definition's: -1 abbrev, -2 opaque, else its height */
   int np, ni, nmot, nmin, nf; bool flag;    /* flag: a type's isRec, a recursor's k */
   uint32_t *list; int nlist;                /* a type's constructors; a recursor's rules, three numbers each */
+  bool level;                               /* from the level file: taken as it is */
 } NdDecl;
 
 typedef struct { char *name; int *decls; int n, cap; } NdModule;
@@ -57,4 +58,13 @@ NdDecl *nd_decl(Nd *d, const char *pre, int c);   /* the declaration of <pre><na
 void nd_projFns(Nd *d);
 int nd_projFn(Nd *d, int s, int field);
 bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
+/* The level file (EXPOUND_LEVELS=<file>.levels.ndjson), read after the export. First line
+     {"levels":{"format":1,"export":"sha256:<of the export>","in":N,"il":N,"ie":N}}
+   with the last number of a name, level and expression in the export; then lines as in the export, whose numbers go on
+   from those and which may name any earlier number of either file. A declaration takes the place of the one of its name
+   (or of Impl.<name>, if only that is there). Any other is new, and its line says where it goes, next to "thm", "def"...:
+   "before":<name of a declaration of the export>, or "after": at the end of that one's module.
+   What the file declares is taken as it is: no implementation is put in its place. */
+void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
+extern char nd_sha[65];                     /* of the last export read */
 #endif

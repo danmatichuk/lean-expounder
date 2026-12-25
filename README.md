@@ -70,6 +70,16 @@ recursor. `--check` on Lean's export alone needs none of this.
 `tools/compare_hashes.py` compares two such files, so two exports in any form. (`EXPOUND_HASHES_BETA=1`: with the types of
 binders head-reduced, which our `.sexp` exporter does in the values in which it rewrites a projection.)
 
+### Level files
+
+`EXPOUND_LEVELS=<file>.levels.ndjson` gives declarations that take the place of the export's, or are new: what the level
+solver changes. `src/ndjson.h` describes the form. The file holds the hash of its export, and is refused with another one.
+It is written from the solver's modules:
+
+    EXPOUND_IMPLEMENTATIONS=1 EXPOUND_HASHES=export.hash ./expounder.exe list1    # list1: trusted proof.ndjson
+    EXPOUND_LEVELS_FROM=proof.ndjson EXPOUND_LEVELS_HASHES=export.hash \
+      EXPOUND_LEVELS_OUT=proof.levels.ndjson ./expounder.exe list2                # list2: a line trusted <file>.sexp for each module
+
 ## Environment variables
 
 A setting under its old name (`MLCHECK_...`) stops the run with a message that gives the new one.
