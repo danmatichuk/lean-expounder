@@ -434,9 +434,7 @@ static void placeUnit(int u, bool pulled) {
   free(uses);
   for (int q = pl.from[u]; q < pl.from[u + 1]; q++) modAdd(pl.out, pl.ds[q]);
 }
-static void placeNew(Nd *d, NdModule *x, int old) {
-  bool some = false; for (int q = 0; q < x->n; q++) if (x->decls[q] >= old) some = true;
-  if (!some) return;
+static void placeOpen(Nd *d, NdModule *x, int old) {
   if (!pl.seen) { pl.seen = xcalloc(d->nexprs, sizeof(uint32_t)); pl.stamp = 0; }
   pl.d = d; pl.old = old; pl.n = x->n; pl.ds = x->decls; pl.out = x; x->decls = NULL; x->n = x->cap = 0; pl.nunits = 0;
   pl.unit = xmalloc((size_t)pl.n * sizeof(int)); pl.from = xmalloc((size_t)(pl.n + 1) * sizeof(int)); pl.hasNew = xcalloc((size_t)pl.n, sizeof(bool)); pl.state = xcalloc((size_t)pl.n, 1); im_init(&pl.at, 256);
@@ -449,8 +447,34 @@ static void placeNew(Nd *d, NdModule *x, int old) {
     int c = nd_constName(d, y->name); if (!im_find(&pl.at, (uint64_t)c, NULL)) im_insert(&pl.at, (uint64_t)c, (uint64_t)q);
   }
   pl.from[pl.nunits] = pl.n;
-  for (int u = 0; u < pl.nunits; u++) placeUnit(u, false);
+}
+static void placeClose(void) {
   free(pl.ds); free(pl.unit); free(pl.from); free(pl.hasNew); free(pl.state); im_free(&pl.at);
+}
+static void placeNew(Nd *d, NdModule *x, int old) {
+  bool some = false; for (int q = 0; q < x->n; q++) if (x->decls[q] >= old) some = true;
+  if (!some) return;
+  placeOpen(d, x, old); for (int u = 0; u < pl.nunits; u++) placeUnit(u, false);
+  placeClose();
+}
+/* EXPOUND_SPLIT=<new module>=<module>:<name>,<name>...: these declarations and what they use of their module become a module of their
+   own, right before it. For Isabelle, which proves Cardinal's theorem at two levels between two modules (Semantic/sem_card.ML). */
+static void splitModule(Nd *d, const char *s) {
+  const char *e = strchr(s, '='), *c = e ? strchr(e, ':') : NULL; if (!c || e == s) raise_fail("EXPOUND_SPLIT: <new module>=<module>:<name>,<name>...");
+  char m[1000]; int at = -1;
+  for (int k = 0; k < d->nmods; k++) { size_t n = strlen(d->mods[k].name); if (n == (size_t)(c - e - 1) && memcmp(d->mods[k].name, e + 1, n) == 0) at = k; if (n == (size_t)(e - s) && memcmp(d->mods[k].name, s, n) == 0) { snprintf(m, sizeof m, "EXPOUND_SPLIT: module %.500s is there already", d->mods[k].name); raise_fail(m); } }
+  if (at < 0) { snprintf(m, sizeof m, "EXPOUND_SPLIT: the export has no module %.*s", (int)(c - e - 1 < 500 ? c - e - 1 : 500), e + 1); raise_fail(m); }
+  modNew(d, s, (size_t)(e - s)); NdModule fresh = d->mods[d->nmods - 1]; NdModule *x = &d->mods[at];
+  placeOpen(d, x, 0); pl.out = &fresh;
+  for (const char *a = c + 1; ; ) {
+    const char *b = strchr(a, ','); size_t n = b ? (size_t)(b - a) : strlen(a); uint64_t v;
+    if (!im_find(&pl.at, (uint64_t)name_intern_n(a, n), &v)) { snprintf(m, sizeof m, "EXPOUND_SPLIT: %.400s has no declaration %.*s", x->name, (int)(n < 400 ? n : 400), a); raise_fail(m); }
+    placeUnit(pl.unit[v], true); if (!b) break; a = b + 1;
+  }
+  for (int u = 0; u < pl.nunits; u++) if (!pl.state[u]) for (int q = pl.from[u]; q < pl.from[u + 1]; q++) modAdd(x, pl.ds[q]);
+  placeClose(); free(pl.seen); pl.seen = NULL;
+  memmove(&d->mods[at + 1], &d->mods[at], (size_t)(d->nmods - 1 - at) * sizeof *d->mods); d->mods[at] = fresh;
+  printf("%s: %d declarations of %s in a module before it, %s\n", d->path, fresh.n, d->mods[at + 1].name, fresh.name);
 }
 static void readLevels(Nd *d, const char *path) {
   int old = d->ndecls; int *modOf = xmalloc((size_t)(old ? old : 1) * sizeof(int));
@@ -557,6 +581,7 @@ Nd *nd_open(const char *path) {
     }
     d->plain = q; d->input = r;
   }
+  const char *split = getenv("EXPOUND_SPLIT"); if (split && *split) splitModule(d, split);
   printf("%s: %d declarations in %d modules, %zu names, %zu levels, %zu expressions; read in %.2f s, %.0f MB\n", d->path, d->ndecls, d->nmods, d->nnames - 1, d->nlevels - 1, d->nexprs,
          now_sec() - t0, (double)(d->captext + d->capnames * sizeof(NdName) + d->caplevels * sizeof(NdLevel) + d->capexprs * sizeof(NdExpr) + d->capus * 4 + (size_t)d->capdecls * sizeof(NdDecl)) / 1048576.0);
   d->next = opened; opened = d; return d;

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 typedef uint32_t u32; typedef uint64_t u64;
 static unsigned char *B; static size_t N;
@@ -196,11 +197,15 @@ int main(int argc, char **argv) {
   }
   if (argc != 3) { fprintf(stderr, "scan OUTPREFIX LIST\n"); return 2; }
   char path[4096], fn[4200]; FILE *o[4]; const char *sfx[4] = {"mod", "decl", "rule", "gap"};
-  for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
+  /* with NAMES or CONSTS only that table is written: the others may be there from the scan before; a bad file is named on stderr */
+  bool all = !uo && !getenv("CONSTS"); for (int k = 0; k < 4; k++) o[k] = stderr;
+  if (all) for (int k = 0; k < 4; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
+  if (all) {
   fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\n");
   fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\tlocal_defs\tshared_size\n");
   fprintf(o[2], "module\tkind\trule\tcount\n");
   fprintf(o[3], "module\twhat\tfact\tterm\tdetail\n");
+  }
   FILE *co = NULL; if (getenv("CONSTS")) { snprintf(fn, sizeof fn, "%s.const.tsv", argv[1]); co = fopen(fn, "wb"); if (!co) { perror(fn); return 1; } }
   FILE *lst = fopen(argv[2], "rb"); if (!lst) { perror(argv[2]); return 1; }
   while (fgets(path, sizeof path, lst)) {

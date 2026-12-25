@@ -80,6 +80,12 @@ recursors; an implemented recursor with its equations (`ImplAux.Iota`), an opera
 A name that the export does not have ends the run with exit code 2. `EXPOUND_NEEDED=<file>` is another setting: it takes the
 list as it is, and keeps all inductive types.
 
+`EXPOUND_SPLIT=<new module>=<module>:<name>,<name>...` puts these declarations of a module, with what they use of it, into a
+module of their own right before it; the list then has a line for each (`PROOF.ndjson#<new module>`, `PROOF.ndjson#<module>`).
+
+`tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
+levels), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
+
 ### Level files
 
 `EXPOUND_LEVELS=<file>.levels.ndjson` gives declarations that take the place of the export's, or are new: what the level

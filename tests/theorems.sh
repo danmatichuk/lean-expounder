@@ -82,4 +82,10 @@ refused 'module M' x.list 'the export has no module M'
 refused @absent x.list 'cannot read absent'
 echo 'trusted A.sexp' > a.list; refused plain a.list 'the list has another file'
 [ "$(EXPOUND_THEOREMS='module x' "$exe" x.list | grep -c 'EXPOUND_THEOREMS need 11 of ')" = 1 ] || fail "a module's theorems"
+# EXPOUND_SPLIT: byR and what it uses are a module of their own, before the rest
+printf 'x.ndjson#y\nx.ndjson#x\n' > s.list; mkdir d
+EXPOUND_SPLIT=y=x:byR EXPOUND_THEOREMS=byR,plain EXPOUND_DERIVATION_DIR=d "$exe" s.list > log || fail "split" log
+grep -q '^y: 7 decls, 7 ok' log && grep -q '^x: 2 decls, 2 ok' log && [ -s d/y.deriv ] && [ -s d/x.deriv ] || fail "split: not two modules of 7 and 2 declarations" log
+split() { EXPOUND_SPLIT="$1" "$exe" x.list > log; [ $? = 2 ] && grep -qF "$2" log || fail "split $1 is not refused" log; echo "refused: $2"; }
+split y=x:nowhere 'x has no declaration nowhere'; split y=z:byR 'the export has no module z'; split x=x:byR 'module x is there already'
 echo ok

@@ -1,0 +1,88 @@
+"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT]
+
+The derivations of a whole proof, in parts, with the settings of the merged proof's.
+LIST: PROOF.ndjson#MODULE (with --levels PROOF.levels.ndjson) or MODULE.sexp, one a line, in checking order. The level file must have the
+._stage theorems (tools/pass.py): no comparison of levels is taken without its theorem here.
+--theorems: only what these need is read (EXPOUND_THEOREMS=@FILE); --needed: the names of the list (EXPOUND_NEEDED).
+--split NEW=MODULE:NAME,..: these declarations as a module of their own before MODULE (EXPOUND_SPLIT); DIR/list is LIST with it.
+--parts: the modules are cut into N runs of about the same number of facts (--facts, a table "module, facts" of an earlier set), J at a
+time. A run takes the modules before its own as they are. When its heap is past --stop MB it ends before the next module and is followed by another.
+DIR/derivs/MODULE.deriv for every module, and sources.sha256; DIR/work: lists, logs. DIR/failures.tsv: what failed. Runs that are
+complete are not made again: start the same command again after a stop."""
+import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
+A = argparse.ArgumentParser()
+for x in "exe list out".split(): A.add_argument("--" + x, required=True)
+for x in "levels theorems needed facts".split(): A.add_argument("--" + x)
+A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
+A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args()
+if a.theorems and a.needed: sys.exit("--theorems or --needed, not both")
+ab = lambda p: os.path.abspath(p).replace("\\", "/"); O = ab(a.out); W = O + "/work"; os.makedirs(W, exist_ok=True); os.makedirs(O + "/derivs", exist_ok=True)
+for f in (a.same, a.levels, a.theorems, a.needed, a.facts):
+    if f and not os.path.exists(f): sys.exit("no " + f)
+order = [l.strip() for l in open(a.list, encoding="utf-8-sig") if l.strip()]
+if a.split:
+    new, old = re.split("[=:]", a.split)[:2]; at = [i for i, l in enumerate(order) if l.endswith("#" + old)]
+    if len(at) != 1: sys.exit("--split: the list has no line #" + old)
+    order.insert(at[0], order[at[0]][:-len(old)] + new)
+open(O + "/list", "w", encoding="utf-8", newline="\n").writelines(l + "\n" for l in order)
+name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"(\.impl)?\.sexp$", "", os.path.basename(p))
+mods = [name(p) for p in order]
+if len(set(mods)) != len(mods): sys.exit("a module is twice in the list")
+S = {"STAGES": "1", "CTOR_STUCK": "0", "CUM_STAGETY": "Cardinal,Ordinal", "CUM_STAGEVAL": "Cardinal,Ordinal", "CUM_NOT": "Cardinal.univ,Ordinal.univ",
+     "CUM_SAME": "@" + ab(a.same), "DERIVATION_FORGET": "1", "DERIVATION_INFER": "1", "LAZY_TY": "1", "STACK_MB": "1500", "NODE_LIMIT": "40000000",
+     "TEMP_LIMIT": "20000000", "DECL_SECONDS": str(a.seconds), "THREADS": "1", "OVERLAP": "0", "HEAP_MB": str(a.heap), "HEAP_STOP_MB": str(a.stop),
+     "HEAP_GATE_PCT": "85", "STOP_UNREAD": "1", "THREAD_DIR": W}
+if a.split: S["SPLIT"] = a.split
+if a.levels: S["LEVELS"] = ab(a.levels)
+if a.theorems: S["THEOREMS"] = "@" + ab(a.theorems)
+if a.needed: S["NEEDED"] = ab(a.needed)
+if any("#" in os.path.basename(p) for p in order): S["IMPLEMENTATIONS"] = "1"
+E0 = {k: v for k, v in os.environ.items() if not k.startswith(("EXPOUND_", "MLCHECK_"))}
+facts = {}
+if a.facts:
+    for l in open(a.facts, encoding="utf-8"):
+        r = l.rstrip("\n").split("\t")
+        if len(r) > 1 and r[1].isdigit(): facts[r[0]] = int(r[1])
+cost = [facts.get(m, 3000) + 3000 for m in mods]; cuts = [0]; c = 0
+for i, x in enumerate(cost):
+    if len(cuts) < a.parts and c >= len(cuts) * sum(cost) / a.parts and i > cuts[-1]: cuts.append(i)
+    c += x
+cuts.append(len(order)); lock = threading.Lock(); stop = threading.Event()
+def say(*x):
+    with lock: print(time.strftime("%H:%M:%S"), *x, flush=True)
+def part(k):
+    at, end = cuts[k], cuts[k + 1]; j = 0
+    while at < end:
+        f = "%s/p%d.%d" % (W, k + 1, j); d = f + ".derivs"
+        if not os.path.exists(f + ".done"):
+            if stop.is_set(): return
+            shutil.rmtree(d, ignore_errors=True); os.makedirs(d); t = time.time()
+            with open(f + ".lst", "w", encoding="utf-8", newline="\n") as o: o.writelines(("trusted " if i < at else "") + order[i] + "\n" for i in range(end))
+            env = {**E0, **{"EXPOUND_" + x: y for x, y in S.items()}, "EXPOUND_DERIVATION_DIR": d, "EXPOUND_OUT": f + ".tsv"}
+            with open(f + ".log", "wb") as lg: rc = subprocess.run([a.exe, f + ".lst"], stdout=lg, stderr=subprocess.STDOUT, env=env).returncode
+            log = open(f + ".log", encoding="utf-8", errors="replace").read(); m = re.search(r"^stopping before (.*): heap", log, re.M); q = re.search(r"^TOTAL: .*", log, re.M)
+            nxt = order.index(m[1].strip()) if m else end
+            if rc or not q or nxt <= at:
+                stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*", log, re.M))))); return
+            lack = [x for x in mods[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
+            if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
+            open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))
+        at = int(open(f + ".done").read()); j += 1
+with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex: list(ex.map(part, range(len(cuts) - 1)))
+if stop.is_set(): sys.exit("not complete")
+fail = []; tot = [0, 0]; src = None
+for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
+    f = W + "/" + f; q = re.search(r"^TOTAL: \d+ modules; \d+ ok, (\d+) fail, (\d+) timeout", open(f + ".log", encoding="utf-8", errors="replace").read(), re.M)
+    tot = [x + int(y) for x, y in zip(tot, q.groups())]; fail += [l for l in open(f + ".tsv", encoding="utf-8", errors="replace") if l[:2] in ("F\t", "T\t")]
+    if not os.path.isdir(f + ".derivs"): continue
+    for x in os.listdir(f + ".derivs"):
+        p = f + ".derivs/" + x
+        if x == "sources.sha256":
+            s = open(p, "rb").read()
+            if src not in (None, s): sys.exit(f + ": written from other sources than the runs before")
+            src = s
+        os.replace(p, O + "/derivs/" + x)
+    os.rmdir(f + ".derivs")
+open(O + "/failures.tsv", "w", encoding="utf-8", newline="\n").writelines(fail)
+have = sum(os.path.exists("%s/derivs/%s.deriv" % (O, m)) for m in mods); print("%d of %d modules; %d fail, %d timeouts" % (have, len(mods), *tot))
+sys.exit(0 if have == len(mods) else 1)
