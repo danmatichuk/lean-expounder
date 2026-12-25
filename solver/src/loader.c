@@ -193,9 +193,19 @@ static void addExpr(File *f, int64_t i, Sx **r, int n) {
 }
 
 /* ---------------- checked constructors ---------------- */
+/* an application, or a variable of a let, that is there already was checked when it was made, but its height constraints
+   went with the attempt (or the unit) that made it: one that gave any is checked again */
+static IMap withCons; static bool withConsInit = false;
+static bool hadCons(Term *t) { uint64_t v; return rl_on && withConsInit && im_find(&withCons, (uint64_t)(uintptr_t)t, &v); }
+static void noteCons(Term *t, long m0) {
+  if (!rl_on || rl_mark() <= m0 || t->pad) return;
+  if (!withConsInit) { im_init(&withCons, 256); withConsInit = true; }
+  im_update(&withCons, (uint64_t)(uintptr_t)t, 1);
+}
 static Term *cApp(Term *f, Term *a) {
   Term *t = lookupApp(f, a);
-  if (t) return t;
+  if (t && !hadCons(t)) return t;
+  long m0 = rl_mark();
   Term *tf = tyOf(f);
   Term *w = whnf(tf);
   if (w->kind == K_PI) {
@@ -218,14 +228,20 @@ static Term *cApp(Term *f, Term *a) {
     char *s = term_str(4, f); str_add(&b, s); free(s);
     free(g_exmsg); g_exmsg = b.s; throw_ex(EX_TYPE);
   }
-  return mkApp(f, a);
+  if (t) return t;
+  t = mkApp(f, a);
+  noteCons(t, m0);
+  return t;
 }
 static Term *cVar(int32_t i, Term *a, Term *vo) {
   Term *t = lookupVar(i, a, vo);
-  if (t) return t;
+  if (t && !hadCons(t)) return t;
+  long m0 = rl_mark();
   sortOf(tyOf(a));
   if (vo && !subtypeT(tyOf(vo), a)) err("let value type mismatch");
-  return mkVar(i, a, vo);
+  if (t) return t;
+  t = mkVar(i, a, vo); noteCons(t, m0);
+  return t;
 }
 static Term *cPi(Term *v, Term *b) {
   Term *t = lookupPi(v, b);
