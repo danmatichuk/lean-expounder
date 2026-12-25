@@ -50,7 +50,7 @@ srcs = set()
 for i, p in enumerate(paths):
     ls = open(p, encoding='utf-8').read().split('\n')
     decls = [(j, D.match(l)) for j, l in enumerate(ls) if l[:2] not in ('(E', '(L')]
-    typ = lambda j, m: re.match(r' \([^)]*\) \d+ ("(?:[^"\\]|\\.)*")', ls[j][m.end():])[1]
+    typ = lambda j, m: re.match(r' \([^)]*\) \d+ ("(?:[^"\\]|\\.)*"|\(u [^)]*\))', ls[j][m.end():])[1]
     last = {}   # of a type: its last constructor, its recursor
     for j, m in decls:
         if m and m[1] == 'ctor': last[typ(j, m)] = j
@@ -74,7 +74,7 @@ for i, p in enumerate(paths):
             if k in seenE or k not in E: continue
             seenE.add(k); q = E[k].split(' ', 3)
             if q[2] == 'const':
-                c = re.match(r'"(?:[^"\\]|\\.)*"', q[3])[0]
+                c = re.match(r'"(?:[^"\\]|\\.)*"|\(u [^)]*\)', q[3])[0]
                 if c in at:
                     i2, kd = at[c]
                     if c in home and i2 < j: r = max(r, home[c])
