@@ -167,8 +167,14 @@ int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report)
 extern bool rl_late, rlRelevel;
 extern bool rl_wantBlame;                  /* print the cycle of a unit whose heights grow without bound */
 void lv_unknowns(Level *h, void (*f)(int u));
-int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max);   /* height polymorphism: seeds for the unknowns of a unit's types */
-uint64_t rl_seedMask(int u, const int *seeds, int ns);   /* the seeds in the solution of an unknown */
+int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *key, const uint8_t *stored);   /* height polymorphism: seeds for the unknowns of a unit's types */
+#define MAX_SEEDS 256                      /* the most free levels of a declaration; MLCHECK_RL_MAXSEEDS says how many are used */
+typedef struct { uint64_t w[MAX_SEEDS / 64]; } SeedSet;
+static inline bool ss_has(const SeedSet *s, int k) { return (s->w[k / 64] >> (k % 64)) & 1; }
+static inline void ss_add(SeedSet *s, int k) { s->w[k / 64] |= (uint64_t)1 << (k % 64); }
+static inline bool ss_join(SeedSet *s, const SeedSet *t) { bool ch = false; for (int i = 0; i < MAX_SEEDS / 64; i++) { uint64_t x = s->w[i] | t->w[i]; if (x != s->w[i]) { s->w[i] = x; ch = true; } } return ch; }   /* true: s has grown */
+extern int rl_seedCut;                     /* how many free levels rl_seed left out, as they were over the limit */
+void rl_seedMask(int u, const int *seeds, int ns, SeedSet *out);   /* the seeds in the solution of an unknown */
 void rl_unseed(void);                      /* no seeds, and no solution yet */
 Level *rl_fresh(void);                     /* a new unknown (the argument for a seed parameter at a use) */
 extern bool g_padConsts;                   /* instLevels: a constant with fewer levels than declared gets the missing parameters */

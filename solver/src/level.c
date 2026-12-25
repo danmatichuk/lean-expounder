@@ -960,7 +960,11 @@ static void bndAll(Level *h) {
    equation identifies share a seed; an unknown that some constraint bounds from above (its other side has
    no unknown left to raise) gets none; neither does the first sort of each Lean level with a parameter,
    whose height is that of the parameter.  The seeds, new level parameters, are put in out. */
-int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
+/* key[k] >= 0: the unknowns with this key share one seed (those that nothing bounds); stored[k]: the level of a stored type,
+   its seed is named from $1000 on.  Both may be NULL. */
+int rl_seedCut = 0;
+int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *key, const uint8_t *stored) {
+  rl_seedCut = 0;
   if (nunk == 0 || ntu == 0) return 0;
   ufPar = xmalloc((nunk + 1) * sizeof(int)); for (int u = 0; u < nunk; u++) ufPar[u] = u;
   for (long i = 0; i < ncons; i++) if (cons[i].kind == 0) {
@@ -975,25 +979,30 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
       newWalk(); if (cons[i].kind == 0 && !anyFree(cons[i].l)) { newWalk(); bndAll(cons[i].r); }
     }
   } while (bndChanged);
+  if (key) for (int k = 0; k < ntu; k++) if (key[k] >= 0 && !bndMark[ufFind(tu[k])])
+    for (int j = 0; j < k; j++) if (key[j] == key[k] && !bndMark[ufFind(tu[j])]) { int a = ufFind(tu[j]), b = ufFind(tu[k]); if (a != b) ufPar[b] = a; break; }
   free(seedOf); seedOf = xmalloc((nunk + 1) * sizeof(int)); nseedOf = nunk;
   for (int u = 0; u < nunk; u++) seedOf[u] = -1;
   free(seedUp); seedUp = xcalloc(nunk + 1, 1);
   int n = 0;
   int *firstOf = xmalloc((ntu + 1) * sizeof(int));   /* per k: the class that stands for its Lean level, if k is the first of it */
-  for (int k = 0; k < ntu && n < max; k++) {
+  for (int k = 0; k < ntu; k++) {
     int c = ufFind(tu[k]);
     firstOf[k] = -1;
-    if (bndMark[c] || seedOf[c] >= 0) continue;
+    if (bndMark[c] || seedOf[c] != -1) continue;
     if (grp[k] && grp[k]->hp) {
       int f = -1; bool isFirst = true;
       for (int j = 0; j < k; j++) if (grp[j] == grp[k] && firstOf[j] >= 0) { f = firstOf[j]; isFirst = false; break; }
       if (isFirst) { firstOf[k] = c; continue; }
       if (f == c) continue;
     }
-    char nm[32]; snprintf(nm, sizeof nm, "$%d", n);
+    if (n >= max) { seedOf[c] = -3; rl_seedCut++; continue; }   /* over the limit: only counted */
+    char nm[32]; bool st = false; if (stored) for (int j = 0; j < ntu && !st; j++) st = stored[j] && ufFind(tu[j]) == c;
+    snprintf(nm, sizeof nm, "$%d", st ? 1000 + n : n);
     seedOf[c] = name_intern(nm); out[n++] = seedOf[c];
     seedUp[c] = grp[k] && grp[k]->kind == L_SUCC;   /* Type: Sort (s+1), what takes it as Type s gets the level s */
   }
+  for (int u = 0; u < nunk; u++) if (seedOf[u] == -3) seedOf[u] = -1;
   for (int u = 0; u < nunk; u++) seedOf[u] = seedOf[ufFind(u)];
   for (int u = 0; u < nunk; u++) if (seedUp[ufFind(u)]) seedUp[u] = 1;
   free(firstOf); free(ufPar); ufPar = NULL; free(bndMark); bndMark = NULL;
@@ -1001,24 +1010,22 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
   return n;
 }
 bool rl_seeded(int u) { return seedOf && u < nseedOf && seedOf[u] >= 0; }
-static uint64_t paramMask(Level *h, const int *seeds, int ns) {
-  if (!h->hp || seenAt(h, 0)) return 0;
+static void paramMask(Level *h, const int *seeds, int ns, SeedSet *out) {
+  if (!h->hp || seenAt(h, 0)) return;
   switch (h->kind) {
-    case L_SUCC: return paramMask(h->a, seeds, ns);
-    case L_MAX: case L_IMAX: case L_DUAL: return paramMask(h->a, seeds, ns) | paramMask(h->b, seeds, ns);
-    case L_PARAM: for (int k = 0; k < ns; k++) if (seeds[k] == h->p) return (uint64_t)1 << k; return 0;
-    default: return 0;
+    case L_SUCC: paramMask(h->a, seeds, ns, out); return;
+    case L_MAX: case L_IMAX: case L_DUAL: paramMask(h->a, seeds, ns, out); paramMask(h->b, seeds, ns, out); return;
+    case L_PARAM: for (int k = 0; k < ns; k++) if (seeds[k] == h->p) { ss_add(out, k); return; } return;
+    default: return;
   }
 }
-/* which of the seeds the solution of unknown u mentions */
-uint64_t rl_seedMask(int u, const int *seeds, int ns) {
-  uint64_t m = 0;
+/* which of the seeds the solution of unknown u mentions, added to out */
+void rl_seedMask(int u, const int *seeds, int ns, SeedSet *out) {
   for (int j = 0; j < sol[u].n; j++) {
     int p = sol[u].v[j].p;
-    if (p >= 0) { for (int k = 0; k < ns; k++) if (seeds[k] == p) m |= (uint64_t)1 << k; }
-    else if (p <= -2) newWalk(), m |= paramMask(atoms[-2 - p], seeds, ns);
+    if (p >= 0) { for (int k = 0; k < ns; k++) if (seeds[k] == p) ss_add(out, k); }
+    else if (p <= -2) newWalk(), paramMask(atoms[-2 - p], seeds, ns, out);
   }
-  return m;
 }
 Level *rl_fresh(void) { return lv_dual(lv_zero, newUnknown()); }   /* no Lean level: a seed only occurs in heights */
 /* the current unknowns of a level (either part), each given to f */

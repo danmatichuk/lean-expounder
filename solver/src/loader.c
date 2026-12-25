@@ -1233,9 +1233,27 @@ static void rl_checkPatched(const char *what, Term *t) {
 static long rlSeeded = 0, rlSeedFail = 0;
 static long seedHist[8]; static int *seedSeen = NULL; static int nseedSeen = 0, capseedSeen = 0;
 static Level **seedGrp = NULL; static Level *seedCur = NULL;
+/* MLCHECK_RL_POLYSTORE=1: every field that is a type, of every inductive type of MLCHECK_RL_POLYIND, has a level of its own
+   (as MLCHECK_RL_POLYFIELD, without a list). The parameters made for these are named $1000 on, and what stores or is defined by
+   a constant with such a parameter carries it: the other fields of an inductive type, and the value of a definition that is a
+   type or a proposition, which its own type does not show. A declaration has one for each such parameter of each constant. */
+static bool polyStore(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_POLYSTORE") ? 1 : 0; return on; }
+static bool isStored(int p) { const char *n = name_str(p); return n[0] == '$' && atoi(n + 1) >= 1000; }
+static bool storeOn = false;         /* off in the second try, when the levels do not fit with them */
+static bool storeCur = false;        /* seedNote: what is noted is a stored type's level */
+static int storeKey = -1, storeName = -1;   /* and the constant and its parameter that it is carried from, if it is to be shared */
+static int *seedKey = NULL; static uint8_t *seedSt = NULL;   /* per entry of seedSeen: the group that shares a parameter (-1: none), stored or not */
+static int storeGroup(void) {   /* a number for the pair of constant and parameter */
+  static int *g = NULL; static int n = 0, cap = 0;
+  if (storeName < 0) return -1;
+  for (int i = 0; i < n; i++) if (g[2 * i] == storeName && g[2 * i + 1] == storeKey) return i;
+  if (n == cap) { cap = cap ? 2 * cap : 64; g = xrealloc(g, 2 * cap * sizeof(int)); }
+  g[2 * n] = storeName; g[2 * n + 1] = storeKey; return n++;
+}
 static void seedNote(int u) {
-  for (int i = 0; i < nseedSeen; i++) if (seedSeen[i] == u) return;
-  if (nseedSeen == capseedSeen) { capseedSeen = capseedSeen ? 2 * capseedSeen : 64; seedSeen = xrealloc(seedSeen, capseedSeen * sizeof(int)); seedGrp = xrealloc(seedGrp, capseedSeen * sizeof(Level *)); }
+  for (int i = 0; i < nseedSeen; i++) if (seedSeen[i] == u) { if (storeCur) { seedSt[i] = 1; if (seedKey[i] < 0) seedKey[i] = storeGroup(); } return; }
+  if (nseedSeen == capseedSeen) { capseedSeen = capseedSeen ? 2 * capseedSeen : 64; seedSeen = xrealloc(seedSeen, capseedSeen * sizeof(int)); seedGrp = xrealloc(seedGrp, capseedSeen * sizeof(Level *)); seedKey = xrealloc(seedKey, capseedSeen * sizeof(int)); seedSt = xrealloc(seedSt, capseedSeen); }
+  seedKey[nseedSeen] = storeCur ? storeGroup() : -1; seedSt[nseedSeen] = storeCur;
   seedGrp[nseedSeen] = seedCur; seedSeen[nseedSeen++] = u;
 }
 /* the unknowns of a type that can become seed parameters: those of its sorts (with the Lean level of the
@@ -1244,14 +1262,22 @@ static void seedNote(int u) {
 bool tc_monoTy(CDecl *d);
 static bool seedCanon = false;
 static bool seedConsts = false;   /* MLCHECK_RL_POLYFOR: the levels of the structures in the type that grow with the stage, not the sorts */
+static bool seedCarried = false;   /* only the levels of stored types that the constants carry, shared (storeGroup) */
+static void seedStored(Term *t, CDecl *d, bool share) {
+  seedCur = NULL; storeCur = true;
+  for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k])) { storeName = share ? t->x : -1; storeKey = d->lps[k]; lv_unknowns(t->u.ls->l[k], seedNote); }
+  storeCur = false; storeName = -1;
+}
 static void seedTerm(Term *t, IMap *seen) {
   uint64_t v;
   if (!t || !t->pad || im_find(seen, t->id, &v)) return;
   im_insert(seen, t->id, 1);
-  if (t->kind == K_SORT && seedConsts) return;
+  if (t->kind == K_SORT && (seedConsts || seedCarried)) return;
   if (t->kind == K_SORT) { seedCur = lv_lean(t->u.l); lv_unknowns(t->u.l, seedNote); return; }
   if (t->kind == K_CONST) {
     CDecl *d = lookup(t->x);
+    if (storeOn && d && d->nseeds > 0 && t->u.ls->n == d->nlps) seedStored(t, d, seedCarried);
+    if (seedCarried) return;
     /* MLCHECK_RL_POLYCANON: a seed parameter of a constant follows from the types that the constant is applied to,
        so its least value is the one to take, except for the structures with parameters for their fields */
     if (seedCanon && d && d->nseeds > 0 && !inList(getenv("MLCHECK_RL_POLYFIELD"), name_str(t->x), true)) return;
@@ -1265,8 +1291,8 @@ static void seedTerm(Term *t, IMap *seen) {
   seedTerm(t->u.c.a, seen); seedTerm(t->u.c.b, seen);
 }
 /* the seeds a term mentions through the solutions of its unknowns, and the declarations of the unit it refers to */
-static uint64_t mkMask; static const int *mkSeeds; static int mkNs; static uint64_t mkRefs;
-static void mkNote(int u) { mkMask |= rl_seedMask(u, mkSeeds, mkNs); }
+static SeedSet mkMask; static const int *mkSeeds; static int mkNs; static uint64_t mkRefs;
+static void mkNote(int u) { rl_seedMask(u, mkSeeds, mkNs, &mkMask); }
 static void maskTerm(Term *t, IMap *seen) {
   uint64_t v;
   if (!t || im_find(seen, t->id, &v)) return;
@@ -1311,10 +1337,10 @@ static void rl_close(void) {
      hold for all values of them, the plain least solution is taken as before. */
   static int poly = -1, maxSeeds = 24;
   static int polyThm = 0;
-  if (poly < 0) { poly = getenv("MLCHECK_RL_POLY") ? 1 : 0; polyThm = poly && strcmp(getenv("MLCHECK_RL_POLY"), "thm") == 0; const char *e = getenv("MLCHECK_RL_MAXSEEDS"); if (e) maxSeeds = atoi(e); if (maxSeeds > 48) maxSeeds = 48; }
-  int seeds[48]; int ns = 0;
+  if (poly < 0) { poly = getenv("MLCHECK_RL_POLY") ? 1 : 0; polyThm = poly && strcmp(getenv("MLCHECK_RL_POLY"), "thm") == 0; const char *e = getenv("MLCHECK_RL_MAXSEEDS"); if (e) maxSeeds = atoi(e); if (maxSeeds > MAX_SEEDS) { printf("    MLCHECK_RL_MAXSEEDS: %d is over the limit, %d is taken\n", maxSeeds, MAX_SEEDS); maxSeeds = MAX_SEEDS; } }
+  int seeds[MAX_SEEDS]; int ns = 0;
   /* MLCHECK_RL_POLYFOR=<prefix>,...: these declarations keep their free heights as level parameters of their own */
-  static const char *pf; static int pfi = 0; if (!pfi) { pfi = 1; pf = getenv("MLCHECK_RL_POLYFOR"); if (pf && maxSeeds > 48) maxSeeds = 48; }
+  static const char *pf; static int pfi = 0; if (!pfi) { pfi = 1; pf = getenv("MLCHECK_RL_POLYFOR"); }
   bool named = false;
   if (pf) for (const char *q = pf; *q && !named; ) { size_t l = strcspn(q, ","); const char *nm = rlFirst; if (l && strncmp(nm, q, l) == 0 && (nm[l] == 0 || nm[l] == '.')) named = true; q += l; if (*q == ',') q++; }
   /* MLCHECK_RL_POLYTHM=<prefix>,...: the theorems of these prefixes alone, all their free heights (as MLCHECK_RL_POLY=thm) */
@@ -1327,9 +1353,12 @@ static void rl_close(void) {
   bool indFor = !named && !poly && nrlAdded > 1 && inList(getenv("MLCHECK_RL_POLYIND"), rlFirst, false);
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
+  int bad = 0; bool certBad = false;
+  bool storeTry = polyStore() && thmFor;
+ seedAgain:
   if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
     bool ok = true;
-    for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps + maxSeeds > 64) ok = false;
+    for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind == C_QUOT || rlAdded[i]->nlps > (maxSeeds > 48 ? 16 : 64 - maxSeeds)) { ok = false; if (rlAdded[i]->kind != C_QUOT) printf("    [no free levels] %s: it has %d levels of its own already\n", rlFirst, rlAdded[i]->nlps); break; }
     /* MLCHECK_RL_POLY=thm: theorems only. Their constants occur in proofs, not in types, so the seeds of one
        declaration never become unknowns in the type of another. */
     if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
@@ -1337,6 +1366,7 @@ static void rl_close(void) {
       nseedSeen = 0; seedConsts = named;
       { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : strncmp(e, "def:", 4) == 0 ? 3 : 2; }
         seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)) || (canon == 3 && (defFor || indFor) && inList(getenv("MLCHECK_RL_POLYCANON") + 4, rlFirst, false)); }   /* def[:<prefix>,..]: of definitions and types only; a theorem's parameters are chosen at each use */
+      storeOn = storeTry;
       for (int i = 0; i < nrlAdded; i++) {
         /* not the sort a type former ends in: that one follows from the rest */
         IMap seen; im_init(&seen, 256);
@@ -1344,19 +1374,25 @@ static void rl_close(void) {
         int bi = 0;
         while (t->kind == K_PI && !(indFor && bi++ >= rlAdded[i]->np)) { seedTerm(t->u.c.a, &seen); t = t->u.c.b; }   /* of an inductive type its parameters only */
         /* MLCHECK_RL_POLYFIELD=<name>,...: and the fields of these structures that are types (I : Type) */
-        if (indFor && rlAdded[i]->kind == C_CTOR && inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true))
-          for (; t->kind == K_PI; t = t->u.c.b) if (typeBinder(t->u.c.a)) seedTerm(varTy(t->u.c.a), &seen);
+        if (indFor && rlAdded[i]->kind == C_CTOR && (storeOn || inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true)))
+          for (; t->kind == K_PI; t = t->u.c.b) {
+            if (typeBinder(t->u.c.a)) { storeCur = storeOn; seedTerm(varTy(t->u.c.a), &seen); storeCur = false; }
+            else if (storeOn) { seedCarried = true; seedTerm(varTy(t->u.c.a), &seen); seedCarried = false; }
+          }
+        if (storeOn && defFor && t->kind == K_SORT) { IMap s2; im_init(&s2, 256); seedCarried = true; seedTerm(rlAdded[i]->value, &s2); seedCarried = false; im_free(&s2); }
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
-      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds);
+      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds, storeOn ? seedKey : NULL, storeOn ? seedSt : NULL);
+      if (rl_seedCut) { printf("    [free levels cut off] %s: %d are free, %d over the limit are not\n", rlFirst, ns, rl_seedCut); fflush(stdout); }
     }
   }
-  int bad; bool certBad = false;
   if (ns > 0) {
     Str rq; str_init(&rq);
     rlQuiet = true; bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rq); rlQuiet = false;
     str_free(&rq);
+    bool stored = false; for (int k = 0; k < ns; k++) if (isStored(seeds[k])) stored = true;
+    if (bad && stored) { printf("    [stored levels do not fit] %s (%d seeds)\n", rlFirst, ns); rl_unseed(); ns = 0; storeTry = false; goto seedAgain; }   /* again without them */
     if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
   }
   if (ns == 0) bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rep);
@@ -1382,10 +1418,10 @@ static void rl_close(void) {
     /* the seeds: level parameters, after its own, of each declaration of the unit that mentions them; an
        inductive type and its constructors agree, a recursor has theirs and its own */
     rlSeeded++;
-    uint64_t *mask = salloc((nrlAdded + 1) * sizeof(uint64_t)), *refs = salloc((nrlAdded + 1) * sizeof(uint64_t));
+    SeedSet *mask = salloc((nrlAdded + 1) * sizeof(SeedSet)); uint64_t *refs = salloc((nrlAdded + 1) * sizeof(uint64_t));
     for (int i = 0; i < nrlAdded; i++) {
       CDecl *d = rlAdded[i];
-      mkMask = 0; mkRefs = 0; mkSeeds = seeds; mkNs = ns;
+      memset(&mkMask, 0, sizeof mkMask); mkRefs = 0; mkSeeds = seeds; mkNs = ns;
       IMap seen; im_init(&seen, 256);
       maskTerm(d->ty, &seen);
       if (d->kind == C_DEF) maskTerm(d->value, &seen);
@@ -1393,22 +1429,21 @@ static void rl_close(void) {
       im_free(&seen);
       mask[i] = mkMask; refs[i] = nrlAdded <= 64 ? mkRefs : ~(uint64_t)0;
     }
-    if (nrlAdded > 64) { uint64_t all = 0; for (int i = 0; i < nrlAdded; i++) all |= mask[i]; for (int i = 0; i < nrlAdded; i++) mask[i] = all; }
+    if (nrlAdded > 64) { SeedSet all = {{0}}; for (int i = 0; i < nrlAdded; i++) ss_join(&all, &mask[i]); for (int i = 0; i < nrlAdded; i++) mask[i] = all; }
     else for (bool ch = true; ch; ) {
       ch = false;
       for (int i = 0; i < nrlAdded; i++) for (int j = 0; j < nrlAdded; j++) if (i != j && ((refs[i] >> j) & 1)) {
-        uint64_t mi = mask[i] | mask[j];
-        if (mi != mask[i]) { mask[i] = mi; ch = true; }
-        if (rlAdded[i]->kind != C_REC && mask[j] != mi) { mask[j] = mi; ch = true; }
+        if (ss_join(&mask[i], &mask[j])) ch = true;
+        if (rlAdded[i]->kind != C_REC && ss_join(&mask[j], &mask[i])) ch = true;
       }
     }
     for (int i = 0; i < nrlAdded; i++) {
       CDecl *d = rlAdded[i];
-      int nm = 0; for (int k = 0; k < ns; k++) if ((mask[i] >> k) & 1) nm++;
+      int nm = 0; for (int k = 0; k < ns; k++) if (ss_has(&mask[i], k)) nm++;
       if (nm == 0) continue;
       int *nl = palloc((d->nlps + nm) * sizeof(int));
       for (int k = 0; k < d->nlps; k++) nl[k] = d->lps[k];
-      int q = d->nlps; for (int k = 0; k < ns; k++) if ((mask[i] >> k) & 1) nl[q++] = seeds[k];
+      int q = d->nlps; for (int k = 0; k < ns; k++) if (ss_has(&mask[i], k)) nl[q++] = seeds[k];
       if (d->sortLike) { uint8_t *x = palloc(d->nlps + nm); memset(x, 0, d->nlps + nm); memcpy(x, d->sortLike, d->nlps); d->sortLike = x; }
       d->plain = NULL;
       d->lps = nl; d->nlps += nm; d->nseeds = nm;
