@@ -274,6 +274,12 @@ static void shaEnd(void) {
 }
 static bool wantSha = false;
 void nd_shaOn(void) { wantSha = true; }
+bool nd_fileSha(const char *path, char out[65]) {
+  FILE *in = fopen(path, "rb"); if (!in) return false;
+  char keep[65]; memcpy(keep, nd_sha, sizeof keep);
+  size_t cap = (size_t)1 << 20, r; char *b = xmalloc(cap); shaStart(); while ((r = fread(b, 1, cap, in)) > 0) shaAdd(b, r); shaEnd();
+  bool ok = !ferror(in); fclose(in); free(b); memcpy(out, nd_sha, 65); memcpy(nd_sha, keep, sizeof keep); return ok;
+}
 /* fn on every line, the line in a buffer of its own */
 static void eachLine(const char *path, void (*fn)(void *, const char *, size_t), void *arg) {
   FILE *in = fopen(path, "rb"); if (!in) { char m[600]; snprintf(m, sizeof m, "cannot read %.500s", path); raise_fail(m); }

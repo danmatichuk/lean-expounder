@@ -87,6 +87,7 @@ const char *nd_theorems(void);
 bool nd_need(Nd *d, int k);
 Nd *nd_first(void);                         /* the exports read, the last one first; then by next */
 void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
+bool nd_fileSha(const char *path, char out[65]);   /* the SHA-256 of any file; not while an export is read */
 /* The expressions and levels by content, for the writer of a level file: up to the names and kinds of bound variables; impl:
    a constant Impl.x is x. nd_share gives the number of an expression of the export, or of one given before, whose parts are
    numbers that it gave; else the next number, and *made. In e, a name is the interned one (CONST, PROJ), a number's or a
