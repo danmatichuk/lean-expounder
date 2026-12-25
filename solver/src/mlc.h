@@ -131,7 +131,7 @@ static inline void tick(void) {
 
 /* ---------------- levels ---------------- */
 enum { L_ZERO, L_SUCC, L_MAX, L_IMAX, L_PARAM, L_DUAL };
-typedef struct Level { int id; uint8_t kind; bool hp; bool hu; struct Level *a, *b; int p; } Level;   /* hu: an unknown of the relevelling occurs */
+typedef struct Level { int id; uint8_t kind; bool hp; bool hu; uint8_t fl; struct Level *a, *b; int p; uint32_t size; } Level;   /* hu: an unknown of the relevelling occurs; fl, size: see lv_facts */
 typedef struct LevelList { int n; uint32_t hash; Level *l[]; } LevelList;
 extern Level *lv_zero;
 void level_init(void);

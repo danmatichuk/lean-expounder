@@ -16,6 +16,35 @@ static uint32_t lhash(int kind, Level *a, Level *b, int p) {
 }
 static uint32_t lhashL(Level *l) { return lhash(l->kind, l->a, l->b, l->p); }
 
+/* A level is a graph with shared parts: a height that uses each earlier one twice, as those of function types do, has few nodes, but
+   written out it doubles with each step. What is asked of every level is found out when it is made (fl); what walks through a level goes
+   through each part of a big one once: with a table of results, or with seenAt. size: the nodes of the level written out, up to LV_HUGE. */
+enum { LF_ZERO = 1, LF_NZ = 2, LF_SPLIT = 4, LF_OPEN = 8, LF_MONONZ = 16 };
+#define LV_BIG 256
+#define LV_HUGE 1000000000u
+static void lv_facts(Level *l) {
+  Level *a = l->a, *b = l->b; uint8_t f = 0; uint64_t n = 1 + (a ? (uint64_t)a->size : 0) + (b ? (uint64_t)b->size : 0);
+  l->size = n > LV_HUGE ? LV_HUGE : (uint32_t)n;
+  switch (l->kind) {
+    case L_ZERO: f = LF_ZERO; break;
+    case L_SUCC: f = LF_NZ | LF_MONONZ | (a->fl & (LF_SPLIT | LF_OPEN)); break;
+    case L_MAX: f = (a->fl & b->fl & LF_ZERO) | ((a->fl | b->fl) & (LF_NZ | LF_MONONZ | LF_SPLIT | LF_OPEN)); break;
+    case L_IMAX: f = (b->fl & (LF_ZERO | LF_NZ | LF_MONONZ)) | ((a->fl | b->fl) & (LF_SPLIT | LF_OPEN)); if (!(b->fl & (LF_ZERO | LF_NZ))) f |= LF_SPLIT; break;
+    case L_DUAL: f = (a->fl & LF_ZERO) | (l->hp ? LF_OPEN : 0); break;
+    default: { char c = name_str(l->p)[0]; if (c == '?' || c == '$') f = LF_OPEN; else f = LF_MONONZ; }
+  }
+  l->fl = f;
+}
+/* one walk (newWalk) through big levels: was this part met, with a value v at least as great? If not, now it is */
+static IMap seenLv; static uint64_t seenWalk = 0;
+static void newWalk(void) { if (!seenWalk) im_init(&seenLv, 256); seenWalk++; }
+static bool seenAt(Level *l, long v) {
+  if (l->size <= LV_BIG) return false;
+  uint64_t x, w = (seenWalk << 32) | (uint64_t)(v + (1L << 30));
+  if (im_find(&seenLv, (uint64_t)l->id, &x) && x >> 32 == (seenWalk & 0xffffffffu) && x >= w) return true;
+  im_insert(&seenLv, (uint64_t)l->id, w); return false;
+}
+
 Level *lv_mk(int kind, Level *a, Level *b, int p) {
   if (kind != L_PARAM) p = 0;
   if ((lused + 1) * 2 > lcap) {
@@ -37,6 +66,7 @@ Level *lv_mk(int kind, Level *a, Level *b, int p) {
   }
   Level *l = palloc(sizeof(Level));
   l->id = lcounter++; l->kind = kind; l->a = a; l->b = b; l->p = p;
+  lv_facts(l);
   switch (kind) {
     case L_ZERO: l->hp = false; l->hu = false; break;
     case L_SUCC: l->hp = a->hp; l->hu = a->hu; break;
@@ -102,8 +132,17 @@ static Level *hmk(int kind, Level *a, Level *b) {
   }
   return lv_mk(kind, a, b, 0);
 }
+/* the results for the big parts of one level, while it is instantiated */
+static IMap instBig; static bool instOn = false;
+static Level *inst_part1(const LSubst *s, int n, Level *l, bool h);
 static Level *inst_part(const LSubst *s, int n, Level *l, bool h) {
   if (!l->hp) return l;
+  if (l->size <= LV_BIG) return inst_part1(s, n, l, h);
+  uint64_t v, k = 4 * (uint64_t)l->id + (h ? 2 : 1);
+  if (im_find(&instBig, k, &v)) return (Level *)(uintptr_t)v;
+  Level *r = inst_part1(s, n, l, h); im_insert(&instBig, k, (uint64_t)(uintptr_t)r); return r;
+}
+static Level *inst_part1(const LSubst *s, int n, Level *l, bool h) {
   switch (l->kind) {
     case L_ZERO: return l;
     case L_SUCC: return lv_mk(L_SUCC, inst_part(s, n, l->a, h), NULL, 0);
@@ -113,9 +152,20 @@ static Level *inst_part(const LSubst *s, int n, Level *l, bool h) {
       return l;
   }
 }
+static Level *lv_inst1(const LSubst *s, int n, Level *l);
 Level *lv_inst(const LSubst *s, int n, Level *l) {
   if (s == rl_strip) return lv_lean(l);
   if (n == 0 || !l->hp) return l;
+  if (l->size <= LV_BIG) return lv_inst1(s, n, l);
+  bool top = !instOn; uint64_t v;
+  if (top) { im_init(&instBig, 256); instOn = true; }
+  Level *r;
+  if (im_find(&instBig, 4 * (uint64_t)l->id, &v)) r = (Level *)(uintptr_t)v;
+  else { r = lv_inst1(s, n, l); im_insert(&instBig, 4 * (uint64_t)l->id, (uint64_t)(uintptr_t)r); }
+  if (top) { im_free(&instBig); instOn = false; }
+  return r;
+}
+static Level *lv_inst1(const LSubst *s, int n, Level *l) {
   if (rl_on) {
     if (s == rl_sentinel) return rl_apply(l);
     Level *a = inst_part(s, n, lv_lean(l), false);
@@ -147,25 +197,8 @@ static void params_go(Level *l, int **v, int *n, int *cap) {
 }
 int lv_params(Level *l, int **out) { int *v = NULL, n = 0, cap = 0; params_go(l, &v, &n, &cap); *out = v; return n; }
 
-bool lv_isZero(Level *l) {
-  switch (l->kind) {
-    case L_DUAL: return lv_isZero(l->a);
-    case L_ZERO: return true;
-    case L_SUCC: return false;
-    case L_MAX: return lv_isZero(l->a) && lv_isZero(l->b);
-    case L_IMAX: return lv_isZero(l->b);
-    default: return false;
-  }
-}
-static bool isNZ(Level *l) {
-  switch (l->kind) {
-    case L_ZERO: return false;
-    case L_SUCC: return true;
-    case L_MAX: return isNZ(l->a) || isNZ(l->b);
-    case L_IMAX: return isNZ(l->b);
-    default: return false;
-  }
-}
+bool lv_isZero(Level *l) { return l->fl & LF_ZERO; }
+static bool isNZ(Level *l) { return l->fl & LF_NZ; }
 static bool resolved(Level *l) { return lv_isZero(l) || isNZ(l); }
 static int unresolvedParam(Level *l) {
   switch (l->kind) {
@@ -177,6 +210,7 @@ static int unresolvedParam(Level *l) {
 }
 /* -1: none */
 static int splitParam(Level *l) {
+  if (!(l->fl & LF_SPLIT)) return -1;
   switch (l->kind) {
     case L_ZERO: case L_PARAM: return -1;
     case L_SUCC: return splitParam(l->a);
@@ -195,6 +229,7 @@ static void lt_push(LTerms *t, int p, long k) {
   t->v[t->n].p = p; t->v[t->n].k = k; t->n++;
 }
 static void terms_go(Level *l, long off, LTerms *out) {
+  if (seenAt(l, off)) return;
   switch (l->kind) {
     case L_ZERO: lt_push(out, -1, off); return;   /* (NONE, 0) shifted by the enclosing succs */
     case L_PARAM: lt_push(out, l->p, off); return;
@@ -228,7 +263,7 @@ bool lv_leq(Level *a, Level *b) {
   }
   size_t m = smark();
   LTerms ta = {0}, tb = {0};
-  terms_go(a, 0, &ta); terms_go(b, 0, &tb);
+  newWalk(); terms_go(a, 0, &ta); newWalk(); terms_go(b, 0, &tb);
   bool r = true;
   for (int i = 0; i < ta.n && r; i++) if (!dominated(&tb, ta.v[i])) r = false;
   srelease(m);
@@ -237,15 +272,7 @@ bool lv_leq(Level *a, Level *b) {
 static bool leq_plain(Level *a, Level *b);
 /* a height without unknowns. Two such heights that differ make the comparison fail at once: a constraint between them
    could never hold, and two terms of the environment would stay linked as equal after the attempt that asked for it */
-static bool fixedHgt(Level *h) {
-  if (!h->hp) return true;
-  switch (h->kind) {
-    case L_SUCC: return fixedHgt(h->a);
-    case L_MAX: case L_IMAX: return fixedHgt(h->a) && fixedHgt(h->b);
-    case L_PARAM: { char c = name_str(h->p)[0]; return c != '?' && c != '$'; }
-    default: return h->kind == L_ZERO;
-  }
-}
+static bool fixedHgt(Level *h) { return !(h->fl & LF_OPEN); }
 static bool heightsClash(Level *x, Level *y, bool leq) {
   static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOFIXED") ? 1 : 0;
   return !off && fixedHgt(x) && fixedHgt(y) && !(leq_plain(x, y) && (leq || leq_plain(y, x)));
@@ -272,6 +299,7 @@ bool lv_leq_log(Level *a, Level *b) {
 bool lv_isZeroL(Level *l) { return lv_isZero(l) || lv_leq(l, lv_zero); }
 
 void lv_toString(Str *b, Level *l) {
+  if (l->size > 100000) { char m[64]; snprintf(m, sizeof m, l->size >= LV_HUGE ? "(a level of over %u parts)" : "(a level of %u parts)", l->size); str_add(b, m); return; }
   switch (l->kind) {
     case L_DUAL: lv_toString(b, l->a); str_add(b, "|"); lv_toString(b, l->b); return;
     case L_ZERO: str_add(b, "0"); return;
@@ -436,18 +464,30 @@ static Level *nf_level(const NF *f);
 /* monomorphic mode: a Lean level parameter that is left stands for the large levels only, so it is not zero
    (seeds $n and unknowns ?n are heights and can be) */
 static bool leanParam(int p) { const char *s = name_str(p); return s[0] != '?' && s[0] != '$'; }
-static bool monoNZ(Level *l) {
-  switch (l->kind) {
-    case L_SUCC: return true;
-    case L_MAX: return monoNZ(l->a) || monoNZ(l->b);
-    case L_IMAX: return monoNZ(l->b);
-    case L_PARAM: return leanParam(l->p);
-    default: return false;
-  }
-}
+static bool monoNZ(Level *l) { return l->fl & LF_MONONZ; }
 /* the value of a height expression under the current solution, as a maximum of parameter + offset
    and constant terms; imax as max unless its second part is zero (the exact check comes after) */
+/* what the big parts of a height come to, until the solution changes (nf_forget) */
+static IMap nfBig; static bool nfBigInit = false; static NF *nfOf = NULL; static int nnfOf = 0, capnfOf = 0;
+static void nf_forget(void) {
+  if (!nfBigInit) { im_init(&nfBig, 256); nfBigInit = true; }
+  if (nnfOf == 0) return;
+  for (int i = 0; i < nnfOf; i++) free(nfOf[i].v);
+  nnfOf = 0; im_clear(&nfBig);
+}
+static void nf_addAll(NF *out, const NF *f, long off) { for (int i = 0; i < f->n; i++) nf_add(out, f->v[i].p, f->v[i].k + off); }
+static void nf_eval1(Level *h, long off, NF *out);
 static void nf_eval(Level *h, long off, NF *out) {
+  if (h->size <= LV_BIG) { nf_eval1(h, off, out); return; }
+  uint64_t v;
+  if (!im_find(&nfBig, (uint64_t)h->id, &v)) {
+    NF f = {0}; nf_eval1(h, 0, &f);
+    if (nnfOf == capnfOf) { capnfOf = capnfOf ? 2 * capnfOf : 64; nfOf = xrealloc(nfOf, capnfOf * sizeof(NF)); }
+    v = (uint64_t)nnfOf; nfOf[nnfOf++] = f; im_insert(&nfBig, (uint64_t)h->id, v);
+  }
+  nf_addAll(out, &nfOf[v], off);
+}
+static void nf_eval1(Level *h, long off, NF *out) {
   switch (h->kind) {
     case L_ZERO: nf_add(out, -1, off); return;
     case L_SUCC: nf_eval(h->a, off + 1, out); return;
@@ -459,14 +499,15 @@ static void nf_eval(Level *h, long off, NF *out) {
       for (int i = 0; i < nb.n; i++) { if (nb.v[i].k > 0) pos = true; if (nb.v[i].p != -1 || nb.v[i].k > 0) zero = false; }
       if (zero) { free(nb.v); nf_add(out, -1, off); return; }
       if (!pos && mono_on) { if (monoNZ(h->b)) pos = true; for (int i = 0; i < nb.n && !pos; i++) if (nb.v[i].p >= 0 && leanParam(nb.v[i].p)) pos = true; }
-      if (pos) { free(nb.v); nf_eval(h->a, off, out); nf_eval(h->b, off, out); return; }
+      if (pos) { nf_eval(h->a, off, out); nf_addAll(out, &nb, off); free(nb.v); return; }   /* not h->b again: that doubles with each imax inside another */
       NF na = {0}; nf_eval(h->a, 0, &na);
       Level *la = nf_level(&na), *lb = nf_level(&nb);
       int dep = 0;
       for (int i = 0; i < na.n; i++) if (na.v[i].p <= -2 && atomDepth[-2 - na.v[i].p] > dep) dep = atomDepth[-2 - na.v[i].p];
       for (int i = 0; i < nb.n; i++) if (nb.v[i].p <= -2 && atomDepth[-2 - nb.v[i].p] > dep) dep = atomDepth[-2 - nb.v[i].p];
+      if (lv_isZero(la)) nf_addAll(out, &nb, off);
       free(na.v); free(nb.v);
-      if (lv_isZero(la)) { nf_eval(h->b, off, out); return; }
+      if (lv_isZero(la)) return;
       nf_add(out, atomOf(lv_mk(L_IMAX, la, lb, 0), dep + 1), off);
       return;
     }
@@ -504,7 +545,7 @@ static bool nf_dominated(const NF *f, LTerm x) {
   return false;
 }
 static bool hasUnknown(Level *h) {
-  if (!h->hp) return false;
+  if (!h->hu || seenAt(h, 0)) return false;
   switch (h->kind) {
     case L_SUCC: return hasUnknown(h->a);
     case L_MAX: case L_IMAX: return hasUnknown(h->a) || hasUnknown(h->b);
@@ -514,6 +555,7 @@ static bool hasUnknown(Level *h) {
 }
 static void blame_note(int u);
 static bool hasLeanParam(Level *h, int p) {
+  if (!h->hp || seenAt(h, 0)) return false;
   switch (h->kind) {
     case L_SUCC: return hasLeanParam(h->a, p);
     case L_MAX: case L_IMAX: return hasLeanParam(h->a, p) || hasLeanParam(h->b, p);
@@ -523,6 +565,7 @@ static bool hasLeanParam(Level *h, int p) {
 }
 /* does h reach, through successors and first choices, an unknown in the place imax(?x, l)? */
 static bool sortLikeUnk(Level *h) {
+  if (!h->hu || seenAt(h, 0)) return false;
   switch (h->kind) {
     case L_SUCC: return sortLikeUnk(h->a);
     case L_IMAX: if (h->a->kind == L_PARAM && unkOf(h->a->p) >= 0) return true; return sortLikeUnk(h->a) || sortLikeUnk(h->b);
@@ -540,7 +583,17 @@ static bool sortLikeUnk(Level *h) {
    The guide is only a heuristic: the result is checked as before. */
 static long *gval = NULL; static bool gOn = false, gFail = false;
 static long g_cap = 24;
+/* the values of the big parts, until a gval changes (gWalk) */
+static IMap gBig; static uint64_t gWalk = 0;
+static void g_new(void) { if (!gWalk) im_init(&gBig, 256); gWalk++; }
+static long g_eval1(Level *h);
 static long g_eval(Level *h) {
+  if (h->size <= LV_BIG) return g_eval1(h);
+  uint64_t v;
+  if (im_find(&gBig, (uint64_t)h->id, &v) && v >> 32 == (gWalk & 0xffffffffu)) return (long)(v & 0xffffffffu);
+  long r = g_eval1(h); im_insert(&gBig, (uint64_t)h->id, (gWalk << 32) | (uint64_t)r); return r;
+}
+static long g_eval1(Level *h) {
   switch (h->kind) {
     case L_ZERO: return 0;
     case L_SUCC: return g_eval(h->a) + 1;
@@ -556,6 +609,7 @@ static long g_eval(Level *h) {
 }
 /* lowers the unknowns of l so that its value is at most bound; false: nothing changed */
 static bool g_lower(Level *l, long bound) {
+  if (seenAt(l, -bound)) return false;
   switch (l->kind) {
     case L_ZERO: if (bound < 0) gFail = true; return false;
     case L_SUCC: return g_lower(l->a, bound - 1);
@@ -570,7 +624,7 @@ static bool g_lower(Level *l, long bound) {
       if (u < 0) { if (g_eval(l) > bound) gFail = true; return false; }
       if (gval[u] <= bound) return false;
       if (bound < 0) { gFail = true; return false; }
-      gval[u] = bound; return true;
+      gval[u] = bound; g_new(); return true;
     }
     default: return false;
   }
@@ -578,6 +632,7 @@ static bool g_lower(Level *l, long bound) {
 static bool g_compute(long lo, long hi, const long *ord) {
   gval = xrealloc(gval, (nunk ? nunk : 1) * sizeof(long));
   for (int u = 0; u < nunk; u++) gval[u] = g_cap;
+  g_new();
   gFail = false;
   bool changed = true; long rounds = 0;
   while (changed && !gFail) {
@@ -585,8 +640,9 @@ static bool g_compute(long lo, long hi, const long *ord) {
     changed = false;
     for (long q = lo; q < hi && !gFail; q++) {
       Con *c = &cons[ord[q]];
-      long l = g_eval(c->l), r = g_eval(c->r);
+      long l = g_eval(c->l), r = g_eval(c->r); newWalk();
       if (l > r && g_lower(c->l, r)) changed = true;
+      newWalk();
       if (c->kind == 0 && r > l && g_lower(c->r, l)) changed = true;
     }
   }
@@ -600,7 +656,7 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
     case L_MAX: case L_IMAX: {
       /* either part would do: the unknown of a sort or of a sort-like level (imax(?x, l)) before
          that of a type former's level (max(?y, l)), which would change the type everywhere */
-      bool ua = hasUnknown(r->a), ub = hasUnknown(r->b);
+      newWalk(); bool ua = hasUnknown(r->a); newWalk(); bool ub = hasUnknown(r->b);
       if (gOn && ua && ub) {
         long nv = 0;
         for (int i = 0; i < need->n; i++) if (need->v[i].k - shift > nv) nv = need->v[i].k - shift;
@@ -614,13 +670,14 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
       if (ua && ub && rl_stages() && !noCross()) {
         bool inA = false, inB = false;
         for (int i = 0; i < need->n; i++) if (need->v[i].p >= 0 && leanParam(need->v[i].p) && need->v[i].k - shift > 0) {
-          if (hasLeanParam(r->a, need->v[i].p)) inA = true;
-          if (hasLeanParam(r->b, need->v[i].p)) inB = true;
+          newWalk(); if (hasLeanParam(r->a, need->v[i].p)) inA = true;
+          newWalk(); if (hasLeanParam(r->b, need->v[i].p)) inB = true;
         }
         if (inA && !inB) return nf_raise(r->b, need, shift, changed);
         if (inB && !inA) return nf_raise(r->a, need, shift, changed);
       }
-      if (ua && ub && !sortLikeUnk(r->a) && sortLikeUnk(r->b)) return nf_raise(r->b, need, shift, changed);
+      newWalk();
+      if (ua && ub && !sortLikeUnk(r->a) && (newWalk(), sortLikeUnk(r->b))) return nf_raise(r->b, need, shift, changed);
       if (ua) return nf_raise(r->a, need, shift, changed);
       return nf_raise(r->b, need, shift, changed);
     }
@@ -646,7 +703,7 @@ static void blame_note(int u) {
 /* one constraint l <= r: 0 holds, 1 raised, 2 cannot be made to hold */
 static int con_le(Level *l, Level *r) {
   NF a = {0}, b = {0}, need = {0};
-  nf_eval(l, 0, &a); nf_eval(r, 0, &b);
+  nf_forget(); nf_eval(l, 0, &a); nf_eval(r, 0, &b);
   for (int i = 0; i < a.n; i++) if (!nf_dominated(&b, a.v[i])) nf_add(&need, a.v[i].p, a.v[i].k);
   int res = 0;
   if (need.n) { bool ch = false; res = nf_raise(r, &need, 0, &ch) ? (ch ? 1 : 0) : 2; }
@@ -682,7 +739,7 @@ static Level *rl_apply(Level *l) {
 }
 static long maxK(int u) { long m = 0; for (int j = 0; j < sol[u].n; j++) if (sol[u].v[j].k > m) m = sol[u].v[j].k; return m; }
 static void maxUnk(Level *h, int *best, long *bk) {
-  if (!h->hp) return;
+  if (!h->hp || seenAt(h, 0)) return;
   switch (h->kind) {
     case L_SUCC: maxUnk(h->a, best, bk); return;
     case L_MAX: case L_IMAX: maxUnk(h->a, best, bk); maxUnk(h->b, best, bk); return;
@@ -712,11 +769,11 @@ static void rl_blameFrom(int u) {
     lv_toString(&b, c->l); str_add(&b, c->kind == 0 ? "  =  " : "  <=  "); lv_toString(&b, c->r);
     printf("        ?%ld raised by: %s      @ %s  in %s\n", curBase + u, b.s, c->site >= 0 ? name_str(c->site) : "-", c->owner >= 0 ? name_str(c->owner) : "-"); str_free(&b);
     int nu = -1; long nk = -1;
-    maxUnk(c->l, &nu, &nk); maxUnk(c->r, &nu, &nk);
+    newWalk(); maxUnk(c->l, &nu, &nk); newWalk(); maxUnk(c->r, &nu, &nk);
     /* the other side's highest unknown */
     int best = -1; long bestk = -1;
-    int a = -1; long ak = -1; maxUnk(c->l, &a, &ak);
-    int d = -1; long dk = -1; maxUnk(c->r, &d, &dk);
+    int a = -1; long ak = -1; newWalk(); maxUnk(c->l, &a, &ak);
+    int d = -1; long dk = -1; newWalk(); maxUnk(c->r, &d, &dk);
     if (a >= 0 && a != u) { best = a; bestk = ak; }
     if (d >= 0 && d != u && dk > bestk) { best = d; bestk = dk; }
     u = best;
@@ -793,7 +850,7 @@ static int soleDiff(Level *l, Level *r, int *ua, int *ub) {
 }
 static uint8_t *bndMark = NULL;
 static bool anyFree(Level *h) {
-  if (!h->hu) return false;
+  if (!h->hu || seenAt(h, 0)) return false;
   switch (h->kind) {
     case L_SUCC: return anyFree(h->a);
     case L_MAX: case L_IMAX: return anyFree(h->a) || anyFree(h->b);
@@ -803,7 +860,7 @@ static bool anyFree(Level *h) {
 }
 static bool bndChanged;
 static void bndAll(Level *h) {
-  if (!h->hu) return;
+  if (!h->hu || seenAt(h, 0)) return;
   switch (h->kind) {
     case L_SUCC: bndAll(h->a); return;
     case L_MAX: case L_IMAX: bndAll(h->a); bndAll(h->b); return;
@@ -827,8 +884,8 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
   do {
     bndChanged = false;
     for (long i = 0; i < ncons; i++) {
-      if (!anyFree(cons[i].r)) bndAll(cons[i].l);
-      if (cons[i].kind == 0 && !anyFree(cons[i].l)) bndAll(cons[i].r);
+      newWalk(); if (!anyFree(cons[i].r)) { newWalk(); bndAll(cons[i].l); }
+      newWalk(); if (cons[i].kind == 0 && !anyFree(cons[i].l)) { newWalk(); bndAll(cons[i].r); }
     }
   } while (bndChanged);
   free(seedOf); seedOf = xmalloc((nunk + 1) * sizeof(int)); nseedOf = nunk;
@@ -858,7 +915,7 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max) {
 }
 bool rl_seeded(int u) { return seedOf && u < nseedOf && seedOf[u] >= 0; }
 static uint64_t paramMask(Level *h, const int *seeds, int ns) {
-  if (!h->hp) return 0;
+  if (!h->hp || seenAt(h, 0)) return 0;
   switch (h->kind) {
     case L_SUCC: return paramMask(h->a, seeds, ns);
     case L_MAX: case L_IMAX: case L_DUAL: return paramMask(h->a, seeds, ns) | paramMask(h->b, seeds, ns);
@@ -872,23 +929,25 @@ uint64_t rl_seedMask(int u, const int *seeds, int ns) {
   for (int j = 0; j < sol[u].n; j++) {
     int p = sol[u].v[j].p;
     if (p >= 0) { for (int k = 0; k < ns; k++) if (seeds[k] == p) m |= (uint64_t)1 << k; }
-    else if (p <= -2) m |= paramMask(atoms[-2 - p], seeds, ns);
+    else if (p <= -2) newWalk(), m |= paramMask(atoms[-2 - p], seeds, ns);
   }
   return m;
 }
 Level *rl_fresh(void) { return lv_dual(lv_zero, newUnknown()); }   /* no Lean level: a seed only occurs in heights */
 /* the current unknowns of a level (either part), each given to f */
-void lv_unknowns(Level *h, void (*f)(int u)) {
-  if (!h->hu) return;
+static void unknowns_go(Level *h, void (*f)(int u));
+void lv_unknowns(Level *h, void (*f)(int u)) { newWalk(); unknowns_go(h, f); }
+static void unknowns_go(Level *h, void (*f)(int u)) {
+  if (!h->hu || seenAt(h, 0)) return;
   switch (h->kind) {
-    case L_SUCC: lv_unknowns(h->a, f); return;
-    case L_MAX: case L_IMAX: case L_DUAL: lv_unknowns(h->a, f); lv_unknowns(h->b, f); return;
+    case L_SUCC: unknowns_go(h->a, f); return;
+    case L_MAX: case L_IMAX: case L_DUAL: unknowns_go(h->a, f); unknowns_go(h->b, f); return;
     case L_PARAM: { int u = unkOf(h->p); if (u >= 0) f(u); return; }
     default: return;
   }
 }
 static void conUnks(Level *h, int *first) {
-  if (!h->hu) return;
+  if (!h->hu || seenAt(h, 0)) return;
   switch (h->kind) {
     case L_SUCC: conUnks(h->a, first); return;
     case L_MAX: case L_IMAX: conUnks(h->a, first); conUnks(h->b, first); return;
@@ -906,7 +965,7 @@ int rl_solve_parts(void (*bad)(int owner, const char *msg)) {
   int nbad = 0;
   ufPar = xmalloc((nunk + 1) * sizeof(int)); for (int u = 0; u < nunk; u++) ufPar[u] = u;
   int *firstOf = xmalloc((ncons + 1) * sizeof(int));
-  for (long i = 0; i < ncons; i++) { int f = -1; conUnks(cons[i].l, &f); conUnks(cons[i].r, &f); firstOf[i] = f; }
+  for (long i = 0; i < ncons; i++) { int f = -1; newWalk(); conUnks(cons[i].l, &f); newWalk(); conUnks(cons[i].r, &f); firstOf[i] = f; }
   partKey = xmalloc((ncons + 1) * sizeof(long)); long *ord = xmalloc((ncons + 1) * sizeof(long));
   for (long i = 0; i < ncons; i++) { partKey[i] = firstOf[i] < 0 ? (long)nunk + i : ufFind(firstOf[i]); ord[i] = i; }
   qsort(ord, ncons, sizeof(long), partCmp);
@@ -1040,7 +1099,7 @@ static int rl_check(Str *report, bool cyc) {
       bad++;
       if (rl_wantBlame && bad <= 2) {
         printf("      fails @ %s in %s\n", cons[i].site >= 0 ? name_str(cons[i].site) : "-", cons[i].owner >= 0 ? name_str(cons[i].owner) : "-");
-        int bu = -1; long bkk = -1; maxUnk(cons[i].l, &bu, &bkk); maxUnk(cons[i].r, &bu, &bkk); if (bu >= 0) rl_blameFrom(bu);
+        int bu = -1; long bkk = -1; newWalk(); maxUnk(cons[i].l, &bu, &bkk); newWalk(); maxUnk(cons[i].r, &bu, &bkk); if (bu >= 0) rl_blameFrom(bu);
       }
       if (report && bad <= 3) {
         str_add(report, " ["); lv_toString(report, cons[i].l); str_add(report, cons[i].kind == 0 ? " = " : " <= ");
@@ -1062,7 +1121,7 @@ int rl_binder_unknown(Level *l) {
   return unkOf(h->a->p);
 }
 static void unk_in(Level *h, uint8_t *mark) {
-  if (!h->hp) return;
+  if (!h->hu || seenAt(h, 0)) return;
   switch (h->kind) {
     case L_SUCC: unk_in(h->a, mark); return;
     case L_MAX: case L_IMAX: unk_in(h->a, mark); unk_in(h->b, mark); return;
@@ -1070,7 +1129,7 @@ static void unk_in(Level *h, uint8_t *mark) {
     default: return;
   }
 }
-void rl_mark_unknowns(Level *l, uint8_t *mark) { if (l->kind == L_DUAL) unk_in(l->b, mark); }
+void rl_mark_unknowns(Level *l, uint8_t *mark) { if (l->kind == L_DUAL) { newWalk(); unk_in(l->b, mark); } }
 Level *rl_solved(Level *l) {
   if (l->kind != L_DUAL) return l;
   if (!solLevel) return l->b;
@@ -1079,15 +1138,16 @@ Level *rl_solved(Level *l) {
 /* a level in a simpler equal form (certificates): max and imax with a part that is zero, equal to
    or below the other; imax with a successor as second part is max */
 static bool leq_plain(Level *a, Level *b) { bool s = rl_on; rl_on = false; bool r = lv_leq(a, b); rl_on = s; return r; }
-static bool simp_pos(Level *l) {   /* surely not zero */
-  switch (l->kind) {
-    case L_SUCC: return true;
-    case L_MAX: return simp_pos(l->a) || simp_pos(l->b);
-    case L_IMAX: return simp_pos(l->b);
-    default: return false;
-  }
-}
+static bool simp_pos(Level *l) { return isNZ(l); }   /* surely not zero */
+static Level *lv_simp1(Level *l);
 Level *lv_simp(Level *l) {
+  static IMap big; static bool init = false; uint64_t v;
+  if (l->size <= LV_BIG) return lv_simp1(l);
+  if (!init) { im_init(&big, 256); init = true; }
+  if (im_find(&big, (uint64_t)l->id, &v)) return (Level *)(uintptr_t)v;
+  Level *r = lv_simp1(l); im_insert(&big, (uint64_t)l->id, (uint64_t)(uintptr_t)r); return r;
+}
+static Level *lv_simp1(Level *l) {
   switch (l->kind) {
     case L_SUCC: return lv_mk(L_SUCC, lv_simp(l->a), NULL, 0);
     case L_MAX: case L_IMAX: {
@@ -1123,7 +1183,7 @@ int rl_arg_unknown(Level *l) {
   return -1;
 }
 bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred) {
-  NF cn = {0}; nf_eval(c, 0, &cn);
+  NF cn = {0}; nf_forget(); nf_eval(c, 0, &cn);
   if (pred) for (int i = 0; i < cn.n; i++) { if (cn.v[i].k < 1) { free(cn.v); return false; } cn.v[i].k--; }
   bool need = false;
   for (int i = 0; i < cn.n; i++) if (!nf_dominated(&sol[x], cn.v[i])) need = true;
