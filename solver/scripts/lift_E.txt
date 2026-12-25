@@ -1,0 +1,114 @@
+CommRingCat.Colimits.* 2
+small_sigma 3 Small
+small_Pi 3 Small
+CategoryTheory.Limits.Types.hasColimit 3
+CategoryTheory.Limits.Types.hasLimit 3
+CategoryTheory.Limits.Types.hasColimitsOfShape 3
+CategoryTheory.Limits.Types.hasLimitsOfShape 3
+CategoryTheory.Functor.instSmallColimitType 3
+AddCommGrpCat.instSmallQuot 2
+AddCommGrpCat.hasColimit 3
+AddCommGrpCat.hasColimitsOfShape 3
+CategoryTheory.Limits.HasColimits 1 CategoryTheory.Category
+CategoryTheory.Limits.HasLimits 1 CategoryTheory.Category
+CategoryTheory.Limits.HasFilteredColimits 1 CategoryTheory.Category
+CategoryTheory.Limits.PreservesColimits 3 CategoryTheory.Category
+CategoryTheory.Limits.PreservesLimits 3 CategoryTheory.Category
+CategoryTheory.Limits.ReflectsColimits 3 CategoryTheory.Category
+CategoryTheory.Limits.ReflectsLimits 3 CategoryTheory.Category
+CategoryTheory.Limits.PreservesFilteredColimits 3 CategoryTheory.Category
+AddCommGrpCat.FilteredColimits.forget_preservesFilteredColimits 0
+AddCommGrpCat.FilteredColimits.forget₂AddGroup_preservesFilteredColimits 0
+AddGrpCat.FilteredColimits.forget_preservesFilteredColimits 0
+AddGrpCat.FilteredColimits.forget₂AddMon_preservesFilteredColimits 0
+AddMonCat.FilteredColimits.forget_preservesFilteredColimits 0
+CommRingCat.FilteredColimits.forget_preservesFilteredColimits 0
+CommRingCat.FilteredColimits.forget₂Ring_preservesFilteredColimits 0
+MonCat.FilteredColimits.forget_preservesFilteredColimits 0
+RingCat.FilteredColimits.forget_preservesFilteredColimits 0
+RingCat.FilteredColimits.forget₂SemiRing_preservesFilteredColimits 0
+RingCat.FilteredColimits.instPreservesFilteredColimitsAddCommGrpCatForget₂RingHomCarrierAddMonoidHomCarrier 0
+SemiRingCat.FilteredColimits.forget_preservesFilteredColimits 0
+SemiRingCat.FilteredColimits.forget₂Mon_preservesFilteredColimits 0
+MonCat.FilteredColimits.* 2 3
+AddMonCat.FilteredColimits.* 2 3
+CommMonCat.FilteredColimits.* 2 3
+AddCommMonCat.FilteredColimits.* 2 3
+GrpCat.FilteredColimits.* 2 3
+AddGrpCat.FilteredColimits.* 2 3
+CommGrpCat.FilteredColimits.* 2 3
+AddCommGrpCat.FilteredColimits.* 2 3
+SemiRingCat.FilteredColimits.* 2 3
+CommSemiRingCat.FilteredColimits.* 2 3
+RingCat.FilteredColimits.* 2 3
+CommRingCat.FilteredColimits.* 2 3
+ModuleCat.FilteredColimits.* 2 3
+ImplAux.Arity.CommRingCat.Colimits.* 2
+ImplAux.ISel.CommRingCat.Colimits.* 2
+ImplAux.Inp.CommRingCat.Colimits.* 2
+ImplAux.Iota.CommRingCat.Colimits.* 2
+ImplAux.Label.CommRingCat.Colimits.* 2
+ImplAux.Node.CommRingCat.Colimits.* 2
+ImplAux.Out.CommRingCat.Colimits.* 2
+ImplAux.RecM.CommRingCat.Colimits.* 2
+ImplAux.RecNd.CommRingCat.Colimits.* 2
+ImplAux.Sel.CommRingCat.Colimits.* 2
+ImplAux.Sig.CommRingCat.Colimits.* 2
+FiniteGaloisIntermediateField.finGaloisGroup 6 only FiniteGrp
+CategoryTheory.ShortComplex.exact_iff_of_hasForget 3:1 5 only CategoryTheory.ConcreteCategory
+HasRankNullity value only Cardinal
+HasRankNullity.mk 2 3 only Cardinal
+HasRankNullity.rec value only Cardinal
+HasRankNullity.exists_set_linearIndependent value only Cardinal
+HasRankNullity.rank_quotient_add_rank value only Cardinal
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulHom 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulHom.eq_1 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_1 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_2 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv._proof_3 0:1
+_private.Mathlib.GroupTheory.FiniteAbelian.Basic.0.directSumNeZeroMulEquiv 0:1
+Rep.standardComplex only Rep
+Rep.standardComplex.εToSingle₀ only Rep
+Rep.standardComplex.ε only Rep
+Submodule.spanFinrank value only Cardinal
+OAI.NumberTheory.ExtendedRiemannHypothesis.View.Holds value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.FlexPrice.mk 4 5 6 7 8 9 10 11 deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Price.mk 8 deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.ColdPrice.mk 3 4 5 deep:2
+Submodule.spanRank value only Cardinal
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.mk 6:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Mask.mk 0:1 1:1 2:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Pressure.Exchange.SimpleMask.mk 0:1
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Global.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Activation.Gain.Design.mk 10:1
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Split.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Price.Joint.Billable value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Transfer.Net.mk 8:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Raw.mk 3:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.VTag value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Bose.VTag.realize deep:2
+OAI.NumberTheory.Transcendence.PeriodRelations.Score.rate_le_of_tickets deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Birth.State.mk 0:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Bits.mk 7:1 11:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PowerBound value deep:2
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceDefect.mk 10 big deep:3
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.Finish.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Clock.Upgrade.HasDigit value deep:1
+OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.Supplied value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanSeedAt value deep:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.Resonance.CanLowDigit value deep:1
+_private.OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.Amplification.0.OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.grid_finance 2:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Envelope.exists_minorant end pi deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.TensorRate.TensorClass.exists_add end pi deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Reflection.Mirror.Fit.Page.mk 7:1
+OAI.NumberTheory.ExtendedRiemannHypothesis.ColdPrice.ProductFormulaAt.exists_reduction end pi deep:2
+OAI.NumberTheory.Transcendence.Schanuel.TensorPrice.profile end pi deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Transfer.resolve_one 2:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Transfer.resolve_pool 2:2 ex deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Transfer.build_chain 2:2 ex deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Price.exists_residue end pi deep:2
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Reflection.Probes.Future.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Reach.decompose 2:2 ex deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Reach.split 2:2 ex deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Reach.mul 2:2 ex deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Forced value deep:2
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Reflection.Probes.Model.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Model.Can value deep:2
+OAI.NumberTheory.ExtendedRiemannHypothesis.HasDigitCircuits value ex deep:1
+_private.OAI.NumberTheory.ExtendedRiemannHypothesis.Reflection.Probes.Model.0.OAI.NumberTheory.ExtendedRiemannHypothesis.Probes.Model.Claim value deep:2
+OAI.NumberTheory.Transcendence.Schanuel.TensorHeight.PriceComparison value ex deep:2

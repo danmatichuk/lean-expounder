@@ -1,0 +1,1 @@
+CategoryTheory.Functor.comp,CategoryTheory.Functor.mapCone,CategoryTheory.Functor.obj,CategoryTheory.Limits.Cocone.mk,CategoryTheory.Limits.Cocone.pt,CategoryTheory.Limits.Cocone.whisker,CategoryTheory.Limits.CoconeMorphism.mk,CategoryTheory.Limits.ConeMorphism.mk,CategoryTheory.ToType,HasEquiv.Equiv,HasEquiv.mk,Quiver.Hom
