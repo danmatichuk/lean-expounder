@@ -636,6 +636,9 @@ Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
    each such use is a fact of the derivation (subFact: subSort, subPi, sub) in the place of the equation. The
    levels are those of the module read: a level solver has raised them where these rules need it. */
 bool stagesOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_STAGES"); e = s && strcmp(s, "0") != 0; } return e; }
+/* EXPOUND_STRICT=1, with the stages: the plain HOL model. Every function type A -> B is in imax (m+1) n, whether B depends on the
+   variable or not; a structure is in the largest sort of its fields, without the stage model's conditions on them */
+bool strictOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_STRICT"); e = stagesOn() && s && strcmp(s, "0") != 0; } return e; }
 static bool occIn(IMap *seen, int32_t x, Term *t) {
   if (!fvs_member(x, t->fvs)) return false;
   if (t->kind == K_VAR) return true;
@@ -806,7 +809,7 @@ static Term *infer0(Term *t) {
     case K_PI: {
       Level *a = sortOf(tyOf(varTy(t->u.c.a)));
       Level *b = sortOf(tyOf(t->u.c.b));
-      return mkSort(lv_imax(stagesOn() && !lv_isZeroL(b) && tc_occurs(t->u.c.a, t->u.c.b) ? lv_succ(a) : a, b));
+      return mkSort(lv_imax(stagesOn() && !lv_isZeroL(b) && (strictOn() || tc_occurs(t->u.c.a, t->u.c.b)) ? lv_succ(a) : a, b));
     }
     case K_LET: return inst1(tyOf(t->u.c.b), t->u.c.a, varVal(t->u.c.a));
     case K_LIT: return natTy();

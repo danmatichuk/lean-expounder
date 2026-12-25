@@ -319,6 +319,7 @@ int derivation_sub(const char *rule, Term *a, Term *b, const int *prem, int np, 
 bool derivation_findSub(Term *a, Term *b, int *res);
 /* the stage model (EXPOUND_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
 bool stagesOn(void);
+bool strictOn(void);
 bool subtypeT(Term *inf, Term *exp);
 int subFact(Term *inf, Term *exp);
 bool tc_occurs(Term *v, Term *t);
