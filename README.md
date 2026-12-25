@@ -15,6 +15,8 @@ Lean: it has no parser, elaborator or tactics.
 
 | | |
 |---|---|
+| `solver/` | the level solver, a program of its own that is built with this one: `docs/level-solver.md` |
+| `shared/` | what both programs use: Lean's export and level files (`ndjson.c`) |
 | `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
@@ -23,7 +25,7 @@ Lean: it has no parser, elaborator or tactics.
 
 ## Build
 
-    ./build.sh        # gcc from /c/msys64/ucrt64/bin, -O2, GMP linked statically, 2 GB stack reserve
+    ./build.sh        # both programs; gcc from /c/msys64/ucrt64/bin, -O2, GMP linked statically, 2 GB stack reserve
 
 ## Run
 
@@ -89,7 +91,7 @@ levels), `tools/derivs.py` writes the derivations of a list in parts, with a hea
 ### Level files
 
 `EXPOUND_LEVELS=<file>.levels.ndjson` gives declarations that take the place of the export's, or are new: what the level
-solver changes. `src/ndjson.h` describes the form. The file holds the hash of its export, and is refused with another one.
+solver changes. `shared/ndjson.h` describes the form. The file holds the hash of its export, and is refused with another one.
 It is written from the solver's modules:
 
     EXPOUND_IMPLEMENTATIONS=1 EXPOUND_HASHES=export.hash ./expounder.exe list1    # list1: trusted proof.ndjson
@@ -109,7 +111,7 @@ is nowhere, is written all the same: the file says what the solver gave, not tha
 
 A new round can keep part of an earlier one: with `EXPOUND_LEVELS=<earlier file>`, a line `trusted proof.ndjson#<module>` of
 list2 takes that module as the earlier file has it, and the new file has both. (`EXPOUND_LEVELS_INPUT` is for the level solver,
-which shares `src/ndjson.c`: what was changed before solving.)
+which shares `shared/ndjson.c`: what was changed before solving.)
 
 The solver's modules need the settings of its own check, when a level file is written from them, when it is read, and when
 they are checked:

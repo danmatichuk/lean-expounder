@@ -1,7 +1,0 @@
-# one.sh MODULE "NAMES" [VAR=..]: the solver on what NAMES need (deps_e5.tsv), up to MODULE; exports in exp_$O, output $O.out
-X="Equivalence.symm Equivalence.trans Cardinal.lift_inj Cardinal.lift_sum Cardinal.lift_power Setoid.iseqv Setoid.r"
-. ./conf.sh; O=${O:-one}; M=$1; N=$2; shift 2
-python coneof.py deps_e5.tsv $O.need $N $X > /dev/null; grep "^ImplAux" nr5.txt >> $O.need
-n=$(grep -n "/$M\.\(impl\.\)\?sexp" er5.list | cut -d: -f1); head -$n er5.list > $O.list; python prune.py $O.list $O.need; mkdir -p exp_$O; cp src/mlcheck.exe mlc_$O.exe
-env MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/$O.need MLCHECK_RL_LIFT=$PWD/lift_r.txt MLCHECK_RL_OUT=$(pwd -W)/exp_$O MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$O.tsv "$@" timeout ${SECS:-500} ./mlc_$O.exe $O.list > $O.out 2>$O.err
-tail -20 $O.out | grep -a " decls, " | tail -1 | cut -c1-100; grep -a "HEIGHTS\|TIMEOUT\| FAIL\|fits" $O.out | cut -c1-300 | head -${H:-8}

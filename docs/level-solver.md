@@ -1,0 +1,34 @@
+# The level solver
+
+It finds universe levels for a proof with which Leanabelle's model needs no universe axioms, and writes them as a level file, which
+the expounder reads (`EXPOUND_LEVELS`). `solver/scripts/LEVELS.md` says how a round goes. `build.sh` builds it as `solver/src/mlcheck.exe`,
+the name that its scripts use; its settings are called `MLCHECK_...`, except those for exports and level files (`EXPOUND_...`).
+
+| | |
+|---|---|
+| `solver/src/` | the program |
+| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), tests (`test_small.sh`, `test_levels.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
+| `solver/tools/` | reading the solver's listings (`MLCHECK_LUSES`, `MLCHECK_DEPS`, failing units) |
+| `shared/` | `ndjson.c`, `ndjson.h`: Lean's export and level files, for both programs. `solver/src/expounder.h` stands for the expounder's header there |
+
+    EXPOUNDER=$PWD/expounder.exe SOLVER=$PWD/solver/src/mlcheck.exe bash solver/scripts/test_small.sh
+
+Its history came with it, filtered to these files, from another repository. The tag `level-solver-h7u` is the version that made round h7u.
+
+## Files that both programs have
+
+Solver and expounder come from the same checker, mlcheck, and went their own ways from December 2026 on. These pairs are not merged; a
+correction in one may be needed in the other. Functions: in both, and of these with the same text.
+
+| `solver/src/` | `src/` | functions | how they differ |
+|---|---|---|---|
+| `ind.c` | `ind.c` | 27, 23 the same | nearly the same. Solver: nested occurrences compared without their heights, seed parameters, recursors of single instances |
+| `util.c` | `util.c` | 38, 18 the same | expounder: per thread, names in chunks under a lock, memory counted |
+| `term.c` | `term.c` | 68, 48 the same | solver: frees nodes, counts unknowns; expounder: nodes and ids per thread |
+| `level.c` | `level.c` | 21, 12 the same | solver: 79 more, the solving itself (pairs of Lean's level and a height, constraints) |
+| `tc.c` | `tc.c` | 113, 29 the same | solver: heights and what does not depend on levels (`cum...`, `mono...`), certificates; expounder: stages, inferred facts, cycles, derivations |
+| `loader.c` | `loader.c` | 79, 44 the same | solver: relevelling, given modules, certificates; expounder: derivations, level files written, threads. `exportModule` and `implProj` read an export the same way in both: change them together |
+| `main.c` | `main.c` | 5, 3 the same | settings, lists |
+| `mlc.h` | `expounder.h` | | the main header |
+
+`cert.c`, `certidx.c` (mlcheck's certificates) and `memsites.c` are only the solver's.

@@ -1,8 +1,8 @@
 # Rounds from Lean's export to one level file
 
 The solver reads a module of Lean's export: a line `proof.ndjson#<module>` of its list, or `proof.ndjson` for all of them, with
-`EXPOUND_IMPLEMENTATIONS=1`. It is read by the expounder's own code: `src/ndjson.c` and `src/ndjson.h` are copies, to be replaced
-together with the expounder's, and `exportModule` in `src/loader.c` follows the one there. Three files:
+`EXPOUND_IMPLEMENTATIONS=1`. It is read by the expounder's own code, `shared/ndjson.c`, and `exportModule` in `solver/src/loader.c` follows the one in
+`src/loader.c`. Three files:
 
 | file | what it has | setting |
 |---|---|---|
