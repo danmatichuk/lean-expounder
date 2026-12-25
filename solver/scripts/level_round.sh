@@ -77,7 +77,7 @@ Y
   fi
 fi
 mkdir exp_$N; . $R/conf.sh
-solver_env() { env MLCHECK_STOP_UNREAD=1 EXPOUND_LEVELS_INPUT="$INPUT" ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv "$@"; }
+solver_env() { env MLCHECK_STOP_UNREAD=1 ${INPUT:+EXPOUND_LEVELS_INPUT="$INPUT"} ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv "$@"; }
 REUSE=; if [ -z "$M" ]; then
   REUSE=1; export BASHEXE=$(cygpath -m "$BASH" 2>/dev/null || echo "$BASH"); rm -f $N.earlier $N.reuse.json; SOLVER=$SOLVER PASS=$PASS SAME=$SAME ALL=$ALL EARLIER=$EARLIER solver_env python "$here/reuse.py" choose $N "$P" "$INPUT" "$NEED" || exit 1
   [ ! -e $N.earlier ] || { M=$N.mods; S=$(cat $N.earlier); }
