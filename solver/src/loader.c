@@ -514,6 +514,7 @@ static Term *implProj(int s, int i, Term *x) {
     t = whnf(t); Term *v = t->u.c.a, *T = varTy(v);
     if (!isProp(T)) { srelease(m); return NULL; }
     int32_t id = T->fvs && T->fvs->n ? T->fvs->v[T->fvs->n - 1] + 1 : 1;
+    while (fvs_member(id, ty->fvs)) id++;   /* nor free in its own type, as in src/loader.c */
     Term *mot = mkLam(mkVar(id, ty, NULL), T), *min = fs[j];
     /* the types of its binders with their heads reduced, those of the motives as they are: as Lean's mkLambdaFVars does */
     for (int k = cd->nf - 1; k >= 0; k--) { Term *S = tc_headBeta(varTy(fs[k])), *w = S == varTy(fs[k]) ? fs[k] : mkVar(varId(fs[k]), S, NULL); min = mkLam(w, w == fs[k] ? min : inst1(min, fs[k], w)); }
