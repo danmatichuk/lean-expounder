@@ -785,6 +785,7 @@ typedef struct {
   bool retry;      /* checked again alone, after it was stopped at a limit (stoppedAtLimit) */
 } PJob;
 static PJob *pjobs = NULL; static int npj = 0, cappj = 0;
+extern TLS long tc_proofSeq;   /* the place of the theorem whose proof is checked: its statement is there already (tc.c) */
 static void queueProof(const char *name, int *lps, int nlps, Term *t, int vi) {
   if (npj == cappj) { cappj = cappj ? 2 * cappj : 256; pjobs = xrealloc(pjobs, cappj * sizeof(PJob)); }
   PJob *j = &pjobs[npj++]; memset(j, 0, sizeof *j);
@@ -1212,15 +1213,15 @@ static OutKind body(DeclCtx *c) {
           if (lv_isZero(levelAt(f, e->a))) res = O_NOPROOF;
           else { free(g_exmsg); g_exmsg = xstrdup("proof does not prove the statement"); res = O_FAILED; }
         } else {
-          cfg.inProof = true;
+          cfg.inProof = true; tc_proofSeq = lookup(name_intern(c->name))->seq;
           Handler h2; bool okp = false;
           if (TRY(h2)) {
             Term *value = conv(f, vi, NULL);
             okp = subtypeT(tyOf(value), t);
             if (okp) derivationValue(c->name, "thm", c->lps, c->nlps, t, value);
             try_pop(&h2);
-          } else { cfg.inProof = false; rethrow(); }
-          cfg.inProof = false;
+          } else { cfg.inProof = false; tc_proofSeq = 0; rethrow(); }
+          cfg.inProof = false; tc_proofSeq = 0;
           if (okp) res = O_OK;
           else { free(g_exmsg); g_exmsg = xstrdup("proof does not prove the statement"); res = O_FAILED; }
         }
@@ -1394,7 +1395,6 @@ static void report(const char *name, OutKind out, const char *msg, double dt) {
 }
 
 /* a queued proof checked (by a worker, or by the main thread again) */
-extern TLS long tc_proofSeq;
 static void proofCheck(File *f, PJob *j) {
   double t0 = now_sec();
   /* the larger limits for this proof only: cfg is the worker's for its batch */
