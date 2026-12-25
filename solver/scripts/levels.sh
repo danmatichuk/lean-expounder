@@ -5,6 +5,7 @@
 # PASS=<command>: run before the file is written, as "<command> LIST NEWLIST": it adds or replaces declarations in the modules'
 # files and names the files to take in NEWLIST. PLAIN=1: the modules have Lean's levels (the solver's input), no stage settings.
 L=${1:?list}; P=${2:?export of Lean}; O=${3:?level file to write}; X=${EXPOUNDER:?the expounder program}; H=${HASHES:-${P%.ndjson}.hash}; B=${O%.levels.ndjson}
+export EXPOUND_STOP_UNREAD=1   # a module that is empty, cut off or not there ends the run
 unset ${!MLCHECK_@}   # the solver's settings: the expounder stops at them
 if [ ! -e "$H" ]; then
   echo "trusted $P" > $B.hash.list
@@ -14,4 +15,4 @@ if [ -n "$PASS" ]; then $PASS "$L" "$B.pass.list" || { echo "the pass before the
 sed 's/\r$//; /^$/d; s/^trusted //; s/^/trusted /' "$L" > $B.levels.list
 [ -n "$PLAIN" ] || export EXPOUND_STAGES=1 EXPOUND_STAGE_NEED=$B.stage_need EXPOUND_CTOR_STUCK=0 EXPOUND_CUM_STAGETY=Cardinal,Ordinal EXPOUND_CUM_STAGEVAL=Cardinal,Ordinal EXPOUND_CUM_NOT=Cardinal.univ,Ordinal.univ EXPOUND_CUM_SAME=@${SAME:-same.txt}
 EXPOUND_IMPLEMENTATIONS=1 EXPOUND_LEVELS_FROM="$P" EXPOUND_LEVELS_HASHES="$H" EXPOUND_LEVELS_OUT="$O" EXPOUND_HASHES=$B.solved.hash EXPOUND_OUT=$B.levels.tsv "$X" $B.levels.list > $B.levels.log; r=$?
-grep '^level file' $B.levels.log | head -20; exit $r
+grep '^level file' $B.levels.log | head -20; [ $r = 0 ] || grep -a 'cannot read\|reader failure\|^uncaught' $B.levels.log | head -5; exit $r

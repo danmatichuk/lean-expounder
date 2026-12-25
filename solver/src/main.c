@@ -74,7 +74,7 @@ int main(int argc, char **argv) {
 
   /* the list */
   FILE *lf = fopen(list, "rb");
-  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return 0; }
+  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return getenv("MLCHECK_STOP_UNREAD") ? 2 : 0; }
   char **lines = NULL; int nl = 0, cl = 0; char buf[8192];
   while (fgets(buf, sizeof buf, lf)) {
     size_t k = 0; char clean[8192];
@@ -104,7 +104,7 @@ int main(int argc, char **argv) {
   long tot[5] = {0};
   const char *budgetS = getenv("MLCHECK_BUDGET");
   double budget = budgetS ? strtod(budgetS, NULL) : -1;
-  int doneCount = 0;
+  int doneCount = 0; static bool stopped = false;   /* MLCHECK_STOP_UNREAD: end at a module that cannot be read, exit code 2 */
   Handler h;
   if (TRY(h)) {
     for (int li = 0; li < nl; li++) {
@@ -139,6 +139,7 @@ int main(int argc, char **argv) {
         if (g_ex == EX_FAIL) printf("  module %s: reader failure %s\n", m, g_exmsg ? g_exmsg : "");
         else if (g_ex == EX_FAIL + 100) printf("  module %s: cannot read\n", m);
         else rethrow();
+        if (getenv("MLCHECK_STOP_UNREAD")) { stopped = true; char s[4200]; snprintf(s, sizeof s, "stopped at the first module that cannot be read: %s", path); raise_fail(s); }
       }
       double dt = now_sec() - t1;
       long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
@@ -182,5 +183,5 @@ int main(int argc, char **argv) {
            g_ex == EX_TIMEOUT ? "Timeout" : g_ex == EX_UNKNOWN ? name_str(g_exconst) : (g_exmsg ? g_exmsg : "Fail"));
   }
   fflush(stdout);
-  return 0;
+  return stopped ? 2 : 0;
 }

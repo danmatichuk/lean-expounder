@@ -49,7 +49,7 @@ if [ -z "$INPUT" ]; then
   INPUT=$W/$N.input.levels.ndjson
   if [ ! -e "$INPUT" ]; then
     rm -rf $N.npair; mkdir $N.npair
-    env -u MLCHECK_RELEVEL MLCHECK_NEEDED=$NEED MLCHECK_NPAIR=$W/$N.npair MLCHECK_OUT=$N.npair.tsv MLCHECK_HEAP_MB=${HEAP:-9000} $SOLVER $N.npair.list > $N.npair.out 2>&1; grep -a TOTAL $N.npair.out | cut -c1-120
+    env -u MLCHECK_RELEVEL MLCHECK_STOP_UNREAD=1 MLCHECK_NEEDED=$NEED MLCHECK_NPAIR=$W/$N.npair MLCHECK_OUT=$N.npair.tsv MLCHECK_HEAP_MB=${HEAP:-9000} $SOLVER $N.npair.list > $N.npair.out 2>&1 || { echo "the pass before solving stopped:"; tail -3 $N.npair.out; exit 1; }; grep -a TOTAL $N.npair.out | cut -c1-120
     python - $N <<'Y' || exit 1
 import os,sys
 N=sys.argv[1]; W=os.getcwd().replace('\\','/'); ch=dict(l.rstrip('\n').split('\t') for l in open(N+'.changed',encoding='utf-8')); o=[]
@@ -62,14 +62,14 @@ Y
   fi
 fi
 mkdir exp_$N; . $R/conf.sh; date
-env EXPOUND_LEVELS_INPUT="$INPUT" ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo "solver: exit $r"; date
-grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; exit 1; }
+env MLCHECK_STOP_UNREAD=1 EXPOUND_LEVELS_INPUT="$INPUT" ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo "solver: exit $r"; date
+grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.out | head -5; exit 1; }
 env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" $N.out.list "$P" $W/$N.levels.ndjson || exit 1
 NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
 [ -n "$SKIPCHECK" ] && exit 0
 # the check: the export with the level file, nothing else
 unset ${!MLCHECK_@}
 echo "$P" > $N.check.list
-env EXPOUND_LEVELS=$W/$N.levels.ndjson EXPOUND_STAGES=1 EXPOUND_STAGE_NEED=$N.need EXPOUND_CTOR_STUCK=0 EXPOUND_CUM_STAGETY=Cardinal,Ordinal EXPOUND_CUM_STAGEVAL=Cardinal,Ordinal EXPOUND_CUM_NOT=Cardinal.univ,Ordinal.univ EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; echo "check: exit $?"
+env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$N.levels.ndjson EXPOUND_STAGES=1 EXPOUND_STAGE_NEED=$N.need EXPOUND_CTOR_STUCK=0 EXPOUND_CUM_STAGETY=Cardinal,Ordinal EXPOUND_CUM_STAGEVAL=Cardinal,Ordinal EXPOUND_CUM_NOT=Cardinal.univ,Ordinal.univ EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
 grep -a TOTAL $N.check.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" $N.check.tsv | grep -v "unknown constant" | cut -f1,3
 head -1 $N.unsolved.msg

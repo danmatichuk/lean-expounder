@@ -2634,6 +2634,7 @@ void load_module(const char *path, const char *modName) {
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
   fseek(in, 0, SEEK_END); long sz = ftell(in); fseek(in, 0, SEEK_SET);
   buf = xmalloc(sz + 1); rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
+  if (getenv("MLCHECK_STOP_UNREAD") && (sz < 0 || rd != (size_t)sz)) raise_fail("module file: not read to its end");
   }
   src = buf; srclen = rd; pos = 0;
   File F; memset(&F, 0, sizeof F); File *f = &F;
@@ -2655,6 +2656,7 @@ void load_module(const char *path, const char *modName) {
     if (nd) decls = exportModule(f, path, &ndecls);
     else for (;;) {
       ws();
+      if (pos >= srclen && getenv("MLCHECK_STOP_UNREAD")) raise_fail("module file: cut off, no ) at its end");
       if (pos >= srclen || peekc() == ')') break;
       Sx *x = item();
       if (x->k != SX_L) raise_fail("bad item");
