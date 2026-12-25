@@ -2,7 +2,8 @@
 Propositions over a type of any level, with proofs in their fields: X (implemented, no projection functions, as WellFounded in Lean), W (not
 implemented, two fields), V (implemented, with projection functions), the same over a type of the fixed level 1 (X1, W1, V1), and all under OAI., where
 rounds add height parameters: to those with a fixed level. The theorems of B
-and C project out of proofs of them. The input has one module more than the export, in the file New.impl.sexp, and C's needs it."""
+and C project out of proofs of them. The input has two modules more than the export: New.impl.sexp, which C's needs,
+and Extra.impl.sexp, which nobody needs."""
 import json, os, sys
 D = sys.argv[1]; os.makedirs(D + '/in', exist_ok=True)
 one = ('succ', '0'); T, Pr, u, v = ('S', one), ('S', '0'), 'u', 'v'; Tu = ('S', ('succ', u))
@@ -32,11 +33,11 @@ class Nd:                                                        # Lean's export
     def head(s, n, lp, t): return {'name': s.name(n), 'levelParams': [s.name(l) for l in lp], 'type': s.ex(t)}
     def val(s, k, n, lp, t, x): o = {**s.head(n, lp, t), 'value': s.ex(x)}; s.put({k: {**o, 'hints': 'abbrev'} if k == 'def' else o})
     def axiom(s, n, t): s.put({'axiom': s.head(n, [], t)})
-    def ind(s, n, lp, t, nf, tm, rec):
-        lr, tr, rhs = rec; nm = s.name(n + '.mk')
-        s.put({'inductive': {'types': [{**s.head(n, lp, t), 'numParams': 2, 'numIndices': 0, 'isRec': False, 'ctors': [nm]}],
-            'ctors': [{**s.head(n + '.mk', lp, tm), 'induct': s.name(n), 'numParams': 2, 'numFields': nf}],
-            'recs': [] if 'V' in n else [{**s.head(n + '.rec', lr, tr), 'numParams': 2, 'numIndices': 0, 'numMotives': 1, 'numMinors': 1, 'k': False, 'rules': [{'ctor': nm, 'nfields': nf, 'rhs': s.ex(rhs)}]}]}})
+    def ind(s, n, lp, t, nf, tm, rec, ni=0, c='.mk'):
+        lr, tr, rhs = rec; nm = s.name(n + c)
+        s.put({'inductive': {'types': [{**s.head(n, lp, t), 'numParams': 2, 'numIndices': ni, 'isRec': False, 'ctors': [nm]}],
+            'ctors': [{**s.head(n + c, lp, tm), 'induct': s.name(n), 'numParams': 2, 'numFields': nf}],
+            'recs': [] if 'V' in n else [{**s.head(n + '.rec', lr, tr), 'numParams': 2, 'numIndices': ni, 'numMotives': 1, 'numMinors': 1, 'k': ni > 0, 'rules': [{'ctor': nm, 'nfields': nf, 'rhs': s.ex(rhs)}]}]}})
 class Sx:                                                        # a module file of a round's input
     def __init__(s): s.out, s.l, s.e = [], {}, {}
     def lev(s, x):
@@ -53,9 +54,12 @@ class Sx:                                                        # a module file
     def head(s, n, lp, t): i = s.ex(t); return '"%s" (%s) %d' % (n, ' '.join('"%s"' % l for l in lp), i)
     def val(s, k, n, lp, t, x): h = s.head(n, lp, t); s.out.append('(%s %s %d%s)' % (k, h, s.ex(x), ' abbrev' if k == 'def' else ''))
     def axiom(s, n, t): s.out.append('(axiom %s)' % s.head(n, [], t))
-    def ind(s, n, lp, t, nf, tm, rec):
-        lr, tr, rhs = rec; s.out.append('(ind %s 2 0 ("%s.mk") 0)' % (s.head(n, lp, t), n)); s.out.append('(ctor %s "%s" 2 %d)' % (s.head(n + '.mk', lp, tm), n, nf))
-        h = s.head(n + '.rec', lr, tr); s.out.append('(rec %s 2 0 1 1 0 (("%s.mk" %d %d)))' % (h, n, nf, s.ex(rhs)))
+    def ind(s, n, lp, t, nf, tm, rec, ni=0, c='.mk'):
+        lr, tr, rhs = rec; s.out.append('(ind %s 2 %d ("%s") 0)' % (s.head(n, lp, t), ni, n + c)); s.out.append('(ctor %s "%s" 2 %d)' % (s.head(n + c, lp, tm), n, nf))
+        h = s.head(n + '.rec', lr, tr); s.out.append('(rec %s 2 %d 1 1 %d (("%s" %d %d)))' % (h, ni, ni > 0, n + c, nf, s.ex(rhs)))
+def eq(o):                                                       # the checker makes equations itself
+    S = ('S', u); e = lambda *a: A(('C', 'Eq', u), *a); r = lambda *a: A(('C', 'Eq.refl', u), *a); M = P(1, e(2, 1, 0), ('S', v))
+    o.ind('Eq', [u], P(S, 0, 1, Pr), 0, P(S, 0, e(1, 0, 0)), ([v, u], P(S, 0, M, A(0, 1, r(2, 1)), 3, e(4, 3, 0), A(3, 1, 0)), L(S, 0, M, A(0, 1, r(2, 1)), 0)), 1, '.refl')
 def types(o, q, nd):
     for K, nf, lp in [(k, n, l) for l in ([u], []) for k, n in (('X', 1), ('W', 2), ('V', 2))]:
         Tu = ('S', ('succ', u if lp else one)); n = q + K + ('' if lp else '1'); c = lambda x, *l: ('C', n + x) + l; t = P(Tu, pr(0), Pr); impl = K != 'W'
@@ -86,12 +90,13 @@ Tr = P(Pr, 0, 1); N = ('C', 'N'); S1 = T; r1 = L(T, Tr); big = lambda n: A(('C',
 field1 = lambda d: P(T, A(r1, 0))
 for nd in (True, False):
     mods = []; o = Nd()
-    for m in 'A', 'B', 'New', 'C':
-        if m == 'New' and nd: continue
+    for m in 'A', 'B', 'New', 'Extra', 'C':
+        if m in ('New', 'Extra') and nd: continue
         o = o if nd else Sx(); had = len(o.out)
+        if m == 'Extra': o.val('thm', 'Extra.unused', [], P(Pr, 0, 1), L(Pr, 0, 0))
         for q in '', 'OAI.':
             if m == 'A':
-                if not q: o.axiom('N', T); o.val('def', 'Two', [], ('S', ('succ', one)), T)
+                if not q: eq(o); o.axiom('N', T); o.val('def', 'Two', [], ('S', ('succ', one)), T)
                 types(o, q, nd)
             for K in 'X', 'W', 'V', 'X1', 'W1', 'V1':
                 n = q + K; c = ('C', n, *LV(n, u)); lp = [u] if K[-1] != '1' else []; Tk = ('S', ('succ', u if lp else one))
@@ -100,7 +105,7 @@ for nd in (True, False):
                 if m == 'C':
                     o.val('thm', q + 'use' + K, [], P(big(n), Tr), L(big(n), get(n, one, S1, r1, 0, N, field1, nd) if nd else A(('C', 'New.' + q + 'use' + K), 0)))
                     o.val('thm', q + 'by' + K, [], P(big(n), Tr), L(big(n), A(('C', q + 'get' + K, *LV(n, one)), S1, r1, 0, N)))
-        f = m + ('.impl' if m in ('New', 'C') else '') + '.sexp'
+        f = m + ('.impl' if m in ('New', 'Extra', 'C') else '') + '.sexp'
         if not nd: open(D + '/in/' + f, 'w', newline='\n').write('(\n' + '\n'.join(o.out) + '\n)\n'); mods.append(f)
         else:
             mods.append('module ' + m); back = {i: x for x, i in o.n.items()}
