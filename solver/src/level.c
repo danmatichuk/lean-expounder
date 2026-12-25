@@ -1009,6 +1009,118 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *k
   if (n == 0) { free(seedOf); seedOf = NULL; nseedOf = 0; }
   return n;
 }
+static void paramMask(Level *h, const int *seeds, int ns, SeedSet *out);
+/* the seeds of a term of a normal form, added to out; true: there is one */
+static bool seedsOf(LTerm x, const int *seeds, int ns, SeedSet *out) {
+  if (x.p == -1) return false;
+  SeedSet s = {{0}};
+  if (x.p >= 0) { for (int k = 0; k < ns; k++) if (seeds[k] == x.p) { ss_add(&s, k); break; } }
+  else { newWalk(); paramMask(atoms[-2 - x.p], seeds, ns, &s); }
+  return ss_join(out, &s);
+}
+static int ss_first(const SeedSet *s, int ns) { for (int k = 0; k < ns; k++) if (ss_has(s, k)) return k; return -1; }
+static bool storedName(int p) { return p >= 0 && atoi(name_str(p) + 1) >= 1000; }
+static void seedDrop(int p, bool *touched, int k) {
+  for (int u = 0; u < nseedOf; u++) if (seedOf[u] == p) { seedOf[u] = -1; seedUp[u] = 0; }
+  touched[k] = true;
+}
+/* q becomes p + d; the name of a stored type's level stays */
+static bool seedMerge(int p, int q, long d) {
+  for (int u = 0; u < nseedOf; u++) if (seedOf[u] == q && seedUp[u] + d > 8) return false;
+  int nm = storedName(q) && !storedName(p) ? q : p;
+  for (int u = 0; u < nseedOf; u++) if (seedOf[u] == q) { seedOf[u] = -2; seedUp[u] += d; }
+  for (int u = 0; u < nseedOf; u++) if (seedOf[u] == p || seedOf[u] == -2) seedOf[u] = nm;
+  return true;
+}
+/* The constraints do not hold for all values of the seeds. Where one fails because a seed p + k is not below the other side:
+   if another seed q + m is there, the two become one (the higher of the two is the lower one and a number); if none is, p is no
+   seed any more, and its unknowns have their least solution. Several at once, as long as they concern different seeds. */
+int rl_seedRepair(int *seeds, int ns) {
+  bool dbg = getenv("MLCHECK_RL_POLYDEBUG") != NULL; bool touched[MAX_SEEDS] = {false}; bool any = false;
+  for (int u = 0; u < nunk; u++) sol[u].n = 0;
+  im_clear(&applyMemo);
+  fixOrd = NULL;
+  if (rl_fix()) {   /* a cycle: the seed that has grown most is in it */
+    int b = -1; long bk = 8;
+    for (int u = 0; u < nunk; u++) for (int j = 0; j < sol[u].n; j++) if (sol[u].v[j].k > bk) {
+      SeedSet m = {{0}}; if (seedsOf(sol[u].v[j], seeds, ns, &m)) { bk = sol[u].v[j].k; b = ss_first(&m, ns); } }
+    if (b < 0) return -1;
+    if (dbg) printf("      [cycle] drop %s\n", name_str(seeds[b]));
+    seedDrop(seeds[b], touched, b); any = true;
+  } else for (long i = 0; i < ncons; i++) for (int side = 0; side < (cons[i].kind == 0 ? 2 : 1); side++) {
+    Level *l = side ? cons[i].r : cons[i].l, *r = side ? cons[i].l : cons[i].r;
+    NF a = {0}, b = {0}; nf_forget(); nf_eval(l, 0, &a); nf_eval(r, 0, &b);
+    SeedSet rm = {{0}}; for (int j = 0; j < b.n; j++) seedsOf(b.v[j], seeds, ns, &rm);
+    for (int j = 0; j < a.n; j++) if (!nf_dominated(&b, a.v[j])) {
+      SeedSet lm = {{0}}; if (!seedsOf(a.v[j], seeds, ns, &lm)) continue;
+      bool busy = false; for (int k = 0; k < ns; k++) if (touched[k] && (ss_has(&lm, k) || ss_has(&rm, k))) busy = true;
+      if (busy) continue;
+      int p = ss_first(&lm, ns), q = -1;
+      for (int k = 0; k < ns; k++) if (ss_has(&rm, k) && !ss_has(&lm, k) && (q < 0 || (storedName(seeds[k]) == storedName(seeds[p]) && storedName(seeds[q]) != storedName(seeds[p])))) q = k;   /* a stored type's level with another such, if there is one */
+      bool done = false;
+      if (q >= 0) {
+        long d = 0;
+        if (a.v[j].p >= 0) for (int e = 0; e < b.n; e++) if (b.v[e].p == seeds[q]) d = a.v[j].k - b.v[e].k;
+        if (d < 0 && cons[i].kind != 0) d = 0;
+        done = d >= 0 ? seedMerge(seeds[p], seeds[q], d) : seedMerge(seeds[q], seeds[p], -d);
+        if (done) { touched[p] = touched[q] = true; if (dbg) printf("      [merge] %s %s %+ld @ %s\n", name_str(seeds[p]), name_str(seeds[q]), d, cons[i].site >= 0 ? name_str(cons[i].site) : "-"); }
+      }
+      if (!done) { if (dbg) printf("      [drop] %s @ %s\n", name_str(seeds[p]), cons[i].site >= 0 ? name_str(cons[i].site) : "-"); seedDrop(seeds[p], touched, p); }
+      any = true;
+    }
+    free(a.v); free(b.v);
+  }
+  for (int u = 0; u < nunk; u++) sol[u].n = 0;
+  im_clear(&applyMemo); nf_forget();
+  if (!any) return -1;
+  int n = 0;
+  for (int k = 0; k < ns; k++) { bool in = false; for (int u = 0; u < nseedOf && !in; u++) in = seedOf[u] == seeds[k]; if (in) seeds[n++] = seeds[k]; }
+  return n;
+}
+int rl_seedName(int u) { return seedOf && u < nseedOf ? seedOf[u] : -1; }
+/* the slower way, that needs no reason why they do not fit: the seeds that are kept grow by halves of the rest; one that does not
+   fit is merged with a kept one if that fits, else dropped. The stored types' levels come first. */
+static int *svOf = NULL; static uint8_t *svUp = NULL;
+void rl_seedSave(void) {
+  svOf = xrealloc(svOf, (nseedOf + 1) * sizeof(int)); svUp = xrealloc(svUp, nseedOf + 1);
+  if (nseedOf) { memcpy(svOf, seedOf, nseedOf * sizeof(int)); memcpy(svUp, seedUp, nseedOf); }
+}
+static int keepTo[MAX_SEEDS]; static int keepTries; static double keepT0;   /* per seed: -1 dropped, else the seed that it is */
+static bool keepTry(const int *seeds, int ns, bool (*fits)(void)) {
+  keepTries++;
+  for (int u = 0; u < nseedOf; u++) {
+    seedOf[u] = -1; seedUp[u] = 0;
+    if (svOf[u] >= 0) for (int k = 0; k < ns; k++) if (seeds[k] == svOf[u]) { if (keepTo[k] >= 0) { seedOf[u] = seeds[keepTo[k]]; seedUp[u] = svUp[u]; } break; }
+  }
+  for (int u = 0; u < nunk; u++) sol[u].n = 0;
+  im_clear(&applyMemo); nf_forget();
+  return fits();
+}
+static void keepAdd(const int *seeds, int ns, const int *ord, int lo, int hi, bool (*fits)(void)) {
+  if (lo >= hi || now_sec() - keepT0 > 10) return;   /* no more time for it: the rest is dropped */
+  for (int i = lo; i < hi; i++) keepTo[ord[i]] = ord[i];
+  if (keepTry(seeds, ns, fits)) return;
+  for (int i = lo; i < hi; i++) keepTo[ord[i]] = -1;
+  if (hi - lo > 1) { int m = (lo + hi) / 2; keepAdd(seeds, ns, ord, lo, m, fits); keepAdd(seeds, ns, ord, m, hi, fits); return; }
+  int x = ord[lo], tried = 0;
+  for (int i = 0; i < lo && tried < 6 && now_sec() - keepT0 < 10; i++) { int y = ord[i]; if (keepTo[y] != y || storedName(seeds[y]) != storedName(seeds[x])) continue;
+    tried++; keepTo[x] = y; if (keepTry(seeds, ns, fits)) return; }
+  keepTo[x] = -1;
+}
+int rl_seedKeep(int *seeds, int ns, bool (*fits)(void)) {
+  bool dbg = getenv("MLCHECK_RL_POLYDEBUG") != NULL; int ord[MAX_SEEDS], n = 0;
+  if (nseedOf == 0) return -1;
+  for (int s = 1; s >= 0; s--) for (int k = 0; k < ns; k++) if (storedName(seeds[k]) == (s == 1)) ord[n++] = k;
+  for (int k = 0; k < ns; k++) keepTo[k] = -1;
+  keepTries = 0; keepT0 = now_sec();
+  if (!keepTry(seeds, ns, fits)) return -1;
+  keepAdd(seeds, ns, ord, 0, ns, fits);
+  if (!keepTry(seeds, ns, fits)) return -1;   /* the last try may have been one that did not fit */
+  if (dbg) for (int k = 0; k < ns; k++) if (keepTo[k] != k) printf("      [keep] %s %s\n", name_str(seeds[k]), keepTo[k] < 0 ? "dropped" : name_str(seeds[keepTo[k]]));
+  if (dbg) printf("      [keep] %d tries\n", keepTries);
+  n = 0; for (int k = 0; k < ns; k++) if (keepTo[k] == k) seeds[n++] = seeds[k];
+  return n;
+}
 bool rl_seeded(int u) { return seedOf && u < nseedOf && seedOf[u] >= 0; }
 static void paramMask(Level *h, const int *seeds, int ns, SeedSet *out) {
   if (!h->hp || seenAt(h, 0)) return;

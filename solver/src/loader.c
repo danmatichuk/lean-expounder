@@ -1325,6 +1325,17 @@ static void rlPartBad(int owner, const char *msg) {
   rlBadUnits++;
   printf("    %s: HEIGHTS 1 parts fail:%s\n", owner >= 0 ? name_str(owner) : rlFirst, msg); fflush(stdout);
 }
+/* MLCHECK_RL_SEEDREPAIR=1: free levels that do not fit are merged, or as few as possible given up, not all */
+static bool seedRepair(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_SEEDREPAIR") ? 1 : 0; return on; }
+/* does the unit fit with the seeds that it has now? MLCHECK_RL_POLYFORCE=<seed>,.. (for tests): not if one of these is there */
+static bool fitParts = false;
+static bool rlFits(void) {
+  if (rl_late) return false;
+  const char *e = getenv("MLCHECK_RL_POLYFORCE");
+  if (e) for (int u = 0; u < rl_nunknowns(); u++) { int p = rl_seedName(u); if (p >= 0 && inList(e, name_str(p), true)) return false; }
+  Str q; str_init(&q); rlQuiet = true; int b = rl_solve_timed(fitParts ? rlPartBad : NULL, -1, &q); rlQuiet = false; str_free(&q);
+  return b == 0;
+}
 static void rl_close(void) {
   if (!rl_on) return;
   if (nrlAdded == 0 && rl_nconstraints() == 0) { certFlush(true); expFlush(true); nrlAdded = 0; rl_drop(); return; }
@@ -1391,7 +1402,21 @@ static void rl_close(void) {
     Str rq; str_init(&rq);
     rlQuiet = true; bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rq); rlQuiet = false;
     str_free(&rq);
+    if (getenv("MLCHECK_RL_POLYFORCE")) { fitParts = parts; bad = !rlFits(); }
     bool stored = false; for (int k = 0; k < ns; k++) if (isStored(seeds[k])) stored = true;
+    if (bad && seedRepair()) {   /* merge or drop as few as possible, then again */
+      int n0 = ns, n = ns, round = 0; double t0 = now_sec();
+      int all[MAX_SEEDS]; memcpy(all, seeds, sizeof all); rl_seedSave(); fitParts = parts;
+      while (bad && !rl_late && round < 40 && now_sec() - t0 < 8 && (n = rl_seedRepair(seeds, n)) > 0) {
+        round++; str_init(&rq); rlQuiet = true; bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rq); rlQuiet = false; str_free(&rq);
+      }
+      bool slow = false;
+      if (bad && !rl_late) { memcpy(seeds, all, sizeof all); slow = true; n = rl_seedKeep(seeds, n0, rlFits); bad = n > 0 && !rl_late ? 0 : 1; }
+      if (bad) { rl_unseed(); ns = n0; memcpy(seeds, all, sizeof all); }
+      if (!bad) { stored = false; for (int k = 0; k < n; k++) if (isStored(seeds[k])) stored = true; }
+      printf("    [levels repaired] %s: %d seeds, %d left, %d rounds%s%s\n", rlFirst, n0, bad ? 0 : n, round, slow ? ", slow way" : "", bad ? ", no fit" : "");
+      if (!bad) ns = n;
+    }
     if (bad && stored) { printf("    [stored levels do not fit] %s (%d seeds)\n", rlFirst, ns); rl_unseed(); ns = 0; storeTry = false; goto seedAgain; }   /* again without them */
     if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
   }

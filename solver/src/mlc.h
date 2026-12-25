@@ -175,6 +175,10 @@ static inline void ss_add(SeedSet *s, int k) { s->w[k / 64] |= (uint64_t)1 << (k
 static inline bool ss_join(SeedSet *s, const SeedSet *t) { bool ch = false; for (int i = 0; i < MAX_SEEDS / 64; i++) { uint64_t x = s->w[i] | t->w[i]; if (x != s->w[i]) { s->w[i] = x; ch = true; } } return ch; }   /* true: s has grown */
 extern int rl_seedCut;                     /* how many free levels rl_seed left out, as they were over the limit */
 void rl_seedMask(int u, const int *seeds, int ns, SeedSet *out);   /* the seeds in the solution of an unknown */
+int rl_seedKeep(int *seeds, int ns, bool (*fits)(void));   /* the seeds as rl_seed made them: as many as fit, some merged; how many are left, -1: not even without seeds */
+int rl_seedName(int u);
+void rl_seedSave(void);                    /* notes the seeds for rl_seedKeep */
+int rl_seedRepair(int *seeds, int ns);     /* seeds that do not fit: merges or drops as few as it can; how many are left, -1: no seed is to blame */
 void rl_unseed(void);                      /* no seeds, and no solution yet */
 Level *rl_fresh(void);                     /* a new unknown (the argument for a seed parameter at a use) */
 extern bool g_padConsts;                   /* instLevels: a constant with fewer levels than declared gets the missing parameters */
