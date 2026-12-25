@@ -151,6 +151,8 @@ Level *lv_pi2(Level *a, Level *b, bool dep);
 bool rl_stages(void);          /* the sort of a Pi from those of domain and codomain */
 Level *rl_source(Level *l);                /* a level of the source: with a fresh unknown raise */
 Level *rl_source_max(Level *l);            /* the same for a parameter used only as Type: the raise stays at zero */
+Level *rl_raiseSort(Level *l);             /* strict switch only: let a declared sort rise above its written offset */
+Level *rl_raiseField(Level *l);            /* the same for a field/binder sort (MLCHECK_RL_NOFIELDRAISE switches it off) */
 bool lv_leq_log(Level *a, Level *b);       /* lv_leq, logging height a <= height b */
 bool lv_eq_quiet(Level *a, Level *b);      /* lv_eq on the Lean parts, nothing logged */
 void rl_log(int kind, Level *l, Level *r); /* 0: =, 1: <= (heights) */

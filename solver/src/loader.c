@@ -1805,7 +1805,7 @@ static OutKind body(DeclCtx *c) {
   if (strcmp(c->kind, "ind") == 0) {
     int np = (int)l[4]->i, ni = (int)l[5]->i;
     Term *t = convType(f, (int)l[3]->i);
-    Level *level = resultLevel(t, np + ni);
+    Level *level = resultLevel(t, np + ni);   /* its unknown is the one in t (rl_source): a second one around it would leave the declared type low */
     CDecl *d = newDecl(C_IND); d->np = np; d->ni = ni; d->level = level; d->isRec = l[7]->i == 1;
     d->nctors = l[6]->n; d->ctors = palloc((d->nctors ? d->nctors : 1) * sizeof(int));
     for (int k = 0; k < d->nctors; k++) d->ctors[k] = mono_on ? mangle(name_intern(sx_str(l[6]->l[k])), monoVals, monoN) : name_intern(sx_str(l[6]->l[k]));

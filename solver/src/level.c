@@ -375,10 +375,54 @@ bool rl_stages(void) {
   if (m->strict) { fprintf(stderr, "EXPOUND_MODE=%s: this solver does not have the rule %s yet\n", m->name, m->rule); exit(2); }
   mode_use(m); return stages = m->stages;
 }
+/* MLCHECK_RL_STRICT (experiment 3): every function type sits one stage above BOTH constituents,
+   succ(max(hgt_a,hgt_b)), except one whose RESULT is a proposition (impredicative Prop) stays Prop.
+   We reuse the base rule's height as the imax guard: it is 0 exactly for a proposition (statically and
+   parametrically), so Set A = A -> Prop (codomain Prop : Type) is lifted while (x:A) -> (P x : Prop) is not. */
+static uint8_t *strictSet = NULL; static int strictCap = 0;
+/* MLCHECK_RL_STRICT: unset = off; "1" = every declaration (experiment 3 as run); otherwise a file of
+   declaration names, and the strict rule applies only while solving one of them (the declaration being
+   solved is rl_owner). The rest keep the base stage rule, so a subgraph can be tried strict while its
+   boundary stays at the levels the base rule solved. */
+static bool rl_strict(void) {
+  extern int rl_owner;
+  static int mode = -1;
+  if (mode < 0) {
+    const char *e = getenv("MLCHECK_RL_STRICT");
+    if (!e) mode = 0;
+    else if (strcmp(e, "1") == 0) mode = 1;
+    else {
+      FILE *in = fopen(e, "rb");
+      if (!in) { printf("MLCHECK_RL_STRICT: cannot read %s\n", e); exit(1); }
+      strictCap = 1 << 20; strictSet = xcalloc(strictCap, 1);
+      char *line = xmalloc(1 << 16);
+      while (fgets(line, 1 << 16, in)) {
+        size_t n = strlen(line); while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (!n) continue;
+        int id = name_intern(line);
+        if (id >= strictCap) { int nc = strictCap; while (nc <= id) nc *= 2; strictSet = xrealloc(strictSet, nc); memset(strictSet + strictCap, 0, nc - strictCap); strictCap = nc; }
+        strictSet[id] = 1;
+      }
+      free(line); fclose(in); mode = 2;
+    }
+  }
+  if (mode == 1) return true;
+  if (mode == 2) return rl_owner >= 0 && rl_owner < strictCap && strictSet[rl_owner];
+  return false;
+}
 Level *lv_pi2(Level *a, Level *b, bool dep) {
-  if (rl_on && rl_stages() && !dep)
-    return lv_dual(lv_mk(L_IMAX, lv_lean(a), lv_lean(b), 0), hmk(L_IMAX, lv_hgt(a), lv_hgt(b)));
-  return lv_pi(a, b);
+  Level *base = (rl_on && rl_stages() && !dep)
+      ? lv_dual(lv_mk(L_IMAX, lv_lean(a), lv_lean(b), 0), hmk(L_IMAX, lv_hgt(a), lv_hgt(b)))
+      : lv_pi(a, b);
+  if (rl_on && rl_stages() && rl_strict())
+    /* proved plain-HOL rule: a function type sits above its DOMAIN, not its codomain:
+       imax(a+1, hgt(base)) = max(a+1, b) for a proper codomain, and stays a proposition when the
+       codomain is one (hgt(base) is then zero, so imax(_, 0) = 0). Was SUCC(max(a,b)) = max(a,b)+1,
+       which also sat above the codomain and asked for one stage more than the model proves. */
+    return lv_dual(lv_lean(base),
+                   hmk(L_IMAX, lv_mk(L_SUCC, lv_hgt(a), NULL, 0),
+                               lv_hgt(base)));
+  return base;
 }
 
 /* unknowns: parameters named ?n; their index in the solver's arrays */
@@ -454,6 +498,22 @@ Level *rl_source_max(Level *l) {
   /* also for a level that is zero: the parameter only occurs under a successor */
   if (lv_isZero(l)) return lv_dual(l, newUnknown());
   return lv_dual(l, lv_mk(L_MAX, newUnknown(), l, 0));
+}
+/* Mechanical fix: only under the strict switch, a declared sort (the sort of a structure or inductive
+   type, or a fixed type) may sit above its written offset, as high as the constraints need. The height
+   becomes a fresh unknown kept at or above the written one, so the least solution raises it only when a
+   field or use demands it; with the switch off the sort is exactly what it was. */
+Level *rl_raiseSort(Level *l) {
+  static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NORAISE") ? 1 : 0;
+  if (off || !rl_on || !rl_stages() || !rl_strict() || !l || l->kind != L_DUAL) return l;
+  /* imax keeps a proposition a proposition: its height is zero and imax(?, 0) stays zero */
+  return lv_dual(lv_lean(l), hmk(L_IMAX, newUnknown(), lv_hgt(l)));
+}
+/* the same for a field or binder sort inside a declaration, switched off on its own with
+   MLCHECK_RL_NOFIELDRAISE so it can be tried apart from the result-sort raise */
+Level *rl_raiseField(Level *l) {
+  static int off = -1; if (off < 0) off = getenv("MLCHECK_RL_NOFIELDRAISE") ? 1 : 0;
+  return off ? l : rl_raiseSort(l);
 }
 void rl_log(int kind, Level *l, Level *r) {
   if (ncons == capcons) { capcons = capcons ? 2 * capcons : 4096; cons = xrealloc(cons, capcons * sizeof(Con)); }
@@ -718,6 +778,10 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
   }
 }
 static long rl_bound = 64;
+/* MLCHECK_RL_FAILKEEP: diagnostic. When a unit fails (cycle or timeout), freeze its unknowns at the
+   solver's best-effort partial solution instead of zero, so that a declaration above it is not forced
+   to fail merely because a dependency below was set to zero. Default off: the behaviour is unchanged. */
+static int rl_failkeep(void) { static int f = -1; if (f < 0) f = getenv("MLCHECK_RL_FAILKEEP") ? 1 : 0; return f; }
 /* blame: the constraint that last raised each unknown (index, and whether as its reverse) */
 static void blame_note(int u) {
   if (u >= capLastCon) { int nc = capLastCon ? capLastCon : 256; while (nc <= u) nc *= 2; lastCon = xrealloc(lastCon, nc * sizeof(long)); for (int i = capLastCon; i < nc; i++) lastCon[i] = -1; capLastCon = nc; }
@@ -1038,7 +1102,7 @@ int rl_solve_parts(void (*bad)(int owner, const char *msg)) {
     if (cyc) {
       long key = partKey[ord[lo]];
       { const char *e = getenv("MLCHECK_RL_BLAME"); if (e && (strcmp(e, "all") == 0 || (cons[ord[lo]].owner >= 0 && strcmp(e, name_str(cons[ord[lo]].owner)) == 0))) rl_blame(); }
-      for (int u = 0; u < nunk; u++) if (ufFind(u) == key) { sol[u].n = 0; solLevel[u] = lv_zero; }
+      for (int u = 0; u < nunk; u++) if (ufFind(u) == key) { if (!rl_failkeep()) { sol[u].n = 0; solLevel[u] = lv_zero; } }
       im_clear(&applyMemo);
       failed = true; str_add(&rep, " heights grow without bound; [");
       lv_toString(&rep, cons[ord[lo]].l); str_add(&rep, cons[ord[lo]].kind == 0 ? " = " : " <= "); lv_toString(&rep, cons[ord[lo]].r); str_add(&rep, "]");
@@ -1109,7 +1173,7 @@ static int rl_check(Str *report, bool cyc) {
       for (long i = 0; i < ncons && i < 2; i++) { str_add(report, " ["); lv_toString(report, cons[i].l); str_add(report, cons[i].kind == 0 ? " = " : " <= "); lv_toString(report, cons[i].r); str_add(report, "]"); }
     }
     /* the declarations of a failed unit keep their Lean levels: every unknown is zero */
-    for (int u = 0; u < nunk; u++) { sol[u].n = 0; solLevel[u] = lv_zero; }
+    for (int u = 0; u < nunk; u++) { if (rl_failkeep()) solLevel[u] = nf_level(&sol[u]); else { sol[u].n = 0; solLevel[u] = lv_zero; } }
     im_clear(&applyMemo);
     return 1;
   }
@@ -1162,7 +1226,7 @@ int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report)
   if (inTime(bad ? job_parts : m >= 0 ? job_prefix : job_all, &j, &res)) return res;
   char msg[80]; snprintf(msg, sizeof msg, " not solved in %g s", rl_seconds());
   solLevel = xrealloc(solLevel, (nunk ? nunk : 1) * sizeof(Level *));
-  for (int u = 0; u < nunk; u++) { sol[u].n = 0; solLevel[u] = lv_zero; }
+  for (int u = 0; u < nunk; u++) { if (rl_failkeep()) solLevel[u] = nf_level(&sol[u]); else { sol[u].n = 0; solLevel[u] = lv_zero; } }
   im_clear(&applyMemo);
   if (report) str_add(report, msg);
   if (bad) for (long i = 0; i < ncons; i++) { bool seen = false; for (long k = 0; k < i && !seen; k++) seen = cons[k].owner == cons[i].owner; if (!seen) bad(cons[i].owner, msg); }
