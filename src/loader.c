@@ -765,6 +765,37 @@ static int firstUnknown(File *f, int root) {
   return res;
 }
 
+/* ---------------- the quotient's constants ---------------- */
+/* Lean's kernel makes the types of Quot, Quot.mk, Quot.lift and Quot.ind itself; here the declared ones are compared
+   with those, written as patterns: P type body, A function argument, a digit the variable bound so many binders
+   further out, S a sort, Q Quot, M Quot.mk, E Eq, each of the last four with its level: 0, u or v (the first and the
+   second level parameter). No term is made */
+typedef struct Bound { Term *v; const struct Bound *out; } Bound;
+static bool likeLevel(char c, Level *l, const int *lps) { return c == '0' ? lv_isZero(l) : lv_eq(l, lv_param(lps[c - 'u'])); }
+static bool likePat(const char **p, Term *t, const Bound *bs, const int *lps) {
+  char c = *(*p)++;
+  if (c == 'P') { if (t->kind != K_PI) return false; Term *v = t->u.c.a; Bound b = { v, bs }; return likePat(p, varTy(v), bs, lps) && likePat(p, t->u.c.b, &b, lps); }
+  if (c == 'A') return t->kind == K_APP && likePat(p, t->u.c.a, bs, lps) && likePat(p, t->u.c.b, bs, lps);
+  if (c >= '0' && c <= '9') { for (; c > '0' && bs; c--) bs = bs->out; return bs && t == bs->v; }
+  char l = *(*p)++;
+  if (c == 'S') return t->kind == K_SORT && likeLevel(l, t->u.l, lps);
+  return t->kind == K_CONST && t->x == name_intern(c == 'Q' ? "Quot" : c == 'M' ? "Quot.mk" : "Eq") && t->u.ls->n == 1 && likeLevel(l, t->u.ls->l[0], lps);
+}
+static bool likeType(const char *p, Term *t, const int *lps) { return likePat(&p, t, NULL, lps) && *p == 0; }
+static void checkQuot(int k, Term *t, const int *lps, int nlps) {
+  static const char *const pats[] = {
+    "PSuPP0P1S0Su",                                /* {a : Sort u} (r : a -> a -> Prop) : Sort u */
+    "PSuPP0P1S0P1AAQu21",                          /* {a} (r) (x : a) : Quot r */
+    "PSuPP0P1S0PSvPP21PP3P4PAA410AAAEv4A32A31PAAQu433",   /* {a r} {b : Sort v} (f : a -> b) (h : forall x y, r x y -> f x = f y) (q : Quot r) : b */
+    "PSuPP0P1S0PPAAQu10S0PP2A1AAAMu320PAAQu32A20" };      /* {a r} {b : Quot r -> Prop} (h : forall x, b (Quot.mk r x)) (q : Quot r) : b q */
+  if (nlps != (k == 2 ? 2 : 1) || !likeType(pats[k], t, lps)) err("not the type that Lean gives this constant");
+  if (k != 2) return;
+  /* the condition on f is an equation only if Eq is Lean's */
+  CDecl *e = declOf(name_intern("Eq")), *r = declOf(name_intern("Eq.refl"));
+  if (e->kind != C_IND || e->nlps != 1 || e->np != 2 || e->ni != 1 || e->nctors != 1 || e->ctors[0] != name_intern("Eq.refl") || !likeType("PSuP0P1S0", e->ty, e->lps) ||
+      r->kind != C_CTOR || r->ind != name_intern("Eq") || r->nlps != 1 || r->np != 2 || r->nf != 0 || !likeType("PSuP0AAAEu100", r->ty, r->lps)) err("Eq is not Lean's");
+}
+
 /* the body of a declaration: its outcome (exceptions pass through) */
 static OutKind body(DeclCtx *c) {
   File *f = c->f; Sx **l = c->l;
@@ -856,7 +887,9 @@ static OutKind body(DeclCtx *c) {
   }
   if (strcmp(c->kind, "quot") == 0) {
     int k = strcmp(c->name, "Quot") == 0 ? 0 : strcmp(c->name, "Quot.mk") == 0 ? 1 : strcmp(c->name, "Quot.lift") == 0 ? 2 : 3;
+    if (k == 3 && strcmp(c->name, "Quot.ind") != 0) err("not a constant of the quotient");
     Term *t = convType(f, (int)l[3]->i);
+    checkQuot(k, t, c->lps, c->nlps);
     CDecl *d = newDecl(C_QUOT); d->quot = k;
     add(c->name, c->lps, c->nlps, t, d);
     derivationStatement(c->name, "quot", c->lps, c->nlps, t);

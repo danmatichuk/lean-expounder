@@ -18,7 +18,7 @@ Lean: it has no parser, elaborator or tactics.
 | `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`) |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build

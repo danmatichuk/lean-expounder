@@ -1068,6 +1068,7 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
   if (!(i < nf && sp.n == sd->np)) err("projection: bad index or parameters");
   Term **notes = NULL; int nn = 0, cn = 0;
   Term *t = constType(ctor, ls);
+  bool prop = i > 0 && isProp(ety);
   int k = 0, ai = 0;
   Term *r;
   for (;;) {
@@ -1080,6 +1081,8 @@ static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
     Term *v = w->u.c.a, *b = w->u.c.b;
     if (ai < sp.n) { t = inst1(b, v, sp.args[ai]); ai++; }
     else if (k == i) { r = varTy(v); break; }
+    /* a proof has no projection to data (cProj), so no later field's type can use one, and none is made here */
+    else if (prop && !isProp(varTy(v))) { if (fvs_member(varId(v), b->fvs)) err("projection of a proof: its type depends on a data field"); t = b; k++; }
     else { t = inst1(b, v, mkProj(s, k, e)); k++; }
   }
   if (derivation_on) {
