@@ -892,6 +892,7 @@ static uint64_t hSx(Sx *x) {
 static IMap hashSeen;
 /* EXPOUND_LEVELS_OUT=<file> writes the level file (ndjson.h) of the modules of the list, given with "trusted":
    EXPOUND_LEVELS_FROM=<export>, EXPOUND_LEVELS_HASHES=<the export's hashes, from a run with EXPOUND_HASHES>.
+   EXPOUND_LEVELS_MOVE=1: the modules are of another export, and EXPOUND_LEVELS is that one's: solved levels moved to a new export.
    Written are the declarations that the export does not have or has otherwise: one is the same if all its levels are
    written the same way, not only equal, and all else is the same up to the names of bound variables (64-bit hashes).
    The file is <file>.part until it is complete. If anything of the list cannot go into it, that is printed, no file is
@@ -1060,7 +1061,7 @@ static void levelsOpen(void) {
   const char *out = getenv("EXPOUND_LEVELS_OUT"), *from = getenv("EXPOUND_LEVELS_FROM"), *hs = getenv("EXPOUND_LEVELS_HASHES");
   if (!out) return;
   if (!from || !hs) raise_fail("EXPOUND_LEVELS_OUT needs EXPOUND_LEVELS_FROM and EXPOUND_LEVELS_HASHES");
-  nd_shaOn(); levNd = nd_plain(nd_open(from)); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
+  nd_shaOn(); levNd = getenv("EXPOUND_LEVELS_MOVE") ? nd_openAlone(from) : nd_plain(nd_open(from)); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
   IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos, &levRank, &levDone }; for (int k = 0; k < 9; k++) im_init(ms[k], 1024);
   size_t cap = 1 << 16; char *b = xmalloc(cap); bool said = false;
   while (fgets(b, (int)cap, in)) {
@@ -1805,7 +1806,7 @@ static void proofsBefore(File *f, Sx *x) {
 /* EXPOUND_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
    listed are left out (the cone of a theorem by declaration); inductive types are all kept */
 static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
-static bool onlyWanted(const char *kind, const char *name) {
+bool onlyWanted(const char *kind, const char *name) {
   if (!onlyInit) {
     onlyInit = true;
     const char *p = getenv("EXPOUND_NEEDED");

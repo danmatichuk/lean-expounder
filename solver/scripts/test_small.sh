@@ -11,7 +11,7 @@ for x in t2 t3 t4 t5 t6; do cp -r r_t1 r_$x; done; export EXPOUNDER SOLVER; W=$(
 FROM=from.list bash "$here/level_round.sh" t1 x.ndjson > t1.txt 2>&1 || { tail -5 t1.txt; no "round t1"; exit 1; }
 [ "$(tr '\n' ' ' < r_t1/order.txt)" = "A B New.impl C " ] || no "the order: $(tr '\n' ' ' < r_t1/order.txt)"
 for x in 't2 C' 't3 B' 't4 New.impl' 't5 A'; do set -- $x; cp r_t1/order.txt r_t1/need.txt r_$1/; echo $2 > $1.mods; INPUT=$W/t1.input.levels.ndjson bash "$here/level_round.sh" $1 x.ndjson $1.mods $W/t1.levels.ndjson > $1.txt 2>&1 || { tail -5 $1.txt; no "round $1"; }; done
-mkdir r_t6/changed; cp in/New.impl.sexp in/C.impl.sexp r_t6/changed/; cp r_t1/order.txt r_t1/need.txt r_t6/; bash "$here/level_round.sh" t6 x.ndjson > t6.txt 2>&1 || { tail -5 t6.txt; no "round t6"; }
+mkdir r_t6/changed; cp in/New.impl.sexp in/C.impl.sexp r_t6/changed/; cp r_t1/order.txt r_t1/need.txt r_t6/; ALL=1 bash "$here/level_round.sh" t6 x.ndjson > t6.txt 2>&1 || { tail -5 t6.txt; no "round t6"; }
 for x in t1 t2 t3 t4 t5 t6; do
   [ -s $x.solved.hash ] || { no "$x: no level file"; continue; }
   grep -q '^F\|^T' $x.tsv $x.check.tsv && { no "$x: declarations fail"; grep -h '^[FT]' $x.tsv $x.check.tsv | cut -f1-5 | cut -c1-250; }

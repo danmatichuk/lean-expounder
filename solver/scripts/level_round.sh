@@ -1,5 +1,8 @@
 # level_round.sh N PROOF.ndjson [MODULES SOLVED.levels.ndjson]: a round from Lean's export to one level file N.levels.ndjson; no .sexp
-# export is read. With MODULES (names, one a line) only these are solved, the others are taken from SOLVED, an earlier round's file.
+# export is read. The modules that are as they were in an earlier round of this folder, with all they use, are taken from its level file
+# (reuse.py; EARLIER=<level file>: from that round only). ALL=1: every module is solved. The output says how many were reused and why others
+# were not, N.reuse.txt says it for each module.
+# With MODULES (names, one a line) only these are solved, the others are taken from SOLVED, an earlier round's file, and nothing is checked.
 # r_N/ as round.sh unpacks it (conf.sh, lift.txt, mlcheck.exe, need.txt, changed/). EXPOUNDER, PASS: see levels.sh. SKIPCHECK=1: no check.
 # Made once and kept: PROOF.hash, and N.input.levels.ndjson (or INPUT), what differs from the export before solving: ImplAux.DPair
 # over Nat and Bool replaced (MLCHECK_NPAIR), and the modules in r_N/changed/ with Lean's levels.
@@ -63,11 +66,18 @@ Y
     if [ -s $N.input.list ]; then PASS= PLAIN=1 bash "$here/levels.sh" $N.input.list "$P" "$INPUT" || exit 1; else INPUT=; fi
   fi
 fi
-mkdir exp_$N; . $R/conf.sh; date
-env MLCHECK_STOP_UNREAD=1 EXPOUND_LEVELS_INPUT="$INPUT" ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo "solver: exit $r"; date
+mkdir exp_$N; . $R/conf.sh
+solver_env() { env MLCHECK_STOP_UNREAD=1 EXPOUND_LEVELS_INPUT="$INPUT" ${M:+EXPOUND_LEVELS="$S"} MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$NEED MLCHECK_RL_LIFT=$W/$R/lift.txt MLCHECK_RL_OUT=$W/exp_$N MLCHECK_HEAP_MB=${HEAP:-9000} MLCHECK_OUT=$N.tsv "$@"; }
+REUSE=; if [ -z "$M" ]; then
+  REUSE=1; export BASHEXE=$(cygpath -m "$BASH" 2>/dev/null || echo "$BASH"); rm -f $N.earlier $N.reuse.json; SOLVER=$SOLVER PASS=$PASS SAME=$SAME ALL=$ALL EARLIER=$EARLIER solver_env python "$here/reuse.py" choose $N "$P" "$INPUT" "$NEED" || exit 1
+  [ ! -e $N.earlier ] || { M=$N.mods; S=$(cat $N.earlier); }
+fi
+date
+solver_env timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo "solver: exit $r"; date
 grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.out | head -5; exit 1; }
 env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" $N.out.list "$P" $W/$N.levels.ndjson || exit 1
 NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
+[ -z "$REUSE" ] || SOLVER=$SOLVER PASS=$PASS SAME=$SAME solver_env python "$here/reuse.py" finish $N "$P" "$INPUT" "$NEED" || [ ! -e $N.earlier ] || exit 1
 [ -n "$SKIPCHECK" ] && exit 0
 # the check: the export with the level file, nothing else
 unset ${!MLCHECK_@}

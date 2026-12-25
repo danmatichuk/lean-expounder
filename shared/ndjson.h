@@ -46,6 +46,7 @@ typedef struct Nd {
 bool nd_isPath(const char *path);
 /* the export of a path, read the first time it is asked for. Raises Fail with the line and the reason */
 Nd *nd_open(const char *path);
+Nd *nd_openAlone(const char *path);         /* without the level files, which are for another export */
 /* the export as it is without the level file of EXPOUND_LEVELS: its own declarations, modules and numbers, in the same tables */
 Nd *nd_plain(Nd *d);
 /* the export with the level file of EXPOUND_LEVELS_INPUT, if there is one: for the level solver, which starts from that and
@@ -85,6 +86,11 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
    the checker uses without its name being there (needImplicit in ndjson.c) */
 const char *nd_theorems(void);
 bool nd_need(Nd *d, int k);
+/* for reuse of an earlier round (solver/scripts/reuse.py): each module's content as it is checked, implementations in place, as a
+   hash of 128 bits, up to the names of bound variables, and the modules that it uses. wanted: which definitions, theorems, opaque
+   constants and axioms are read; of others only the name counts. Lines, tabs between: "module" name hash used..; "all" name: it has
+   something that the programs use where no term names it; "rule" name of: equations of a recursor of module <of>; "export" SHA-256 */
+void nd_moduleKeys(const char *path, FILE *out, bool (*wanted)(const char *kind, const char *name));
 Nd *nd_first(void);                         /* the exports read, the last one first; then by next */
 void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
 bool nd_fileSha(const char *path, char out[65]);   /* the SHA-256 of any file; not while an export is read */

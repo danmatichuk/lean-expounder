@@ -5,5 +5,5 @@ here="$(cd "$(dirname "$0")" && pwd)"
 export PATH=/c/msys64/ucrt64/bin:$PATH
 cd "$here/src"
 gcc -std=c11 -O2 -g -Wall -Wno-unused-function -Wno-misleading-indentation -I. -I../shared -o "${OUT:-../expounder.exe}" util.c level.c term.c derivation.c index.c tc.c ind.c loader.c main.c par.c format.c part.c post.c stages.c wrap.c ../shared/ndjson.c \
-  -static -lgmp -Wl,--stack,2147483648 "$@" || exit 1
+  -static -lgmp -Wl,--stack,2147483648 -Wl,--no-insert-timestamp "$@" || exit 1
 [ -n "$NOSOLVER" ] || bash "$here/solver/src/build.sh" "$@"

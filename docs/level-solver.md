@@ -7,11 +7,11 @@ the name that its scripts use; its settings are called `MLCHECK_...`, except tho
 | | |
 |---|---|
 | `solver/src/` | the program |
-| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), tests (`test_small.sh`, `test_levels.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
+| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), what is taken from an earlier round (`reuse.py`), tests (`test_small.sh`, `test_levels.sh`, `test_reuse.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
 | `solver/tools/` | reading the solver's listings (`MLCHECK_LUSES`, `MLCHECK_DEPS`, failing units) |
 | `shared/` | `ndjson.c`, `ndjson.h`: Lean's export and level files, for both programs. `solver/src/expounder.h` stands for the expounder's header there |
 
-    EXPOUNDER=$PWD/expounder.exe SOLVER=$PWD/solver/src/mlcheck.exe bash solver/scripts/test_small.sh
+    EXPOUNDER=$PWD/expounder.exe SOLVER=$PWD/solver/src/mlcheck.exe bash solver/scripts/test_small.sh    # and test_reuse.sh
 
 Its history came with it, filtered to these files, from another repository. The tag `level-solver-h7u` is the version that made round h7u.
 
@@ -32,3 +32,8 @@ correction in one may be needed in the other. Functions: in both, and of these w
 | `mlc.h` | `expounder.h` | | the main header |
 
 `cert.c`, `certidx.c` (mlcheck's certificates) and `memsites.c` are only the solver's.
+
+## Future work
+
+- Profile and speed up the slow modules: about 3,565 to 3,930 of round h7u took 36 minutes (a full solve: about 95).
+- Solve independent modules in parallel.

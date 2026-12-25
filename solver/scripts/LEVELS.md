@@ -13,7 +13,9 @@ The solver reads a module of Lean's export: a line `proof.ndjson#<module>` of it
 A line `given proof.ndjson#<module>` takes the module from `EXPOUND_LEVELS`, an earlier round's result, each level paired with the
 one before solving: what `given.py` does with `.sexp` modules. Only what `MLCHECK_NEEDED` names is taken.
 
-`level_round.sh N proof.ndjson [modules.txt earlier.levels.ndjson]` does a round: input file, solver, level file, check.
+`level_round.sh N proof.ndjson` does a round: input file, solver, level file, check. What an earlier round in the folder has solved
+already is taken from it (next section); `ALL=1` solves every module. `level_round.sh N proof.ndjson modules.txt earlier.levels.ndjson`
+solves the named modules and takes the others without looking whether they still fit.
 `levels.sh` makes the level file from any list of solved modules; `round.sh` calls it if `LEVELS=proof.ndjson` is set, and packs the
 level file in the place of the modules. Without that, and without export lines in a list, all is as before. The solver still writes
 a `.sexp` file for each module it solves (`exp_N/`), the passes run on them (`PASS`), and the level file is made last.
@@ -25,5 +27,39 @@ export's.)
 A round ends with the declarations that it could not solve, by name and with the reason, also in `N.unsolved.txt` (`unsolved.py`).
 The level file does not have them, so a reader sees them as Lean has them. A unit whose level constraints fail counts as "ok" in the
 solver's TOTAL, but is in this list. Declarations that `need.txt` does not name are not tried, and not listed (inductive types are).
+
+## Modules taken from an earlier round
+
+A round that ends writes `N.reuse.json`: the settings, the programs, and a key for each module. The next one (`reuse.py`) takes the
+earlier round that has the most to give, or the one named by `EARLIER=<level file>`, and prints how many modules it took and why the
+others are solved; `N.reuse.txt` has the reason for each. If in doubt, a module is solved.
+
+All modules are solved if one of these is different, and the output names it:
+- a setting (`MLCHECK_...`, `EXPOUND_...`, from `conf.sh`, the environment or `level_round.sh`, `HEAP` too). If it names a file, such as
+  `same.txt`, `nothm.txt` or `lift.txt`, the file's content counts. A list counts as a whole: one line more, and all is solved again.
+- the solver, the expounder (their files) or `levels.sh`. The same sources built in the same place give the same file.
+- the earlier results: level file, hashes and list of unsolved declarations must be as the round left them.
+- `PASS` is set: it may change modules after the solver.
+
+A module's key is a hash of what the solver reads of it (`expounder --modules`): its declarations with implementations and the input
+level file in place, only those that `need.txt` names, and the keys of all modules it uses. Among those are what the solver uses
+without its name being there: the equations of a recursor for modules that use the recursor's type, and modules with something about `Nat`,
+`Bool`, `Quot`, `Eq` or pairs for all modules after them. A module is solved if
+- its key is another one, so it or a module that it uses has changed, or it is new;
+- it has a declaration that the earlier round could not solve. The level file lacks that one, and a reader would have it as Lean has it.
+  Modules that use this one are still taken, and at the end the round looks whether it came out as before;
+- a limit of time, nodes or memory stopped one of its declarations, or it uses such a module: another run may get further.
+
+Another export of the proof is no obstacle as long as the earlier one is still in its place: the levels taken are first written
+again for the new export (`EXPOUND_LEVELS_MOVE`, `N.moved.levels.ndjson`). This needs both exports in memory.
+
+At the end the round compares: what was taken must have the hashes that it had, and so must the modules solved again only for an
+unsolved declaration. If not, it says `REUSE FAILED` and stops; then `ALL=1` is the way. A round with `modules.txt` or `PASS`, or
+during which a setting, list, program or input changed, writes no `N.reuse.json`.
+
+What this does not see: the solver could in principle depend on the modules it has solved before in the same run, by its caches. The
+tests have not shown any such difference.
+
+`test_reuse.sh` changes one thing at a time on the small proof, and compares each round with one that solves everything.
 
 `test_levels.sh small.ndjson round-folder modules.txt` runs two rounds and compares: all modules, then only those named.

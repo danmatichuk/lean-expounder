@@ -553,6 +553,8 @@ static void tables(Nd *to, const Nd *from) { to->text = from->text; to->names = 
 
 static Nd *opened = NULL;
 static void idsInit(NdIds *t) { im_init(&t->other, 64); t->direct = 0; }
+static bool noLevels = false;
+Nd *nd_openAlone(const char *path) { noLevels = true; Nd *d = nd_open(path); noLevels = false; return d; }
 Nd *nd_open(const char *path) {
   size_t n = exportLen(path);
   for (Nd *d = opened; d; d = d->next) if (strlen(d->path) == n && memcmp(d->path, path, n) == 0) return d;
@@ -563,7 +565,7 @@ Nd *nd_open(const char *path) {
   GROW(d->levels, d->nlevels, d->caplevels, 4096); memset(&d->levels[0], 0, sizeof(NdLevel)); d->levels[0].k = L_ZERO; d->nlevels = 1; idNew(&d->levelIds, 0, 0);
   fileName = d->path; lineNo = 0; metaSeen = false;
   double t0 = now_sec();
-  const char *levels = getenv("EXPOUND_LEVELS"), *input = getenv("EXPOUND_LEVELS_INPUT"); sha.on = levels || input || wantSha || getenv("EXPOUND_HASHES"); if (sha.on) shaStart();
+  const char *levels = getenv("EXPOUND_LEVELS"), *input = getenv("EXPOUND_LEVELS_INPUT"); if (noLevels) levels = input = NULL; sha.on = levels || input || wantSha || getenv("EXPOUND_HASHES"); if (sha.on) shaStart();
   eachLine(d->path, exportLine, d);
   if (sha.on) { shaEnd(); memcpy(d->sha, nd_sha, sizeof d->sha); }
   sha.on = false;
@@ -811,3 +813,99 @@ static void needAll(Nd *d) {
   d->need = nee.decls; free(nee.v); free(nee.todo); free(nee.seen); free(nee.st); im_free(&nee.of); im_free(&nee.iota);
 }
 bool nd_need(Nd *d, int k) { if (!nd_theorems()) return true; if (!d->need) needAll(d); return d->need[k]; }
+
+/* ---------------- what each module says and uses (nd_moduleKeys) ---------------- */
+typedef struct { uint64_t a, b; } Two;   /* 128 bits */
+static uint64_t mixUp(uint64_t x) { x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL; return x ^ x >> 33; }
+static Two twoI(Two h, uint64_t i) { return (Two){ mixUp(h.a * 0x9E3779B97F4A7C15ULL + i + 1), mixUp((h.b ^ mixUp(i + 0x51ED270B)) * 0xD6E8FEB86659FD93ULL + 7) }; }
+static Two twoH(Two h, Two x) { return twoI(twoI(h, x.a), x.b); }
+static Two twoS(Two h, const char *s, size_t n) { h = twoI(h, n); for (size_t k = 0; k < n; k++) h = twoI(h, (unsigned char)s[k]); return h; }
+static struct { Two *lv, *ex; IMap names; Two *nm; int nnm, capnm; IMap of; uint32_t *seen, *mark; int now; uint32_t *st; size_t nst, capst; int *deps, ndeps, capdeps; Nd *d; } mk;
+static Two mkName(int c) {
+  uint64_t v; if (im_find(&mk.names, (uint64_t)c, &v)) return mk.nm[v];
+  const char *s = name_str(c); GROW(mk.nm, mk.nnm, mk.capnm, 4096); mk.nm[mk.nnm] = twoS((Two){ 3, 5 }, s, strlen(s)); im_insert(&mk.names, (uint64_t)c, (uint64_t)mk.nnm); return mk.nm[mk.nnm++];
+}
+static Two mkDecl(const NdDecl *x, int name, uint64_t how) {
+  Nd *d = mk.d; Two h = twoI(twoI((Two){ 11, 13 }, how), x->kind); h = twoH(h, mkName(name)); h = twoI(h, x->bad != NULL); h = twoI(h, x->level); h = twoI(h, (uint64_t)x->nlps);
+  for (int k = 0; k < x->nlps; k++) h = twoH(h, mkName(nd_name(d, x->lps[k])));
+  h = twoH(h, mk.ex[x->type]);
+  if (x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE) h = twoH(h, mk.ex[x->value]);
+  if (x->kind == ND_CTOR) h = twoH(h, mkName(nd_constName(d, x->value)));
+  h = twoI(twoI(twoI(twoI(twoI(twoI(twoI(h, (uint64_t)(int64_t)x->hint), (uint64_t)x->np), (uint64_t)x->ni), (uint64_t)x->nmot), (uint64_t)x->nmin), (uint64_t)x->nf), x->flag);
+  if (x->kind == ND_IND) for (int k = 0; k < x->nlist; k++) h = twoH(h, mkName(nd_constName(d, x->list[k])));
+  if (x->kind == ND_REC) for (int k = 0; k < x->nlist; k++) h = twoH(twoI(twoH(h, mkName(nd_constName(d, x->list[3 * k]))), x->list[3 * k + 1]), mk.ex[x->list[3 * k + 2]]);
+  return h;
+}
+static void mkUse(int c) { uint64_t m; if (im_find(&mk.of, (uint64_t)c, &m) && mk.mark[m] != (uint32_t)mk.now) { mk.mark[m] = (uint32_t)mk.now; GROW(mk.deps, mk.ndeps, mk.capdeps, 64); mk.deps[mk.ndeps++] = (int)m; } }
+static void mkUses(uint32_t root) {
+  Nd *d = mk.d;
+#define PUSH(j) do { uint32_t j_ = (j); if (mk.seen[j_] != (uint32_t)mk.now) { mk.seen[j_] = (uint32_t)mk.now; GROW(mk.st, mk.nst, mk.capst, 4096); mk.st[mk.nst++] = j_; } } while (0)
+  PUSH(root);
+  while (mk.nst) {
+    NdExpr e = d->exprs[mk.st[--mk.nst]];
+    switch (e.k) {
+      case NE_CONST: mkUse(nd_implName(nd_constName(d, e.a))); break;
+      case NE_APP: case NE_LAM: case NE_PI: PUSH(e.a); PUSH(e.b); break;
+      case NE_LET: PUSH(e.a); PUSH(e.b); PUSH(e.c); break;
+      case NE_PROJ: { int s = nd_constName(d, e.a), f = nd_projFn(d, s, (int)e.b); mkUse(s); if (f >= 0) mkUse(f); PUSH(e.c); break; }
+      case NE_NAT: mkUse(name_intern("Nat")); break;
+      case NE_STR: mkUse(name_intern("String.ofList")); mkUse(name_intern("List")); mkUse(name_intern("Char")); mkUse(name_intern("Char.ofNat")); break;
+      default: break;
+    }
+  }
+#undef PUSH
+}
+static bool mkAll(const char *s) {   /* what the programs use at terms that do not name it */
+  static const char *const w[] = { "Nat", "Bool", "Quot", "Eq", "ImplAux.NatOp", "ImplAux.DPair", "ImplAux.NPair", "ImplAux.BPair", "funext" };
+  for (size_t k = 0; k < sizeof w / sizeof *w; k++) { size_t n = strlen(w[k]); if (strncmp(s, w[k], n) == 0 && (s[n] == 0 || (s[n] == '.' && (k >= 4 || !strchr(s + n + 1, '.'))))) return true; }
+  return false;
+}
+void nd_moduleKeys(const char *path, FILE *out, bool (*wanted)(const char *kind, const char *name)) {
+  static const char *const kn[] = { "axiom", "def", "thm", "opaque", "quot", "ind", "ctor", "rec" };
+  nd_shaOn(); Nd *d = nd_open(path); memset(&mk, 0, sizeof mk); mk.d = d; nd_projFns(d); im_init(&mk.names, 4096); im_init(&mk.of, 4096);
+  mk.lv = xmalloc((d->nlevels + 1) * sizeof(Two)); mk.ex = xmalloc((d->nexprs + 1) * sizeof(Two)); mk.seen = xcalloc(d->nexprs + 1, sizeof(uint32_t)); mk.mark = xcalloc((size_t)d->nmods + 1, sizeof(uint32_t));
+  for (size_t i = 0; i < d->nlevels; i++) {   /* each after its parts */
+    NdLevel l = d->levels[i]; Two h = twoI((Two){ 17, 19 }, l.k);
+    if (l.k == L_PARAM) h = twoH(h, mkName(nd_name(d, l.a))); else if (l.k != L_ZERO) { h = twoH(h, mk.lv[l.a]); if (l.k != L_SUCC) h = twoH(h, mk.lv[l.b]); }
+    mk.lv[i] = h;
+  }
+  for (size_t i = 0; i < d->nexprs; i++) {
+    NdExpr e = d->exprs[i]; Two h = twoI((Two){ 23, 29 }, e.k);
+    switch (e.k) {
+      case NE_BVAR: h = twoI(h, e.a); break;
+      case NE_SORT: h = twoH(h, mk.lv[e.a]); break;
+      case NE_CONST: h = twoI(twoH(h, mkName(nd_constName(d, e.a))), e.c); for (uint32_t k = 0; k < e.c; k++) h = twoH(h, mk.lv[d->us[e.b + k]]); break;
+      case NE_APP: case NE_LAM: case NE_PI: h = twoH(twoH(h, mk.ex[e.a]), mk.ex[e.b]); break;
+      case NE_LET: h = twoH(twoH(twoH(h, mk.ex[e.a]), mk.ex[e.b]), mk.ex[e.c]); break;
+      case NE_PROJ: h = twoH(twoI(twoH(h, mkName(nd_constName(d, e.a))), e.b), mk.ex[e.c]); break;
+      default: h = twoS(h, d->text + e.a, e.b);
+    }
+    mk.ex[i] = h;
+  }
+  NdDecl x; int c;
+  for (int m = 0; m < d->nmods; m++) for (int q = 0; q < d->mods[m].n; q++) if (nd_implemented(d, d->mods[m].decls[q], &x, &c) && !im_find(&mk.of, (uint64_t)c, NULL)) im_insert(&mk.of, (uint64_t)c, (uint64_t)m);
+  for (int m = 0; m < d->nmods; m++) {
+    NdModule *o = &d->mods[m]; Two h = { 31, 37 }; mk.now = m + 1; mk.ndeps = 0; bool all = false;
+    for (int q = 0; q < o->n; q++) {
+      NdDecl *raw = &d->decls[o->decls[q]];
+      if (raw->kind >= ND_QUOT) h = twoH(h, mkDecl(raw, nd_constName(d, raw->name), 1));   /* a structure's fields, also if it is implemented */
+      if (!nd_implemented(d, o->decls[q], &x, &c)) continue;
+      const char *s = name_str(c); bool w = !wanted || wanted(kn[x.kind], s);
+      if (!w) { h = twoI(twoH(h, mkName(c)), 2); continue; }
+      h = twoH(h, mkDecl(&x, c, 3)); mkUses(x.type); if (mkAll(s)) all = true;
+      if (x.kind == ND_DEF || x.kind == ND_THM || x.kind == ND_OPAQUE) mkUses(x.value);
+      if (x.kind == ND_CTOR) mkUse(nd_constName(d, x.value));
+      if (x.kind == ND_REC) for (int k = 0; k < x.nlist; k++) mkUses(x.list[3 * k + 2]);
+      if (strncmp(s, "ImplAux.Iota.", 13) == 0) {   /* an equation: used wherever its recursor is */
+        NdExpr e = d->exprs[x.type]; while (e.k == NE_PI) e = d->exprs[e.b];
+        uint64_t r; bool ok = e.k == NE_APP; if (ok) { e = d->exprs[e.a]; ok = e.k == NE_APP; } if (ok) { e = d->exprs[e.b]; while (e.k == NE_APP) e = d->exprs[e.a]; ok = e.k == NE_CONST && im_find(&mk.of, (uint64_t)nd_implName(nd_constName(d, e.a)), &r); }
+        if (ok) fprintf(out, "rule\t%s\t%s\n", o->name, d->mods[r].name); else all = true;
+      }
+    }
+    fprintf(out, "module\t%s\t%016llx%016llx", o->name, (unsigned long long)h.a, (unsigned long long)h.b);
+    for (int k = 0; k < mk.ndeps; k++) if (mk.deps[k] != m) fprintf(out, "\t%s", d->mods[mk.deps[k]].name);
+    fputc('\n', out); if (all) fprintf(out, "all\t%s\n", o->name);
+  }
+  fprintf(out, "export\t%s\n", d->sha);
+  free(mk.lv); free(mk.ex); free(mk.seen); free(mk.mark); free(mk.st); free(mk.deps); free(mk.nm); im_free(&mk.names); im_free(&mk.of);
+}

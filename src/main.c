@@ -126,6 +126,7 @@ int main(int argc, char **argv) {
   /* expounder --check x.ndjson: 0 if Lean's export is accepted, 1 if a declaration is rejected, 2 if the
      answer is not known (a limit, a file that is not read), as the Lean Kernel Arena asks */
   bool check = argc > 2 && strcmp(argv[1], "--check") == 0; if (check) argv++, argc--;
+  bool keys = argc > 3 && strcmp(argv[1], "--modules") == 0; if (keys) argv++, argc--;
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("EXPOUND_LIST", "files.txt");
@@ -175,6 +176,13 @@ int main(int argc, char **argv) {
       fclose(in);
     }
     printf("classes: %d from %s\n", n, classes);
+  }
+  /* expounder --modules x.ndjson out: what each module says and uses (nd_moduleKeys), with EXPOUND_LEVELS and EXPOUND_NEEDED */
+  if (keys) {
+    extern bool onlyWanted(const char *kind, const char *name); char part[4200]; snprintf(part, sizeof part, "%.4000s.part", argv[2]); FILE *out = fopen(part, "wb"); Handler hk;
+    if (!out) { printf("cannot write %s\n", part); return 2; }
+    if (TRY(hk)) { nd_moduleKeys(argv[1], out, onlyWanted); try_pop(&hk); } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : ""); return 2; }
+    bool ok = !ferror(out); if (fclose(out) != 0) ok = false; remove(argv[2]); return ok && rename(part, argv[2]) == 0 ? 0 : 2;
   }
   const char *derivationPath = getenv("EXPOUND_DERIVATION");
   { extern bool g_ctrace; g_ctrace = strcmp(envs("EXPOUND_CTRACE", ""), "1") == 0; }

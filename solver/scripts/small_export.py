@@ -1,10 +1,11 @@
-"""small_export.py DIR: a small proof for test_small.sh, as Lean's export (x.ndjson, x.modules) and as a round's input (in/*.sexp, from.list).
+"""small_export.py DIR [NAME]: a small proof for test_small.sh, as Lean's export (x.ndjson, x.modules) and as a round's input (in/*.sexp, from.list).
 Propositions over a type of any level, with proofs in their fields: X (implemented, no projection functions, as WellFounded in Lean), W (not
 implemented, two fields), V (implemented, with projection functions), the same over a type of the fixed level 1 (X1, W1, V1), and all under OAI., where
 rounds add height parameters: to those with a fixed level. The theorems of B
-and C project out of proofs of them. The input has one module more than the export, in the file New.impl.sexp, and C's needs it."""
+and C project out of proofs of them. The input has one module more than the export, in the file New.impl.sexp, and C's needs it.
+NAME: this theorem of B gets a longer proof, and the export so other numbers from there on (test_reuse.sh)."""
 import json, os, sys
-D = sys.argv[1]; os.makedirs(D + '/in', exist_ok=True)
+D = sys.argv[1]; CH = sys.argv[2:]; os.makedirs(D + '/in', exist_ok=True)
 one = ('succ', '0'); T, Pr, u, v = ('S', one), ('S', '0'), 'u', 'v'; Tu = ('S', ('succ', u))
 def P(*a): return a[0] if len(a) == 1 else ('P', a[0], P(*a[1:]))
 def L(*a): return a[0] if len(a) == 1 else ('L', a[0], L(*a[1:]))
@@ -95,7 +96,9 @@ for nd in (True, False):
                 types(o, q, nd)
             for K in 'X', 'W', 'V', 'X1', 'W1', 'V1':
                 n = q + K; c = ('C', n, *LV(n, u)); lp = [u] if K[-1] != '1' else []; Tk = ('S', ('succ', u if lp else one))
-                if m == 'B': o.val('thm', q + 'get' + K, lp, P(Tk, pr(0), A(c, 1, 0), 2, A(2, 0)), L(Tk, pr(0), A(c, 1, 0), 2, get(n, u, 3, 2, 1, 0, lambda d: all_(3 + d, 2 + d), nd)))
+                if m == 'B':
+                    t, x = P(Tk, pr(0), A(c, 1, 0), 2, A(2, 0)), L(Tk, pr(0), A(c, 1, 0), 2, get(n, u, 3, 2, 1, 0, lambda d: all_(3 + d, 2 + d), nd))
+                    o.val('thm', q + 'get' + K, lp, t, A(L(t, 0), x) if q + 'get' + K in CH else x)
                 if m == 'New': o.val('thm', 'New.' + q + 'use' + K, [], P(big(n), Tr), L(big(n), get(n, one, S1, r1, 0, N, field1, nd)))
                 if m == 'C':
                     o.val('thm', q + 'use' + K, [], P(big(n), Tr), L(big(n), get(n, one, S1, r1, 0, N, field1, nd) if nd else A(('C', 'New.' + q + 'use' + K), 0)))
