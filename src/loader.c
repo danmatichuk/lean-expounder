@@ -1059,7 +1059,7 @@ static void levelsOpen(void) {
   const char *out = getenv("EXPOUND_LEVELS_OUT"), *from = getenv("EXPOUND_LEVELS_FROM"), *hs = getenv("EXPOUND_LEVELS_HASHES");
   if (!out) return;
   if (!from || !hs) raise_fail("EXPOUND_LEVELS_OUT needs EXPOUND_LEVELS_FROM and EXPOUND_LEVELS_HASHES");
-  nd_shaOn(); levNd = nd_open(from); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
+  nd_shaOn(); levNd = nd_plain(nd_open(from)); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
   IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos, &levRank, &levDone }; for (int k = 0; k < 9; k++) im_init(ms[k], 1024);
   size_t cap = 1 << 16; char *b = xmalloc(cap); bool said = false;
   while (fgets(b, (int)cap, in)) {
@@ -1992,7 +1992,7 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
   Nd *d = nd_open(path); NdModule *m = nd_module(d, path);
   if (!m) raise_fail("the export has no such module");
   NdBuild B; memset(&B, 0, sizeof B); NdBuild *b = &B; b->d = d; b->f = f; b->str[0] = -1; im_init(&b->lv, 256); im_init(&b->ex, 4096);
-  implNd = NULL; if (getenv("EXPOUND_IMPLEMENTATIONS")) { nd_projFns(d); implNd = d; }
+  implNd = NULL; if (getenv("EXPOUND_IMPLEMENTATIONS")) { implNd = nd_plain(d); nd_projFns(implNd); }
   NdDecl *ds = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(NdDecl)); int *names = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(int)), nd = 0;
   for (int q = 0; q < m->n; q++) {
     if (!nd_need(d, m->decls[q])) continue;

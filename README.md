@@ -101,6 +101,10 @@ The file has its name only once it is complete. If a module cannot be read, or a
 prints `level file: left out: ...`, writes no file and ends with exit code 2. A declaration that fails, or uses a constant that
 is nowhere, is written all the same: the file says what the solver gave, not that it is right.
 
+A new round can keep part of an earlier one: with `EXPOUND_LEVELS=<earlier file>`, a line `trusted proof.ndjson#<module>` of
+list2 takes that module as the earlier file has it, and the new file has both. (`EXPOUND_LEVELS_INPUT` is for the level solver,
+which shares `src/ndjson.c`: what was changed before solving.)
+
 The solver's modules need the settings of its own check, when a level file is written from them, when it is read, and when
 they are checked:
 

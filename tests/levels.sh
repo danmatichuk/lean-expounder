@@ -93,6 +93,13 @@ x, l = entries('x.ndjson'), entries('x.levels.ndjson')
 assert l and len(set(l)) == len(l) and not set(l) & set(x)
 P
 echo "level file: no entry twice, none of the export's"
+# one written from another: a module solved again, the others as that file has them
+printf 'trusted x.ndjson#First\ntrusted x.ndjson#A\ntrusted New.sexp\ntrusted x.ndjson#B\n' > next.list
+EXPOUND_LEVELS=x.levels.ndjson write next.list y.levels.ndjson || fail "a level file from another one" w.log
+"$py" "$here/../tools/compare_hashes.py" got.hash round.hash > c.log; grep -q '^old 7, new 7: 7 the same' c.log || fail "from another level file: other declarations" c.log
+EXPOUND_LEVELS=y.levels.ndjson EXPOUND_HASHES=got.hash EXPOUND_LEVELS_INPUT=x.levels.ndjson "$exe" x.list > g.log || fail "reading the second level file" g.log
+"$py" "$here/../tools/compare_hashes.py" round.hash got.hash > c.log; grep -q '^old 7, new 7: 7 the same' c.log || fail "the second level file: other declarations" c.log
+echo "a level file from another one: the same declarations"
 
 # what cannot go into the file
 printf '(\n(L 0 zero)\n(E 0 what 0)\n)\n' > Broken.sexp

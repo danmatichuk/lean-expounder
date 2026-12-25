@@ -361,7 +361,7 @@ static struct { LevPlace *v; size_t n, cap; } lev;
 typedef struct { int name, after; int at; } LevMod;                     /* names interned; at: the module of the export that it follows, -1: none */
 static struct { LevMod *v; size_t n, cap; } levMod;
 static int textName(Nd *d, int v) { uint32_t s, n; addText(d, v, &s, &n); return name_intern_n(d->text + s, n); }
-static uint64_t lastOf(NdIds *t, size_t n) { if (t->direct != n) bad("the export's numbers are not consecutive: no level file can go with it"); return n - 1; }
+static uint64_t lastOf(NdIds *t, size_t n) { if (t->direct != n) bad("the export's numbers are not consecutive: no level file can go with it"); return n - 1; }   /* before the file's own numbers */
 static void levelsLine(void *arg, const char *s, size_t n) {
   Nd *d = arg; p = s; pend = s + n; njs = 0;
   sp(); if (p >= pend) return;
@@ -371,7 +371,7 @@ static void levelsLine(void *arg, const char *s, size_t n) {
     v = opt(o, "levels"); if (v < 0) bad("not a level file: no \"levels\" in the first line");
     uint64_t form = num(get(v, "format")); if (form != 1 && form != 2) bad("this program reads formats 1 and 2 of a level file only");
     int x = get(v, "export"); if (js[x].t != J_STR || js[x].n != 71 || memcmp(js[x].s, "sha256:", 7) != 0 || memcmp(js[x].s + 7, nd_sha, 64) != 0) bad("the level file was made from another export than %.300s (sha256:%s)", d->path, nd_sha);
-    if (num(get(v, "in")) != lastOf(&d->nameIds, d->nnames) || num(get(v, "il")) != lastOf(&d->levelIds, d->nlevels) || num(get(v, "ie")) != lastOf(&d->exprIds, d->nexprs)) bad("the last numbers are not those of the export");
+    if (num(get(v, "in")) != lastOf(&d->nameIds, d->first[0]) || num(get(v, "il")) != lastOf(&d->levelIds, d->first[1]) || num(get(v, "ie")) != lastOf(&d->exprIds, d->first[2])) bad("the last numbers are not those of the export");
     int im = opt(v, "implementations"); if (im >= 0 && boolean(im) && !getenv("EXPOUND_IMPLEMENTATIONS")) bad("the level file was made for EXPOUND_IMPLEMENTATIONS=1");
     levelsSeen = true; return;
   }
@@ -456,6 +456,20 @@ static void readLevels(Nd *d, const char *path) {
   im_free(&mods); im_free(&done); im_free(&before); im_free(&after); free(modOf);
 }
 
+/* the export before the level file is read: declarations and modules of its own; the tables are set after, as they move */
+static Nd *plainNew(Nd *d) {
+  Nd *q = xmalloc(sizeof *q); *q = *d; q->next = NULL; q->need = NULL; im_init(&q->declOf, 1024); im_init(&q->owner, 1024);
+  q->decls = xmalloc((size_t)(d->ndecls ? d->ndecls : 1) * sizeof(NdDecl)); memcpy(q->decls, d->decls, (size_t)d->ndecls * sizeof(NdDecl)); q->capdecls = d->ndecls;
+  for (int k = 0; k < q->ndecls; k++) { int c = nd_constName(q, q->decls[k].name); if (!im_find(&q->declOf, (uint64_t)c, NULL)) im_insert(&q->declOf, (uint64_t)c, (uint64_t)k); }
+  q->mods = xmalloc((size_t)(d->nmods ? d->nmods : 1) * sizeof(NdModule)); q->capmods = d->nmods;
+  for (int m = 0; m < d->nmods; m++) { NdModule *x = &q->mods[m]; *x = d->mods[m]; x->cap = x->n; x->decls = xmalloc((size_t)(x->n ? x->n : 1) * sizeof(int)); memcpy(x->decls, d->mods[m].decls, (size_t)x->n * sizeof(int)); }
+  return q;
+}
+Nd *nd_plain(Nd *d) { return d->plain ? d->plain : d; }
+Nd *nd_input(Nd *d) { return d->input ? d->input : nd_plain(d); }
+/* to: also in the tables of from, which have grown and moved */
+static void tables(Nd *to, const Nd *from) { to->text = from->text; to->names = from->names; to->levels = from->levels; to->exprs = from->exprs; to->us = from->us; }
+
 static Nd *opened = NULL;
 static void idsInit(NdIds *t) { im_init(&t->other, 64); t->direct = 0; }
 Nd *nd_open(const char *path) {
@@ -468,13 +482,24 @@ Nd *nd_open(const char *path) {
   GROW(d->levels, d->nlevels, d->caplevels, 4096); memset(&d->levels[0], 0, sizeof(NdLevel)); d->levels[0].k = L_ZERO; d->nlevels = 1; idNew(&d->levelIds, 0, 0);
   fileName = d->path; lineNo = 0; metaSeen = false;
   double t0 = now_sec();
-  const char *levels = getenv("EXPOUND_LEVELS"); sha.on = levels || wantSha || getenv("EXPOUND_HASHES"); if (sha.on) shaStart();
+  const char *levels = getenv("EXPOUND_LEVELS"), *input = getenv("EXPOUND_LEVELS_INPUT"); sha.on = levels || input || wantSha || getenv("EXPOUND_HASHES"); if (sha.on) shaStart();
   eachLine(d->path, exportLine, d);
   if (sha.on) { shaEnd(); memcpy(d->sha, nd_sha, sizeof d->sha); }
   sha.on = false;
   if (!metaSeen) bad("an empty file");
   readModules(d);
-  if (levels) { nd_projFns(d); readLevels(d, levels); }
+  d->first[0] = d->nnames; d->first[1] = d->nlevels; d->first[2] = d->nexprs;
+  if (levels || input) {
+    nd_projFns(d); Nd *q = plainNew(d), *r = NULL; if (levels) readLevels(d, levels);
+    tables(q, d);
+    if (input) {   /* its numbers go on from the export's too, its entries come after the other file's */
+      r = plainNew(q); tables(r, d);
+      r->ntext = d->ntext; r->captext = d->captext; r->nnames = d->nnames; r->capnames = d->capnames; r->nlevels = d->nlevels; r->caplevels = d->caplevels; r->nexprs = d->nexprs; r->capexprs = d->capexprs; r->nus = d->nus; r->capus = d->capus;
+      im_init(&r->nameIds.other, 64); im_init(&r->levelIds.other, 64); im_init(&r->exprIds.other, 64);
+      readLevels(r, input); tables(d, r); tables(q, r);
+    }
+    d->plain = q; d->input = r;
+  }
   printf("%s: %d declarations in %d modules, %zu names, %zu levels, %zu expressions; read in %.2f s, %.0f MB\n", d->path, d->ndecls, d->nmods, d->nnames - 1, d->nlevels - 1, d->nexprs,
          now_sec() - t0, (double)(d->captext + d->capnames * sizeof(NdName) + d->caplevels * sizeof(NdLevel) + d->capexprs * sizeof(NdExpr) + d->capus * 4 + (size_t)d->capdecls * sizeof(NdDecl)) / 1048576.0);
   d->next = opened; opened = d; return d;

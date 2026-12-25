@@ -38,12 +38,19 @@ typedef struct Nd {
   IMap projFn, isProjFn; bool projFnMade;             /* a structure and a field (interned name, number) -> its projection function */
   char sha[65]; bool hashed;                /* of the file, if asked for; whether its declarations go to EXPOUND_HASHES */
   uint8_t *need;                            /* by declaration: whether it is read (nd_need), NULL: not known yet */
+  struct Nd *plain, *input;                 /* nd_plain and nd_input, NULL: itself */
+  size_t first[3];                          /* the export's own numbers of names, levels and expressions */
 } Nd;
 
 /* "<file>.ndjson" or "<file>.ndjson#<module>" */
 bool nd_isPath(const char *path);
 /* the export of a path, read the first time it is asked for. Raises Fail with the line and the reason */
 Nd *nd_open(const char *path);
+/* the export as it is without the level file of EXPOUND_LEVELS: its own declarations, modules and numbers, in the same tables */
+Nd *nd_plain(Nd *d);
+/* the export with the level file of EXPOUND_LEVELS_INPUT, if there is one: for the level solver, which starts from that and
+   not from what EXPOUND_LEVELS has, the levels it found before */
+Nd *nd_input(Nd *d);
 /* the module that a path names (NULL: there is no such module) */
 NdModule *nd_module(Nd *d, const char *path);
 /* a name of a constant, interned; two different names that print alike are refused */
