@@ -7,7 +7,8 @@ IMap tc_classes;
 static IMap classProjs;
 const int abbrevHeight = 1000000000;
 
-CDecl *lookup(int c) { uint64_t v; return im_find(&env, (uint64_t)c, &v) ? (CDecl *)(uintptr_t)v : NULL; }
+/* a worker of a parallel run can have later modules than the one it is at: they are not there for it (state.c) */
+CDecl *lookup(int c) { uint64_t v; if (!im_find(&env, (uint64_t)c, &v)) return NULL; CDecl *d = (CDecl *)(uintptr_t)v; return d->at > g_modAt ? NULL : d; }
 CDecl *declOf(int c) { CDecl *d = lookup(c); if (!d) raise_unknown(c); return d; }
 
 static int recKind(int k) { return -(k + 1); }
@@ -74,7 +75,7 @@ static void classifyDef(int c, Term *value) {
   srelease(m);
 }
 void addDecl(int c, CDecl *d) {
-  d->selfName = c;
+  d->selfName = c; d->at = g_modAt; st_added(c);
   im_update(&env, (uint64_t)c, (uint64_t)(uintptr_t)d);
   if (d->kind == C_DEF) classifyDef(c, d->value);
 }
@@ -1009,12 +1010,26 @@ typedef struct EqRule {
   int thm, ctor;      /* the theorem, the constructor */
   int na, nb, nx;     /* the arguments of R before the major, the major's arguments, the binders */
   int *src;           /* per binder: i (as) or -(j+1) (bs) */
+  int at;             /* the number of its module (state.c) */
   struct EqRule *next;
 } EqRule;
 static IMap eqRules;              /* R -> EqRule list */
 static bool eqRulesInit = false;
 long eqRuleSteps = 0, eqRuleMisses = 0;
 
+/* a worker of a parallel run that goes on with an earlier module: the rules of the later ones it has are not there yet
+   (ruleAt), and what the caches hold may rest on them */
+static int *ruleAts = NULL; static int nruleAts = 0, capRuleAts = 0, ruleUsed = 0;
+static void ruleNote(int at) {
+  if (at > ruleUsed && at == g_modAt && st_on) ruleUsed = at;
+  if (nruleAts && ruleAts[nruleAts - 1] == at) return;
+  if (nruleAts == capRuleAts) { capRuleAts = capRuleAts ? 2 * capRuleAts : 64; ruleAts = xrealloc(ruleAts, capRuleAts * sizeof(int)); }
+  ruleAts[nruleAts++] = at;
+}
+void tc_rulesAt(int at) {
+  if (ruleUsed > at) { clearEnvCaches(); clearTemp(); clearCaches(); cfg.envClears++; ruleUsed = 0; }
+  for (int k = 0; k < nruleAts; k++) if (ruleAts[k] <= at && ruleAts[k] > ruleUsed) ruleUsed = ruleAts[k];
+}
 void tc_addEqRule(int thm) {
   if (!eqRulesInit) { im_init(&eqRules, 256); eqRulesInit = true; }
   CDecl *d = lookup(thm);
@@ -1049,7 +1064,7 @@ void tc_addEqRule(int thm) {
   }
   if (why) { printf("    %s: no rule (%s)\n", name_str(thm), why); srelease(m); return; }
   EqRule *r = palloc(sizeof(EqRule));
-  r->thm = thm; r->ctor = c.h->x; r->na = l.n - 1; r->nb = c.n; r->nx = nx; r->src = src;
+  r->thm = thm; r->ctor = c.h->x; r->na = l.n - 1; r->nb = c.n; r->nx = nx; r->src = src; r->at = g_modAt; st_ruled(thm); ruleNote(g_modAt);
   uint64_t v; r->next = im_find(&eqRules, (uint64_t)l.h->x, &v) ? (EqRule *)(uintptr_t)v : NULL;
   im_update(&eqRules, (uint64_t)l.h->x, (uint64_t)(uintptr_t)r);
   if (cfg.verbose) printf("    rule of %s at %s: %s\n", name_str(l.h->x), name_str(c.h->x), name_str(thm));
@@ -1063,7 +1078,7 @@ static EqRule *rulesOf(int R) {
 static EqRule *ruleAt(EqRule *rs, Term *t) {
   Term *h = headOf(t);
   if (h->kind != K_CONST) return NULL;
-  for (EqRule *r = rs; r; r = r->next) if (r->ctor == h->x) return r;
+  for (EqRule *r = rs; r; r = r->next) if (r->ctor == h->x && r->at <= g_modAt) return r;
   return NULL;
 }
 /* t reduced until a constructor of the rules shows (whnfCore, then unfolding), or NULL; *fact:

@@ -299,11 +299,17 @@ typedef struct CDecl {
   /* relevelling */ uint8_t *plain;   /* per level parameter of a type former: only in the sorts of its plain type arguments and of its result; NULL: not computed */
   /* relevelling */ uint8_t *cum, *irr, *mono; int nirr, monoState; int cumN, cumArity, cumState;   /* stage model: cumulative level parameters (see cumOf in tc.c) */
   /* relevelling */ uint8_t *sortLike;   /* per level parameter: occurs outside a successor; NULL: not computed */
+  int at;   /* parallel run: the number of its module (state.c) */
 } CDecl;
 CDecl *lookup(int c);
 CDecl *declOf(int c);
 void addDecl(int c, CDecl *d);
 extern IMap tc_classes;
+/* state.c: a worker of a parallel run */
+extern int g_modAt; extern bool st_on;
+void st_begin(int at); void st_added(int c); void st_ruled(int c);
+void st_write(const char *path); void st_read(const char *path);
+void tc_rulesAt(int at);
 extern const int abbrevHeight;
 void tc_init(void);
 void tc_addEqRule(int thm);

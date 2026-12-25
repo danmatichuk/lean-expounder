@@ -77,10 +77,14 @@ int main(int argc, char **argv) {
 #endif
 
   /* the list */
-  FILE *lf = fopen(list, "rb");
-  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return getenv("MLCHECK_STOP_UNREAD") ? 2 : 0; }
+  /* mlcheck --worker: the list comes line by line on the input, from scripts/parallel.py. "<number> state <file>": the
+     state of a module that another worker solved; "<number> <file> <line of a list>": the module, whose state goes to
+     the file. "@@done" on the output after each module */
+  bool worker = strcmp(list, "--worker") == 0;
+  FILE *lf = worker ? NULL : fopen(list, "rb");
+  if (!lf && !worker) { printf("uncaught exception: cannot read %s\n", list); return getenv("MLCHECK_STOP_UNREAD") ? 2 : 0; }
   char **lines = NULL; int nl = 0, cl = 0; char buf[8192];
-  while (fgets(buf, sizeof buf, lf)) {
+  while (!worker && fgets(buf, sizeof buf, lf)) {
     size_t k = 0; char clean[8192];
     for (char *p = buf; *p; p++) if (*p != '\n' && *p != '\r') clean[k++] = *p;
     clean[k] = 0;
@@ -101,7 +105,7 @@ int main(int argc, char **argv) {
     }
     lines[nl++] = xstrdup(clean);
   }
-  fclose(lf);
+  if (lf) fclose(lf);
   FILE *outS = fopen(outPath, "w");
   if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return 0; }
   double t0 = now_sec();
@@ -111,9 +115,18 @@ int main(int argc, char **argv) {
   int doneCount = 0; static bool stopped = false;   /* MLCHECK_STOP_UNREAD: end at a module that cannot be read, exit code 2 */
   Handler h;
   if (TRY(h)) {
-    for (int li = 0; li < nl; li++) {
+    static char job[16384]; const char *stateOut = NULL;
+    for (int li = 0; worker || li < nl; li++) {
       if (budget >= 0 && now_sec() - t0 > budget) break;
-      const char *line = lines[li];
+      const char *line;
+      if (worker) {
+        if (!fgets(job, sizeof job, stdin)) break;
+        job[strcspn(job, "\r\n")] = 0;
+        char *a = strchr(job, '\t'), *c = a ? strchr(a + 1, '\t') : NULL; if (!c) raise_fail("a line for the worker that it does not know");
+        *a = *c = 0; int at = atoi(job);
+        if (strcmp(a + 1, "state") == 0) { st_on = false; g_modAt = at; st_read(c + 1); continue; }
+        stateOut = a + 1; line = c + 1; st_begin(at);
+      } else line = lines[li];
       /* "statements <path>": theorems by their statements; "trusted <path>": every declaration
          added unchecked, nothing of it in the certificate (a part's earlier parts) */
       extern bool g_trustModule;
@@ -171,6 +184,7 @@ int main(int argc, char **argv) {
         free(r->name); free(r->msg);
       }
       g_nresults = 0;
+      if (worker) { if (*stateOut) st_write(stateOut); printf("@@done\n"); }
       fflush(outS); fflush(stdout);
       doneCount++;
     }
