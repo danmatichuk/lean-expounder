@@ -44,6 +44,12 @@ static bool seenAt(Level *l, long v) {
   if (im_find(&seenLv, (uint64_t)l->id, &x) && x >> 32 == (seenWalk & 0xffffffffu) && x >= w) return true;
   im_insert(&seenLv, (uint64_t)l->id, w); return false;
 }
+/* the time limit of the declaration also holds here (g_deadline): no comparison and no solving of heights runs past it. rl_on is off in some of them */
+bool rlRelevel = false;
+static inline void lv_tick(void) {
+  static uint32_t n = 0;
+  if ((++n & 4095) == 0 && g_has_deadline && now_sec() > g_deadline) { rl_on = rlRelevel; raise_timeout(); }
+}
 
 Level *lv_mk(int kind, Level *a, Level *b, int p) {
   if (kind != L_PARAM) p = 0;
@@ -230,6 +236,7 @@ static void lt_push(LTerms *t, int p, long k) {
 }
 static void terms_go(Level *l, long off, LTerms *out) {
   if (seenAt(l, off)) return;
+  lv_tick();
   switch (l->kind) {
     case L_ZERO: lt_push(out, -1, off); return;   /* (NONE, 0) shifted by the enclosing succs */
     case L_PARAM: lt_push(out, l->p, off); return;
@@ -249,8 +256,12 @@ static bool dominated(LTerms *ts, LTerm x) {
   for (int i = 0; i < ts->n; i++) if (ts->v[i].p == x.p && ts->v[i].k >= x.k) return true;
   return false;
 }
+/* >= 0: a comparison may take so many steps more; then the answer is no (lv_simp, whose result is right with either answer) */
+static long leqLeft = -1;
 bool lv_leq(Level *a, Level *b) {
+  if (leqLeft >= 0) { if (leqLeft == 0) return false; leqLeft--; }
   a = lv_lean(a); b = lv_lean(b);
+  lv_tick();
   int p = splitParam(a);
   if (p < 0) p = splitParam(b);
   if (p >= 0) {
@@ -390,7 +401,10 @@ static Level **atoms = NULL; static int natoms = 0, capatoms = 0; static IMap at
 static long *lastCon = NULL; static int capLastCon = 0; static long curCon = -1;
 int rl_nunknowns(void) { return nunk; }
 long rl_nconstraints(void) { return ncons; }
+bool rl_late = false; static double rlLeft = 0;   /* see inTime */
+static double rl_seconds(void) { static double t = -1; if (t < 0) { const char *e = getenv("MLCHECK_RL_SECONDS"); t = e ? atof(e) : cfg.declTime; } return t; }
 void rl_begin(void) {
+  rlLeft = rl_seconds(); rl_late = false;
   { extern void clearPadTy(void); clearPadTy(); }   /* types kept for the unknowns before */
   { extern void cert_unit(void); cert_unit(); }
   if (!unkInit) { im_init(&unkIdx, 1024); im_init(&applyMemo, 1024); unkInit = true; }
@@ -478,6 +492,7 @@ static void nf_forget(void) {
 static void nf_addAll(NF *out, const NF *f, long off) { for (int i = 0; i < f->n; i++) nf_add(out, f->v[i].p, f->v[i].k + off); }
 static void nf_eval1(Level *h, long off, NF *out);
 static void nf_eval(Level *h, long off, NF *out) {
+  lv_tick();
   if (h->size <= LV_BIG) { nf_eval1(h, off, out); return; }
   uint64_t v;
   if (!im_find(&nfBig, (uint64_t)h->id, &v)) {
@@ -591,6 +606,7 @@ static long g_eval(Level *h) {
   if (h->size <= LV_BIG) return g_eval1(h);
   uint64_t v;
   if (im_find(&gBig, (uint64_t)h->id, &v) && v >> 32 == (gWalk & 0xffffffffu)) return (long)(v & 0xffffffffu);
+  lv_tick();
   long r = g_eval1(h); im_insert(&gBig, (uint64_t)h->id, (gWalk << 32) | (uint64_t)r); return r;
 }
 static long g_eval1(Level *h) {
@@ -640,6 +656,7 @@ static bool g_compute(long lo, long hi, const long *ord) {
     changed = false;
     for (long q = lo; q < hi && !gFail; q++) {
       Con *c = &cons[ord[q]];
+      lv_tick();
       long l = g_eval(c->l), r = g_eval(c->r); newWalk();
       if (l > r && g_lower(c->l, r)) changed = true;
       newWalk();
@@ -1113,6 +1130,39 @@ static int rl_check(Str *report, bool cyc) {
   return bad;
 }
 
+/* The heights of a unit (since rl_begin) have the time of one declaration (MLCHECK_DECL_SECONDS, or MLCHECK_RL_SECONDS) together: rl_late is set when it is over. The declaration
+   that is checked at the moment, if any, does not lose what they take. Then every unknown is zero, as for heights that do not fit. */
+static bool inTime(int (*f)(void *), void *x, int *res) {
+  Handler h; double t0 = now_sec(), end = g_deadline; bool had = g_has_deadline, on = rl_on;
+  if (rlLeft <= 0) rl_late = true;
+  if (rl_late) return false;
+  g_deadline = t0 + rlLeft; g_has_deadline = true;
+  if (TRY(h)) { *res = f(x); try_pop(&h); }
+  else {
+    if (g_ex != EX_TIMEOUT) { g_deadline = end; g_has_deadline = had; rethrow(); }
+    rl_late = true; rl_on = on; gOn = false; fixOrd = NULL; free(ufPar); ufPar = NULL; free(partKey); partKey = NULL;
+  }
+  double dt = now_sec() - t0;
+  g_deadline = end + dt; g_has_deadline = had; rlLeft -= dt;
+  return !rl_late;
+}
+typedef struct { Str *report; long m; void (*bad)(int, const char *); } HeightJob;
+static int job_all(void *x) { return rl_solve(((HeightJob *)x)->report); }
+static int job_prefix(void *x) { return rl_solve_prefix(((HeightJob *)x)->m, ((HeightJob *)x)->report); }
+static int job_parts(void *x) { return rl_solve_parts(((HeightJob *)x)->bad); }
+/* rl_solve_parts if bad is given, rl_solve_prefix if m >= 0, else rl_solve, in the time that is left */
+int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report) {
+  HeightJob j = { report, m, bad }; int res = 0;
+  if (inTime(bad ? job_parts : m >= 0 ? job_prefix : job_all, &j, &res)) return res;
+  char msg[80]; snprintf(msg, sizeof msg, " not solved in %g s", rl_seconds());
+  solLevel = xrealloc(solLevel, (nunk ? nunk : 1) * sizeof(Level *));
+  for (int u = 0; u < nunk; u++) { sol[u].n = 0; solLevel[u] = lv_zero; }
+  im_clear(&applyMemo);
+  if (report) str_add(report, msg);
+  if (bad) for (long i = 0; i < ncons; i++) { bool seen = false; for (long k = 0; k < i && !seen; k++) seen = cons[k].owner == cons[i].owner; if (!seen) bad(cons[i].owner, msg); }
+  return 1;
+}
+
 /* widening: the unknown of a binder sort Type l (height imax(?x, l+1)), -1 if none */
 int rl_binder_unknown(Level *l) {
   if (l->kind != L_DUAL) return -1;
@@ -1160,8 +1210,9 @@ static Level *lv_simp1(Level *l) {
         return lv_simp(lv_mk(L_IMAX, lv_mk(L_MAX, a1, b->a, 0), b->b, 0));
       }
       if (l->kind == L_IMAX && !simp_pos(b)) return lv_mk(L_IMAX, a, b, 0);
-      if (leq_plain(a, b)) return b;
-      if (leq_plain(b, a)) return a;
+      leqLeft = 1 << 16; bool ab = leq_plain(a, b); leqLeft = 1 << 16; bool ba = !ab && leq_plain(b, a); leqLeft = -1;   /* steps, not time: the same in every run */
+      if (ab) return b;
+      if (ba) return a;
       return lv_mk(L_MAX, a, b, 0);
     }
     default: return l;
@@ -1182,6 +1233,7 @@ int rl_arg_unknown(Level *l) {
   if (h->kind == L_MAX && h->a->kind == L_PARAM) return unkOf(h->a->p);
   return -1;
 }
+static int job_fits(void *why) { return rl_fix() ? 1 : rl_check(why, false) ? 2 : 0; }
 bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred) {
   NF cn = {0}; nf_forget(); nf_eval(c, 0, &cn);
   if (pred) for (int i = 0; i < cn.n; i++) { if (cn.v[i].k < 1) { free(cn.v); return false; } cn.v[i].k--; }
@@ -1195,9 +1247,10 @@ bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred) {
   }
   for (int i = 0; i < cn.n; i++) if (cn.v[i].p != -1 || cn.v[i].k > 0) nf_add(&sol[x], cn.v[i].p, cn.v[i].k);
   free(cn.v);
-  bool ok = !rl_fix(); static int wd = -1; if (wd < 0) wd = getenv("MLCHECK_RL_WDEBUG") ? 1 : 0;
-  if (!ok && wd) printf("        grows without bound\n");
-  if (ok) { Str why; str_init(&why); ok = rl_check(wd ? &why : NULL, false) == 0; if (!ok && wd) printf("        because%s\n", why.s ? why.s : ""); str_free(&why); }
+  static int wd = -1; if (wd < 0) wd = getenv("MLCHECK_RL_WDEBUG") ? 1 : 0;
+  Str why; str_init(&why); int fits = 1; bool late = !inTime(job_fits, wd ? &why : NULL, &fits), ok = !late && fits == 0;
+  if (!ok && wd) printf(late ? "        no time left\n" : fits == 1 ? "        grows without bound\n" : "        because%s\n", why.s ? why.s : "");
+  str_free(&why);
   if (ok && wd) for (int u = 0; u < nunk; u++) if (u != x && keep[u] && !nf_same(&save[u], &sol[u])) printf("        a kept level %d moves\n", u);
   if (ok) for (int u = 0; u < nunk && ok; u++) if (u != x && keep[u] && !nf_same(&save[u], &sol[u])) ok = false;
   if (ok) { for (int u = 0; u < nunk; u++) free(save[u].v); free(save); return true; }

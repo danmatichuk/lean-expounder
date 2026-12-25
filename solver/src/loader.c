@@ -1338,19 +1338,19 @@ static void rl_close(void) {
   int bad; bool certBad = false;
   if (ns > 0) {
     Str rq; str_init(&rq);
-    rlQuiet = true; bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rq); rlQuiet = false;
+    rlQuiet = true; bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rq); rlQuiet = false;
     str_free(&rq);
     if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
   }
-  if (ns == 0) bad = parts ? rl_solve_parts(rlPartBad) : rl_solve(&rep);
+  if (ns == 0) bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rep);
   if (g_given) { if (bad) printf("    %s: given, HEIGHTS %d constraints fail:%s\n", rlFirst, bad, rep.s ? rep.s : ""); nrlAdded = 0; rlGroup = false; rlStmtMark = -1; str_free(&rep); rl_drop(); rl_begin(); return; }
   rl_wantBlame = false;
   rlUnits++;
   { const char *dn = getenv("MLCHECK_RL_DUMP"); if (dn && strcmp(dn, rlFirst) == 0) { printf("    constraints of %s:\n", rlFirst); rl_dump(); } }
-  if (bad && rlStmtMark >= 0 && !rlGroup && nrlAdded == 1) {
+  if (bad && !rl_late && rlStmtMark >= 0 && !rlGroup && nrlAdded == 1) {
     /* the statement alone: if it has a solution, the proof is what fails (to be proved again) */
     Str rep2; str_init(&rep2);
-    int bad2 = rl_solve_prefix(rlStmtMark, &rep2);
+    int bad2 = rl_solve_timed(NULL, rlStmtMark, &rep2);
     if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; certBad = true; }
     else { rlBadUnits++; printf("    %s: HEIGHTS (statement) %d constraints fail:%s\n", rlFirst, bad2, rep2.s ? rep2.s : ""); fflush(stdout); }
     str_free(&rep2);
@@ -2101,7 +2101,8 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
     /* definitions first; structures as subsets of themselves at a higher stage; both */
     static const struct { bool alt, mono; const char *nm; } ways[] = { {true, false, "definitions first"}, {true, true, "definitions first, structures grow"}, {false, true, "structures grow"}, {false, false, "structures equal"} };
     for (int w = 0; w < 4; w++) {
-      Str q; str_init(&q); int bad = rl_solve(&q); str_free(&q);
+      Str q; str_init(&q); int bad = rl_solve_timed(NULL, -1, &q); str_free(&q);
+      if (rl_late) break;   /* no other way: they have had their time */
       if (!bad) { if (w > 0) printf("    %s: fits, comparing %s (%.2f s)\n", c->name, ways[w - 1].nm, now_sec() - t0); break; }
       nrlAdded = 0; rlStmtMark = -1; rlFile = f;
       certFlush(false); expFlush(false);
