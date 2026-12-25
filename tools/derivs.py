@@ -7,7 +7,7 @@ LIST: PROOF.ndjson#MODULE (with --levels PROOF.levels.ndjson) or MODULE.sexp, on
 --split NEW=MODULE:NAME,..: these declarations as a module of their own before MODULE (EXPOUND_SPLIT); DIR/list is LIST with it.
 --parts: the modules are cut into N runs of about the same number of facts (--facts, a table "module, facts" of an earlier set), J at a
 time. A run takes the modules before its own as they are. When its heap is past --stop MB it ends before the next module and is followed by another.
-DIR/derivs/MODULE.deriv for every module, and sources.sha256; DIR/work: lists, logs. DIR/failures.tsv: what failed. Runs that are
+DIR/derivs/MODULE.deriv for every module (X for a module X.impl, which the solver's input can add; X and X.impl together are refused), and sources.sha256; DIR/work: lists, logs. DIR/failures.tsv: what failed. Runs that are
 complete are not made again: start the same command again after a stop."""
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
 A = argparse.ArgumentParser()
@@ -25,8 +25,8 @@ if a.split:
     if len(at) != 1: sys.exit("--split: the list has no line #" + old)
     order.insert(at[0], order[at[0]][:-len(old)] + new)
 open(O + "/list", "w", encoding="utf-8", newline="\n").writelines(l + "\n" for l in order)
-name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"(\.impl)?\.sexp$", "", os.path.basename(p))
-mods = [name(p) for p in order]
+name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"\.sexp$", "", os.path.basename(p))   # as the expounder names the derivation
+plain = lambda m: re.sub(r"\.impl$", "", m); raw = [name(p) for p in order]; mods = [plain(m) for m in raw]
 if len(set(mods)) != len(mods): sys.exit("a module is twice in the list")
 S = {"STAGES": "1", "CTOR_STUCK": "0", "CUM_STAGETY": "Cardinal,Ordinal", "CUM_STAGEVAL": "Cardinal,Ordinal", "CUM_NOT": "Cardinal.univ,Ordinal.univ",
      "CUM_SAME": "@" + ab(a.same), "DERIVATION_FORGET": "1", "DERIVATION_INFER": "1", "LAZY_TY": "1", "STACK_MB": "1500", "NODE_LIMIT": "40000000",
@@ -64,7 +64,7 @@ def part(k):
             nxt = order.index(m[1].strip()) if m else end
             if rc or not q or nxt <= at:
                 stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*", log, re.M))))); return
-            lack = [x for x in mods[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
+            lack = [x for x in raw[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
             if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
             open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))
         at = int(open(f + ".done").read()); j += 1
@@ -81,7 +81,7 @@ for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
             s = open(p, "rb").read()
             if src not in (None, s): sys.exit(f + ": written from other sources than the runs before")
             src = s
-        os.replace(p, O + "/derivs/" + x)
+        os.replace(p, O + "/derivs/" + (plain(x[:-6]) + ".deriv" if x.endswith(".deriv") else x))
     os.rmdir(f + ".derivs")
 open(O + "/failures.tsv", "w", encoding="utf-8", newline="\n").writelines(fail)
 have = sum(os.path.exists("%s/derivs/%s.deriv" % (O, m)) for m in mods); print("%d of %d modules; %d fail, %d timeouts" % (have, len(mods), *tot))
