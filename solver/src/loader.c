@@ -498,7 +498,7 @@ static Term *implProj(int s, int i, Term *x) {
   for (int k = 0; k < sp.n; k++) { t = whnf(t); if (t->kind != K_PI) { srelease(m); return NULL; } t = inst1(t->u.c.b, t->u.c.a, sp.args[k]); }
   Level **ls = salloc((size_t)(sp.h->u.ls->n + 1) * sizeof(Level *)); int nl = 0;
   if (rd->nlps == sp.h->u.ls->n + 1) ls[nl++] = lv_zero;
-  for (int k = 0; k < sp.h->u.ls->n; k++) ls[nl++] = sp.h->u.ls->l[k];
+  for (int k = 0; k < sp.h->u.ls->n; k++) ls[nl++] = g_given ? sp.h->u.ls->l[k] : lv_lean(sp.h->u.ls->l[k]);   /* cConst adds the heights */
   Term **fs = salloc((size_t)cd->nf * sizeof(Term *)); Term *u = t;
   for (int k = 0; k < cd->nf; k++) { u = whnf(u); if (u->kind != K_PI) { srelease(m); return NULL; } fs[k] = u->u.c.a; u = u->u.c.b; }
   for (int j = 0; j <= i; j++) {
