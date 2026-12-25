@@ -43,6 +43,11 @@ rule rests on without naming it: `nat`, on the theorems `ImplAux.NatOp.*` of its
 declaration when it writes it ("circular: ..."), and a structure without its constructor; `src/scan.c` lists both for finished
 derivations (`PREFIX.wrong.tsv`), and `sem_derivs.py` stops at them.
 
+A variable is its number and its type. A reader that goes by the numbers alone, as the kernel checker does, must not meet two variables of
+one number where a rule closes one of them: neither may its type name the number, nor may what is under it use the number at another type. Only
+the numbers from -2^30 down, which a substitution gives to a binder that it renames, can be in the variable's own type; the reader tells
+these apart by how often. `src/scan.c` lists what breaks this in `PREFIX.wrong.tsv`, too (`tests/variables.sh`).
+
 Like the rest of a derivation, this is a claim that the second checker has to compare with the types. Derivations written
 before December 2026 have no such records. The readers from before then ignore them in binary files and stop at them in text files.
 
