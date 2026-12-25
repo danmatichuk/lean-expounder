@@ -292,7 +292,8 @@ void checkRec(const int *block, int nblock, int name, const int *recLps, int nre
   if (d0->kind != C_IND) err("recursor of a non-inductive");
   g->np = d0->np; g->level = d0->level;
   Level **lp = salloc((d0->nlps ? d0->nlps : 1) * sizeof(Level *));
-  for (int i = 0; i < d0->nlps; i++) lp[i] = lv_param(d0->lps[i]);
+  extern bool g_given;   /* there a seed parameter's level is a pair over zero */
+  for (int i = 0; i < d0->nlps; i++) lp[i] = g_given && i >= d0->nlps - d0->nseeds ? lv_dual(lv_zero, lv_param(d0->lps[i])) : lv_param(d0->lps[i]);
   g->lparams = ll_intern(lp, d0->nlps);
   Term *rest;
   g->params = openPis(d0->ty, g->np, &rest);
