@@ -1652,8 +1652,8 @@ void tc_natOpNeeds(int c, void (*f)(int)) {
   const char **ts = natOpThms(c); if (c == nBle || c == nBeq) f(c == nBle ? nBleEq : nBeqEq);
   for (; ts && *ts; ts++) { char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); f(name_intern(b)); }
 }
-/* the place of the theorem whose proof is checked, when the module's statements are all there before the proofs
-   (proofCheck in loader.c), else 0: its proof uses no rule that rests on itself or on a later theorem */
+/* the place of the theorem whose proof is checked (its statement, and with threads the module's later ones, are there before the proof
+   (decl1 and proofCheck in loader.c), else 0: its proof uses no rule that rests on itself or on a later theorem */
 TLS long tc_proofSeq = 0;
 static bool thmReady(int c) { CDecl *d = lookup(c); return d && (tc_proofSeq == 0 || d->seq < tc_proofSeq); }
 static bool natOpReady(int c) {
