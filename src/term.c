@@ -295,7 +295,14 @@ static Term *lookupKey(Term *key) { return findNode(hashNode(key), key); }
 Term *mkSort(Level *l) { Term k; k.kind = K_SORT; k.x = 0; k.u.l = l; return mk(&k); }
 Term *mkConst(int c, LevelList *ls) { Term k; k.kind = K_CONST; k.x = c; k.u.ls = ls; return mk(&k); }
 Term *mkConstL(int c, Level **ls, int n) { return mkConst(c, ll_intern(ls, n)); }
-Term *mkVar(int32_t i, Term *ty, Term *val) { Term k; k.kind = K_VAR; k.x = i; k.u.c.a = ty; k.u.c.b = val; return mk(&k); }
+/* A new number must not be free in the variable's own type: the kernel replay names variables by their numbers (Sem_Cert.var_name) and could not
+   close it. Only a renamed binder's may be, which it knows by the number (a renamed variable whose type names the outer one). Numbers are chosen by
+   the height of the body (loader.c, conv1), above the free variables (implProj), by a counter (freshId), and by renameId; src/scan.c looks for
+   the rest of the rule, one number at two types under one binder */
+Term *mkVar(int32_t i, Term *ty, Term *val) {
+  if (i > RENAME_TOP && fvs_member(i, ty->fvs)) err("a new variable has the number of one in its own type");
+  Term k; k.kind = K_VAR; k.x = i; k.u.c.a = ty; k.u.c.b = val; return mk(&k);
+}
 static Term *mk2(int kind, Term *a, Term *b) { Term k; k.kind = kind; k.x = 0; k.u.c.a = a; k.u.c.b = b; return mk(&k); }
 Term *mkApp(Term *f, Term *a) { return mk2(K_APP, f, a); }
 Term *mkLam(Term *v, Term *b) { return mk2(K_LAM, v, b); }
