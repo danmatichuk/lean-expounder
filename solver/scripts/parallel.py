@@ -54,7 +54,7 @@ def main():
     for T in [E['TIMES']] if E.get('TIMES') else [f for f in glob.glob('*.tsv') if not re.search(r'\.(check|keys|npair)\.tsv$',f)]:
         for l in open(T,encoding='utf-8',errors='replace') if os.path.isfile(T) else ():
             t=l.rstrip('\r\n').split('\t')
-            if t[0]=='M' and len(t)>8: m=re.sub(r'\.sexp$','',t[1]); old[m]=max(old.get(m,0),number(t[8]))   # a given module takes next to nothing
+            if t[0]=='M' and len(t)>8 and l.endswith('\n'): m=re.sub(r'\.sexp$','',t[1]); old[m]=max(old.get(m,0),number(t[8]))   # a given module takes next to nothing; no newline: a round that still runs is writing it
     if old:
         mean=sum(old.values())/max(1,len(old)); cost=[old.get(m,old.get(m+'.impl',mean))+.02 for m in name]
     cost=[.02 if g else c for g,c in zip(given,cost)]; chain=[0.0]*n
