@@ -1,0 +1,4 @@
+# slv1.sh TAG CONF LIFT MODULE [VAR=..]: the solver up to MODULE only (below 1 GB); exports in exp_TAG
+T=$1; C=$2; L=$3; M=$4; shift 4; n=$(grep -n "/$M\.\(impl\.\)\?sexp" ${GL:-giw.list} | cut -d: -f1); head -$n ${GL:-giw.list} > $T.list; . ./$C; mkdir -p exp_$T
+env MLCHECK_ERR_DEPTH=${ERRD:-8} MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PWD/${NEED:-nr14.txt} MLCHECK_RL_LIFT=$PWD/$L MLCHECK_RL_OUT=$(pwd -W)/exp_$T MLCHECK_HEAP_MB=2000 MLCHECK_OUT=$T.tsv "$@" timeout 900 nice -n 19 src/mlcheck.exe $T.list > $T.out 2>$T.err; grep -a TOTAL $T.out | cut -c1-110
+grep -a "HEIGHTS\|: FAIL" $T.out | sed 's/OAI.NumberTheory.ExtendedRiemannHypothesis/E/g; s/OAI.NumberTheory.Transcendence.Tensor/T/g; s/(((((0+1)+1)+1)+1)+1)/5/g; s/((((0+1)+1)+1)+1)/4/g; s/(((0+1)+1)+1)/3/g; s/((0+1)+1)/2/g; s/(0+1)/1/g' | cut -c1-${W:-300} | sort -u
