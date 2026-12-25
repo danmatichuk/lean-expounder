@@ -372,6 +372,7 @@ static void levelsLine(void *arg, const char *s, size_t n) {
     uint64_t form = num(get(v, "format")); if (form != 1 && form != 2) bad("this program reads formats 1 and 2 of a level file only");
     int x = get(v, "export"); if (js[x].t != J_STR || js[x].n != 71 || memcmp(js[x].s, "sha256:", 7) != 0 || memcmp(js[x].s + 7, nd_sha, 64) != 0) bad("the level file was made from another export than %.300s (sha256:%s)", d->path, nd_sha);
     if (num(get(v, "in")) != lastOf(&d->nameIds, d->nnames) || num(get(v, "il")) != lastOf(&d->levelIds, d->nlevels) || num(get(v, "ie")) != lastOf(&d->exprIds, d->nexprs)) bad("the last numbers are not those of the export");
+    int im = opt(v, "implementations"); if (im >= 0 && boolean(im) && !getenv("EXPOUND_IMPLEMENTATIONS")) bad("the level file was made for EXPOUND_IMPLEMENTATIONS=1");
     levelsSeen = true; return;
   }
   if ((v = opt(o, "ie")) >= 0) { exprLine(d, o, v); return; }
@@ -526,3 +527,180 @@ void nd_projFns(Nd *d) {
 }
 int nd_projFn(Nd *d, int s, int field) { uint64_t v; return im_find(&d->projFn, pair_key((uint32_t)s, (uint32_t)field), &v) ? (int)v : -1; }
 bool nd_projFnOf(Nd *d, int c) { return im_find(&d->isProjFn, (uint64_t)c, NULL); }
+
+/* ---------------- expressions by content ---------------- */
+typedef struct { uint32_t a, b, c, k; } Key;   /* an expression: its parts by the first number of their content; a CONST's levels as a list's number */
+static struct { Key *v; size_t n, cap; uint32_t *tab; size_t mask; IMap lists, lv[4]; uint32_t nlists, nlv; } shr;
+size_t nd_shareExprs, nd_shareLevels;
+static uint32_t shareList(const uint32_t *us, uint32_t n) {   /* 0: the empty list */
+  uint32_t r = 0; uint64_t v;
+  while (n-- > 0) { uint64_t key = pair_key(us[n], r); if (im_find(&shr.lists, key, &v)) r = (uint32_t)v; else { im_insert(&shr.lists, key, ++shr.nlists); r = shr.nlists; } }
+  return r;
+}
+static uint32_t shareLv(int kind, uint32_t a, uint32_t b, uint32_t number, bool *made) {
+  int t = kind == L_PARAM ? 0 : kind == L_SUCC ? 1 : kind == L_MAX ? 2 : 3; uint64_t v, key = pair_key(a, t < 2 ? 0 : b);
+  *made = !im_find(&shr.lv[t], key, &v); if (!*made) return (uint32_t)v;
+  im_insert(&shr.lv[t], key, number); return number;
+}
+uint32_t nd_shareLevel(int kind, uint32_t a, uint32_t b, bool *made) { uint32_t r = shareLv(kind, a, b, shr.nlv, made); if (*made) shr.nlv++; return r; }
+/* where the key is in the table, or the free place for it */
+static size_t shareAt(const Key *x) {
+  size_t i = mix64(mix64(pair_key(x->a, x->b) + 0x9E3779B97F4A7C15ULL) + pair_key(x->c, x->k)) & shr.mask;
+  for (; shr.tab[i] != UINT32_MAX; i = (i + 1) & shr.mask) { Key *y = &shr.v[shr.tab[i]]; if (y->a == x->a && y->b == x->b && y->c == x->c && y->k == x->k) break; }
+  return i;
+}
+static void shareRoom(size_t n) {
+  if (2 * n <= shr.mask) return;
+  size_t c = 1024; while (c < 2 * n + 2) c *= 2;
+  uint32_t *old = shr.tab; size_t on = old ? shr.mask + 1 : 0; shr.tab = xmalloc(c * sizeof(uint32_t)); memset(shr.tab, 0xFF, c * sizeof(uint32_t)); shr.mask = c - 1;
+  for (size_t k = 0; k < on; k++) if (old[k] != UINT32_MAX) shr.tab[shareAt(&shr.v[old[k]])] = old[k];
+  free(old);
+}
+void nd_shareInit(Nd *d, bool impl) {
+  bool made; memset(&shr, 0, sizeof shr); im_init(&shr.lists, 1024); for (int t = 0; t < 4; t++) im_init(&shr.lv[t], 1024);
+  uint32_t *lv = xmalloc(d->nlevels * sizeof(uint32_t)), *us = NULL; size_t cap = 0; nd_shareLevels = nd_shareExprs = 0;
+  for (size_t i = 0; i < d->nlevels; i++) {
+    NdLevel *l = &d->levels[i]; lv[i] = 0;
+    if (l->k != L_ZERO) { lv[i] = shareLv(l->k, l->k == L_PARAM ? (uint32_t)nd_name(d, l->a) : lv[l->a], l->k == L_MAX || l->k == L_IMAX ? lv[l->b] : 0, (uint32_t)i, &made); nd_shareLevels += made; }
+  }
+  shr.nlv = pos32(d->nlevels);
+  /* first[i]: the first expression of i's content */
+  uint32_t *first = xmalloc((d->nexprs ? d->nexprs : 1) * sizeof(uint32_t)); shr.cap = d->nexprs + 1024; shr.v = xmalloc(shr.cap * sizeof(Key)); shareRoom(d->nexprs + d->nexprs / 8);
+  for (size_t i = 0; i < d->nexprs; i++) {
+    NdExpr e = d->exprs[i]; Key x = { 0, 0, 0, e.k };
+    switch (e.k) {
+      case NE_BVAR: x.a = e.a; break;
+      case NE_SORT: x.a = lv[e.a]; break;
+      case NE_CONST: {
+        if (e.c > cap) { cap = 2 * e.c; us = xrealloc(us, cap * sizeof(uint32_t)); }
+        for (uint32_t k = 0; k < e.c; k++) us[k] = lv[d->us[e.b + k]];
+        int c = nd_constName(d, e.a); x.a = (uint32_t)(impl ? nd_implName(c) : c); x.b = shareList(us, e.c); break;
+      }
+      case NE_PROJ: x.a = (uint32_t)nd_constName(d, e.a); x.b = e.b; x.c = first[e.c]; break;
+      case NE_LET: x.c = first[e.c]; x.a = first[e.a]; x.b = first[e.b]; break;
+      case NE_NAT: case NE_STR: x.a = (uint32_t)name_intern_n(d->text + e.a, e.b); break;
+      default: x.a = first[e.a]; x.b = first[e.b];
+    }
+    shr.v[i] = x; size_t at = shareAt(&x);
+    if (shr.tab[at] == UINT32_MAX) { shr.tab[at] = (uint32_t)i; nd_shareExprs++; }
+    first[i] = shr.tab[at];
+  }
+  shr.n = d->nexprs; free(first); free(lv); free(us);
+}
+uint32_t nd_share(NdExpr e, const uint32_t *us, bool *made) {
+  Key x = { e.a, e.b, e.c, e.k }; if (e.k == NE_CONST) { x.b = shareList(us, e.c); x.c = 0; }
+  shareRoom(shr.n + 1); size_t at = shareAt(&x); *made = shr.tab[at] == UINT32_MAX;
+  if (*made) { GROW(shr.v, shr.n, shr.cap, 1024); shr.tab[at] = pos32(shr.n); shr.v[shr.n++] = x; }
+  return shr.tab[at];
+}
+
+/* ---------------- what given theorems need (EXPOUND_THEOREMS) ---------------- */
+extern void tc_natOpNeeds(int c, void (*f)(int));
+extern bool stagesOn(void);
+/* the declarations as they are checked, in the modules' order; unit: the first of an inductive type's with its constructors
+   and recursors (types declared together are one), for others itself */
+typedef struct { NdDecl d; int k, name, unit; bool need; } NeedDecl;
+static struct { NeedDecl *v; int n, cap; IMap of, iota; int *todo; int ntodo, captodo; uint8_t *seen; uint32_t *st; size_t nst, capst; uint8_t *decls; Nd *d; bool impl; } nee;
+const char *nd_theorems(void) { const char *s = getenv("EXPOUND_THEOREMS"); return s && *s ? s : NULL; }
+static int needConst(uint32_t name) { int c = nd_constName(nee.d, name); return nee.impl ? nd_implName(c) : c; }
+static void needAt(int i) {
+  if (nee.v[i].need) return;
+  nee.v[i].need = true; GROW(nee.todo, nee.ntodo, nee.captodo, 1024); nee.todo[nee.ntodo++] = i;
+}
+static void needName(int c) { uint64_t i; if (im_find(&nee.of, (uint64_t)c, &i)) needAt((int)i); }
+static void needStr(const char *s) { needName(name_intern(s)); }
+static void needExpr(uint32_t root) {
+#define PUSH(j) do { uint32_t j_ = (j); if (!nee.seen[j_]) { nee.seen[j_] = 1; GROW(nee.st, nee.nst, nee.capst, 4096); nee.st[nee.nst++] = j_; } } while (0)
+  PUSH(root);
+  while (nee.nst) {
+    NdExpr e = nee.d->exprs[nee.st[--nee.nst]];
+    switch (e.k) {
+      case NE_CONST: needName(needConst(e.a)); break;
+      case NE_APP: case NE_LAM: case NE_PI: PUSH(e.a); PUSH(e.b); break;
+      case NE_LET: PUSH(e.a); PUSH(e.b); PUSH(e.c); break;
+      case NE_PROJ: {
+        /* the structure, and what takes the place of a proof's projection (implProj in loader.c) */
+        int s = nd_constName(nee.d, e.a); needName(s); PUSH(e.c);
+        if (nee.impl) { int f = nd_decl(nee.d, "Impl.", s) ? nd_projFn(nee.d, s, (int)e.b) : -1; if (f >= 0) needName(f); }
+        break;
+      }
+      case NE_NAT: needStr("Nat"); break;   /* with zero and succ */
+      case NE_STR: needStr("Nat"); needStr("String.ofList"); needStr("List"); needStr("Char"); needStr("Char.ofNat"); break;
+      default: break;
+    }
+  }
+#undef PUSH
+}
+/* what the checker uses at a constant without its name being in a term */
+static void needImplicit(NeedDecl *x) {
+  uint64_t v; const char *s = name_str(x->name);
+  tc_natOpNeeds(x->name, needName);                               /* operations on literals */
+  for (int i = im_find(&nee.iota, (uint64_t)x->name, &v) ? (int)v : -1; i >= 0; ) {   /* an implemented recursor's equations */
+    needAt(i); i = im_find(&nee.iota, (uint64_t)1 << 32 | (uint32_t)i, &v) ? (int)v : -1;
+  }
+  if (x->d.kind == ND_QUOT) { needStr("Quot"); needStr("Quot.mk"); needStr("Quot.lift"); needStr("Quot.ind"); needStr("Eq"); }
+  if (!stagesOn()) return;
+  Str b; str_init(&b); str_addf(&b, "%s._stage", s); needStr(b.s); str_free(&b);
+  if (strcmp(s, "Cardinal") == 0) needStr("Cardinal.mk");         /* cardAt in tc.c */
+}
+/* the recursor that an equation ImplAux.Iota.* is a rule of (tc_addEqRule), -1: none */
+static int iotaOf(uint32_t type) {
+  NdExpr *x = nee.d->exprs, e = x[type]; while (e.k == NE_PI) e = x[e.b];
+  if (e.k != NE_APP) return -1;
+  e = x[e.a]; if (e.k != NE_APP) return -1;
+  e = x[e.b]; while (e.k == NE_APP) e = x[e.a];
+  return e.k == NE_CONST ? needConst(e.a) : -1;
+}
+static void needRoot(const char *s, size_t n) {
+  while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
+  while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
+  if (n == 0) return;
+  char m[700];
+  if (n > 7 && memcmp(s, "module ", 7) == 0) {
+    int i = 0; bool any = false;
+    for (int q = 0; q < nee.d->nmods; q++) {
+      NdModule *o = &nee.d->mods[q]; bool it = strlen(o->name) == n - 7 && memcmp(o->name, s + 7, n - 7) == 0; any |= it;
+      for (int k = 0; k < o->n; k++) if (i < nee.n && nee.v[i].k == o->decls[k]) { if (it && nee.v[i].d.kind == ND_THM) needAt(i); i++; }
+    }
+    if (!any) { snprintf(m, sizeof m, "EXPOUND_THEOREMS: the export has no module %.*s", (int)(n - 7 < 500 ? n - 7 : 500), s + 7); raise_fail(m); }
+    return;
+  }
+  uint64_t i; if (!im_find(&nee.of, (uint64_t)name_intern_n(s, n), &i)) { snprintf(m, sizeof m, "EXPOUND_THEOREMS: the export has no declaration %.*s", (int)(n < 500 ? n : 500), s); raise_fail(m); }
+  needAt((int)i);
+}
+static void needAll(Nd *d) {
+  const char *r = nd_theorems(); memset(&nee, 0, sizeof nee); nee.d = d; nee.impl = getenv("EXPOUND_IMPLEMENTATIONS") != NULL; if (nee.impl) nd_projFns(d);
+  im_init(&nee.of, 1024); im_init(&nee.iota, 256); int unit = 0, last = -1;
+  for (int m = 0; m < d->nmods; m++) { last = -1; for (int q = 0; q < d->mods[m].n; q++) {
+    GROW(nee.v, nee.n, nee.cap, 1024); NeedDecl *x = &nee.v[nee.n]; memset(x, 0, sizeof *x); x->k = d->mods[m].decls[q];
+    if (!nee.impl) { x->d = d->decls[x->k]; x->name = nd_constName(d, x->d.name); } else if (!nd_implemented(d, x->k, &x->d, &x->name)) continue;
+    int kind = x->d.kind, i = nee.n++;
+    if (kind < ND_IND || last < ND_IND || (kind == ND_IND && last != ND_IND)) unit = i;
+    x->unit = unit; last = kind; if (!im_find(&nee.of, (uint64_t)x->name, NULL)) im_insert(&nee.of, (uint64_t)x->name, (uint64_t)i);
+    if (strncmp(name_str(x->name), "ImplAux.Iota.", 13) == 0) {   /* a list for each recursor: its first, then by the place of the one before */
+      int c = iotaOf(x->d.type); uint64_t f; if (c < 0) continue;
+      if (im_find(&nee.iota, (uint64_t)c, &f)) im_update(&nee.iota, (uint64_t)1 << 32 | (uint32_t)i, f);
+      im_update(&nee.iota, (uint64_t)c, (uint64_t)i);
+    }
+  } }
+  nee.seen = xcalloc(d->nexprs ? d->nexprs : 1, 1); nee.decls = xcalloc((size_t)(d->ndecls ? d->ndecls : 1), 1);
+  if (*r == '@') {
+    FILE *in = fopen(r + 1, "rb"); char *b = xmalloc(1 << 16); if (!in) { snprintf(b, 700, "EXPOUND_THEOREMS: cannot read %.500s", r + 1); raise_fail(b); }
+    while (fgets(b, 1 << 16, in)) { size_t n = strlen(b); if (n && b[n - 1] == '\n') n--; needRoot(b, n); }
+    fclose(in); free(b);
+  } else for (const char *s = r; ; ) { const char *e = strchr(s, ','); needRoot(s, e ? (size_t)(e - s) : strlen(s)); if (!e) break; s = e + 1; }
+  if (!nee.ntodo) raise_fail("EXPOUND_THEOREMS names nothing");
+  int roots = nee.ntodo;
+  if (stagesOn()) { needStr("Eq"); needStr("funext"); }           /* the equations that the checker makes itself (stageRec in tc.c, stages.c) */
+  for (int at = 0; at < nee.ntodo; at++) {
+    int i = nee.todo[at]; NeedDecl *x = &nee.v[i]; NdDecl *y = &x->d; nee.decls[x->k] = 1;
+    needExpr(y->type); if (y->kind == ND_DEF || y->kind == ND_THM || y->kind == ND_OPAQUE) needExpr(y->value);
+    if (y->kind == ND_REC) for (int q = 0; q < y->nlist; q++) needExpr(y->list[3 * q + 2]);
+    if (y->kind == ND_CTOR) needName(nd_constName(d, y->value));
+    if (y->kind >= ND_IND) for (int q = x->unit; q < nee.n && nee.v[q].unit == x->unit; q++) needAt(q);
+    needImplicit(x);
+  }
+  printf("%s: %d declarations named by EXPOUND_THEOREMS need %d of %d\n", d->path, roots, nee.ntodo, nee.n);
+  d->need = nee.decls; free(nee.v); free(nee.todo); free(nee.seen); free(nee.st); im_free(&nee.of); im_free(&nee.iota);
+}
+bool nd_need(Nd *d, int k) { if (!nd_theorems()) return true; if (!d->need) needAll(d); return d->need[k]; }

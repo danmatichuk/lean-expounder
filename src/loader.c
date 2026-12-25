@@ -921,11 +921,39 @@ static long jName(const char *s, size_t n) {
   im_insert(&levNames, (uint64_t)c, (uint64_t)i); return i;
 }
 static long jNm(int c) { const char *s = name_str(c); return jName(s, strlen(s)); }
+/* an expression's number: the export's or an earlier line's if its content is there, else the next one, and its line is to be written */
+static long levSame[2], levOld[2]; static bool levImpl = false;   /* found in the export, and in this file; by levels and expressions */
+static bool jMade(long *i, uint8_t kind, uint32_t a, uint32_t b, uint32_t c, const uint32_t *us) {
+  bool made; *i = (long)nd_share((NdExpr){ .a = a, .b = b, .c = c, .k = kind }, us, &made);
+  if (made) levE = *i; else if ((size_t)*i < levNd->nexprs) levSame[1]++; else levOld[1]++;
+  return made;
+}
+/* the text of String.ofList of characters, as Lean writes such a term (ndString); false: it is none, or has a zero character */
+static bool jText(Term *t, Str *b) {
+  static int nm[5] = { -1 }; if (nm[0] < 0) { const char *const s[5] = { "String.ofList", "List.nil", "List.cons", "Char", "Char.ofNat" }; for (int k = 5; k-- > 0; ) nm[k] = name_intern(s[k]); }
+#define IS(t_, k_, n_) ((t_)->kind == K_CONST && (t_)->x == nm[k_] && (t_)->u.ls->n == (n_) && ((n_) == 0 || (t_)->u.ls->l[0]->kind == L_ZERO))
+  if (t->kind != K_APP || !IS(t->u.c.a, 0, 0)) return false;
+  for (t = t->u.c.b; t->kind == K_APP && t->u.c.a->kind == K_APP; t = t->u.c.b) {
+    Term *cons = t->u.c.a->u.c.a, *ch = t->u.c.a->u.c.b;
+    if (cons->kind != K_APP || !IS(cons->u.c.a, 2, 1) || !IS(cons->u.c.b, 3, 0) || ch->kind != K_APP || !IS(ch->u.c.a, 4, 0) || ch->u.c.b->kind != K_LIT || mpz_cmp_ui(ch->u.c.b->u.n, 0x10FFFF) > 0) return false;
+    unsigned long u = mpz_get_ui(ch->u.c.b->u.n); if (u == 0 || (u >= 0xD800 && u < 0xE000)) return false;
+    char x[4]; int n = u < 0x80 ? 1 : u < 0x800 ? 2 : u < 0x10000 ? 3 : 4;
+    for (int k = n; k-- > 1; u >>= 6) x[k] = (char)(0x80 | (u & 63));
+    x[0] = (char)(n == 1 ? u : ((0xF00 >> n) & 0xFF) | u); str_addn(b, x, (size_t)n);
+  }
+  bool r = t->kind == K_APP && IS(t->u.c.a, 1, 1) && IS(t->u.c.b, 3, 0);
+#undef IS
+  if (r) { levUse(nm[0]); levUse(nm[1]); levUse(nm[2]); levUse(nm[3]); levUse(nm[4]); }
+  return r;
+}
 static long jLevel(Level *l) {
   uint64_t v; if (l->kind == L_ZERO) return 0;
   if (im_find(&levLv, (uint64_t)l->id, &v)) return (long)v;
-  long a = l->kind == L_PARAM ? jNm(l->p) : jLevel(l->a), b = l->kind == L_MAX || l->kind == L_IMAX ? jLevel(l->b) : 0, i = ++levL;
-  if (l->kind == L_PARAM) fprintf(levOut, "{\"il\":%ld,\"param\":%ld}\n", i, a);
+  long a = l->kind == L_PARAM ? jNm(l->p) : jLevel(l->a), b = l->kind == L_MAX || l->kind == L_IMAX ? jLevel(l->b) : 0; bool made;
+  long i = (long)nd_shareLevel(l->kind, l->kind == L_PARAM ? (uint32_t)l->p : (uint32_t)a, (uint32_t)b, &made);
+  if (made) levL = i; else levSame[0]++;
+  if (!made) ;
+  else if (l->kind == L_PARAM) fprintf(levOut, "{\"il\":%ld,\"param\":%ld}\n", i, a);
   else if (l->kind == L_SUCC) fprintf(levOut, "{\"il\":%ld,\"succ\":%ld}\n", i, a);
   else fprintf(levOut, "{\"il\":%ld,\"%s\":[%ld,%ld]}\n", i, l->kind == L_MAX ? "max" : "imax", a, b);
   im_insert(&levLv, (uint64_t)l->id, (uint64_t)i); return i;
@@ -939,28 +967,42 @@ static long jTerm(Term *t, long depth) {
     if (im_find(&levOpen, key, &v)) return (long)v;
   }
   switch (t->kind) {
-    case K_SORT: a = jLevel(t->u.l); fprintf(levOut, "{\"ie\":%ld,\"sort\":%ld}\n", i = ++levE, a); break;
+    case K_SORT: a = jLevel(t->u.l); if (jMade(&i, NE_SORT, (uint32_t)a, 0, 0, NULL)) fprintf(levOut, "{\"ie\":%ld,\"sort\":%ld}\n", i, a); break;
     case K_CONST: {
-      int n = t->u.ls->n; long *ls = xmalloc((size_t)(n ? n : 1) * sizeof(long)); a = jNm(t->x); levUse(t->x);
-      for (int k = 0; k < n; k++) ls[k] = jLevel(t->u.ls->l[k]);
-      fprintf(levOut, "{\"ie\":%ld,\"const\":{\"name\":%ld,\"us\":[", i = ++levE, a);
-      for (int k = 0; k < n; k++) fprintf(levOut, k ? ",%ld" : "%ld", ls[k]);
+      int n = t->u.ls->n; uint32_t *ls = xmalloc((size_t)(n ? n : 1) * sizeof(uint32_t)); levUse(t->x);
+      for (int k = 0; k < n; k++) ls[k] = (uint32_t)jLevel(t->u.ls->l[k]);
+      if (!jMade(&i, NE_CONST, (uint32_t)t->x, 0, (uint32_t)n, ls)) { free(ls); break; }
+      a = jNm(t->x); fprintf(levOut, "{\"ie\":%ld,\"const\":{\"name\":%ld,\"us\":[", i, a);
+      for (int k = 0; k < n; k++) fprintf(levOut, k ? ",%u" : "%u", ls[k]);
       fputs("]}}\n", levOut); free(ls); break;
     }
-    case K_VAR: a = depth - 1 - jVar(t->x); fprintf(levOut, "{\"ie\":%ld,\"bvar\":%ld}\n", i = ++levE, a); break;
-    case K_APP: a = jTerm(t->u.c.a, depth); b = jTerm(t->u.c.b, depth); fprintf(levOut, "{\"ie\":%ld,\"app\":{\"fn\":%ld,\"arg\":%ld}}\n", i = ++levE, a, b); break;
+    case K_VAR: a = depth - 1 - jVar(t->x); if (jMade(&i, NE_BVAR, (uint32_t)a, 0, 0, NULL)) fprintf(levOut, "{\"ie\":%ld,\"bvar\":%ld}\n", i, a); break;
+    case K_APP: {
+      Str s; str_init(&s);
+      if (closed && jText(t, &s)) {
+        if (jMade(&i, NE_STR, (uint32_t)name_intern_n(s.s ? s.s : "", s.n), 0, 0, NULL)) { fprintf(levOut, "{\"ie\":%ld,\"strVal\":", i); jStr(s.s, s.n); fputs("}\n", levOut); }
+        str_free(&s); break;
+      }
+      str_free(&s); a = jTerm(t->u.c.a, depth); b = jTerm(t->u.c.b, depth);
+      if (jMade(&i, NE_APP, (uint32_t)a, (uint32_t)b, 0, NULL)) fprintf(levOut, "{\"ie\":%ld,\"app\":{\"fn\":%ld,\"arg\":%ld}}\n", i, a, b);
+      break;
+    }
     case K_LAM: case K_PI: case K_LET: {
       Term *x = t->u.c.a; a = jTerm(varTy(x), depth); c = t->kind == K_LET ? jTerm(varVal(x), depth) : 0;
       uint64_t old; bool had = im_find(&levVar, (uint64_t)(uint32_t)varId(x), &old);
       im_update(&levVar, (uint64_t)(uint32_t)varId(x), (uint64_t)depth);
       b = jTerm(t->u.c.b, depth + 1);
-      im_update(&levVar, (uint64_t)(uint32_t)varId(x), had ? old : EXP_ABSENT); i = ++levE;
+      im_update(&levVar, (uint64_t)(uint32_t)varId(x), had ? old : EXP_ABSENT);
+      if (!(t->kind == K_LET ? jMade(&i, NE_LET, (uint32_t)a, (uint32_t)c, (uint32_t)b, NULL) : jMade(&i, t->kind == K_LAM ? NE_LAM : NE_PI, (uint32_t)a, (uint32_t)b, 0, NULL))) break;
       if (t->kind == K_LET) fprintf(levOut, "{\"ie\":%ld,\"letE\":{\"name\":0,\"type\":%ld,\"value\":%ld,\"body\":%ld,\"nondep\":false}}\n", i, a, c, b);
       else fprintf(levOut, "{\"ie\":%ld,\"%s\":{\"name\":0,\"type\":%ld,\"body\":%ld,\"binderInfo\":\"default\"}}\n", i, t->kind == K_LAM ? "lam" : "forallE", a, b);
       break;
     }
-    case K_LIT: fprintf(levOut, "{\"ie\":%ld,\"natVal\":\"", i = ++levE); mpz_out_str(levOut, 10, t->u.n); fputs("\"}\n", levOut); break;
-    case K_PROJ: a = jTerm(t->u.pj.e, depth); b = jNm(t->u.pj.s); levUse(t->u.pj.s); fprintf(levOut, "{\"ie\":%ld,\"proj\":{\"typeName\":%ld,\"idx\":%d,\"struct\":%ld}}\n", i = ++levE, b, t->x, a); break;
+    case K_LIT: {
+      char *z = mpz_get_str(NULL, 10, t->u.n); if (jMade(&i, NE_NAT, (uint32_t)name_intern(z), 0, 0, NULL)) fprintf(levOut, "{\"ie\":%ld,\"natVal\":\"%s\"}\n", i, z);
+      free(z); break;
+    }
+    case K_PROJ: a = jTerm(t->u.pj.e, depth); levUse(t->u.pj.s); if (!jMade(&i, NE_PROJ, (uint32_t)t->u.pj.s, (uint32_t)t->x, (uint32_t)a, NULL)) break; b = jNm(t->u.pj.s); fprintf(levOut, "{\"ie\":%ld,\"proj\":{\"typeName\":%ld,\"idx\":%d,\"struct\":%ld}}\n", i, b, t->x, a); break;
     default: raise_fail("level file: term");
   }
   im_insert(closed ? &levClosed : &levOpen, closed ? (uint64_t)t->id : key, (uint64_t)i); return i;
@@ -1027,7 +1069,7 @@ static void levelsOpen(void) {
       if (said || strncmp(x[2], "sha256:", 7) != 0 || strcmp(x[2] + 7, levNd->sha) != 0) { char m[1400]; snprintf(m, sizeof m, "EXPOUND_LEVELS_HASHES was made from another export (%.500s, %.80s) than %.500s (sha256:%s)", x[1], x[2], levNd->path, levNd->sha); raise_fail(m); }
       if (strstr(x[4], "levels=1")) raise_fail("EXPOUND_LEVELS_HASHES was made from the export with a level file, not from the export alone");
       if ((strstr(x[4], "beta=1") != NULL) != hashBeta) raise_fail("EXPOUND_LEVELS_HASHES was made with another EXPOUND_HASHES_BETA");
-      said = true; continue;
+      levImpl = strstr(x[3], "implementations=1") != NULL; said = true; continue;
     }
     im_update(&levHash, (uint64_t)name_intern(x[1]), hTwo(hTwo(hTwo(strtoull(x[2], NULL, 16), strtoull(x[3], NULL, 16)), strtoull(x[4], NULL, 16)), hName(name_intern(x[0]))));
   }
@@ -1045,7 +1087,8 @@ static void levelsOpen(void) {
   levN = (long)levNd->nnames - 1; levL = (long)levNd->nlevels - 1; levE = (long)levNd->nexprs - 1;
   levPart = xmalloc(strlen(out) + 6); strcpy(levPart, out); strcat(levPart, ".part");
   levOut = fopen(levPart, "wb"); if (!levOut) raise_fail("cannot write EXPOUND_LEVELS_OUT");
-  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld}}\n", levNd->sha, levN, levL, levE);
+  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld%s}}\n", levNd->sha, levN, levL, levE, levImpl ? ",\"implementations\":true" : "");
+  nd_shareInit(levNd, levImpl);
 }
 static void levelsModule(Sx **decls, int n, const char *modName) {
   im_clear(&hashSeen);
@@ -1104,6 +1147,9 @@ bool hash_close(bool complete) {
   else if (!ok || (remove(out), rename(levPart, out) != 0)) { printf("level file: cannot write %s\n", out); ok = false; }
   if (levLeft || !ok) { remove(levPart); return false; }
   printf("level file: %d declarations of the export replaced, %d new, %d modules added\n", levChanged, levNew, levMods);
+  printf("level file: %ld names, %ld levels, %ld expressions new; of the export's %zu levels, %zu expressions (%zu and %zu different ones) taken %ld and %ld times\n", levN - (long)levNd->nnames + 1,
+         levL - (long)levNd->nlevels + 1, levE - (long)levNd->nexprs + 1, levNd->nlevels - 1, levNd->nexprs, nd_shareLevels, nd_shareExprs, levSame[0], levSame[1]);
+  if (getenv("EXPOUND_MEMDEBUG")) printf("level file: %ld times an expression of an earlier declaration\n", levOld[1]);
   if (levLate) printf("level file: %d declarations use one of a later module\n", levLate);
   return true;
 }
@@ -1949,6 +1995,7 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
   implNd = NULL; if (getenv("EXPOUND_IMPLEMENTATIONS")) { nd_projFns(d); implNd = d; }
   NdDecl *ds = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(NdDecl)); int *names = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(int)), nd = 0;
   for (int q = 0; q < m->n; q++) {
+    if (!nd_need(d, m->decls[q])) continue;
     if (!implNd) { ds[nd] = d->decls[m->decls[q]]; names[nd] = nd_constName(d, ds[nd].name); nd++; }
     else if (nd_implemented(d, m->decls[q], &ds[nd], &names[nd])) nd++;
   }

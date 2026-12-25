@@ -18,7 +18,7 @@ Lean: it has no parser, elaborator or tactics.
 | `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/levels.sh`: level files |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/theorems.sh` tests `EXPOUND_THEOREMS`; `tests/levels.sh`: level files |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build
@@ -70,6 +70,16 @@ recursor. `--check` on Lean's export alone needs none of this.
 `tools/compare_hashes.py` compares two such files, so two exports in any form. (`EXPOUND_HASHES_BETA=1`: with the types of
 binders head-reduced, which our `.sexp` exporter does in the values in which it rewrites a projection.)
 
+### Only what some theorems need
+
+`EXPOUND_THEOREMS=<name>,<name>...` or `EXPOUND_THEOREMS=@roots.txt` (a name a line, or `module <name>` for a module's
+theorems) reads of an export, with its level file, only the declarations that these need; the others are not there at all.
+Those are the constants in what a declaration says, and on from there; an inductive type with its constructors and
+recursors; an implemented recursor with its equations (`ImplAux.Iota`), an operation on `Nat` with its theorems
+(`ImplAux.NatOp`); and what literals, `Quot` and the stage settings use without naming it. The run prints how many there are.
+A name that the export does not have ends the run with exit code 2. `EXPOUND_NEEDED=<file>` is another setting: it takes the
+list as it is, and keeps all inductive types.
+
 ### Level files
 
 `EXPOUND_LEVELS=<file>.levels.ndjson` gives declarations that take the place of the export's, or are new: what the level
@@ -84,7 +94,8 @@ The hashes decide what is written, so they must be of that same export: the hash
 refused with another export, without that line (an older file, or a run that did not end), or if it was made with a level file
 or another `EXPOUND_HASHES_BETA`. A declaration is left to the
 export only if it is the same there with every level written the same way (`max u u` is not `u`), up to the names of bound
-variables. A module of which the export has nothing is added, after the last module that it uses.
+variables. A module of which the export has nothing is added, after the last module that it uses. Names, levels and
+expressions that the export has, or an earlier line, are named by their numbers and not written again.
 
 The file has its name only once it is complete. If a module cannot be read, or a declaration cannot go into the file, the run
 prints `level file: left out: ...`, writes no file and ends with exit code 2. A declaration that fails, or uses a constant that

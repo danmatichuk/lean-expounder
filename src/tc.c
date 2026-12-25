@@ -1612,7 +1612,7 @@ static long log2z(const mpz_t x) { return mpz_sgn(x) <= 0 ? 0 : (long)mpz_sizein
 /* in derivation mode, an operation is computed on literals only once the theorems of
    ImplAux.NatOp that determine it (and the operations it is made of) are checked: the
    derivation's fact is proved from them (Sem_Cert natop_*); the others go by definitions */
-static bool natOpReady(int c) {
+static const char **natOpThms(int c) {
   static const char *add[] = {"add_zero", "add_succ", NULL};
   static const char *mul[] = {"add_zero", "add_succ", "mul_zero", "mul_succ", NULL};
   static const char *sub[] = {"pred_zero", "pred_succ", "sub_zero", "sub_succ", NULL};
@@ -1640,10 +1640,20 @@ static bool natOpReady(int c) {
                               "mul_zero", "mul_succ", "ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
   static const char *gcd[] = {"gcd_zero", "gcd_succ", "div_zero", "div_mod", "mod_lt", "add_zero", "add_succ",
                               "mul_zero", "mul_succ", "ble_zz", "ble_zs", "ble_sz", "ble_ss", NULL};
-  const char **ts = c == nSucc ? (const char *[]){NULL} : c == nAdd ? add : c == nMul ? mul : c == nSub ? sub :
+  static const char *none[] = {NULL};
+  const char **ts = c == nSucc ? none : c == nAdd ? add : c == nMul ? mul : c == nSub ? sub :
                     c == nPow ? pow : c == nOpBle ? ble : c == nOpBeq ? beq : c == nDiv || c == nMod ? divmod :
                     c == nLand ? land : c == nLor ? lor : c == nXor ? xor : c == nShl ? shl : c == nShr ? shr :
                     c == nGcd ? gcd : NULL;
+  return ts;
+}
+/* the theorems that a constant's operation on literals rests on, for the choice of what is checked (EXPOUND_THEOREMS) */
+void tc_natOpNeeds(int c, void (*f)(int)) {
+  const char **ts = natOpThms(c); if (c == nBle || c == nBeq) f(c == nBle ? nBleEq : nBeqEq);
+  for (; ts && *ts; ts++) { char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts); f(name_intern(b)); }
+}
+static bool natOpReady(int c) {
+  const char **ts = natOpThms(c);
   if (!ts) return false;
   for (; *ts; ts++) {
     char b[128]; snprintf(b, sizeof b, "ImplAux.NatOp.%s", *ts);

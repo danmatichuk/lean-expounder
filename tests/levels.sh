@@ -86,6 +86,13 @@ EXPOUND_LEVELS=x.levels.ndjson EXPOUND_HASHES=got.hash "$exe" x.list > g.log || 
 grep -q '^old 7, new 7: 7 the same' c.log || fail "other declarations than the round's" c.log
 [ "$(grep '^M' r.tsv | cut -f2 | tr -d '\r' | tr '\n' ' ')" = "First A New B " ] || fail "the order of the modules" r.tsv
 echo "export and level file: the round's declarations"
+"$py" - <<'P' || fail "an entry of the level file is there twice, or in the export"
+import json
+def entries(p): return [json.dumps({k: v for k, v in o.items() if k not in ('ie', 'il', 'in')}, sort_keys=True) for o in map(json.loads, open(p)) if 'ie' in o or 'il' in o or 'in' in o]
+x, l = entries('x.ndjson'), entries('x.levels.ndjson')
+assert l and len(set(l)) == len(l) and not set(l) & set(x)
+P
+echo "level file: no entry twice, none of the export's"
 
 # what cannot go into the file
 printf '(\n(L 0 zero)\n(E 0 what 0)\n)\n' > Broken.sexp
@@ -115,5 +122,10 @@ cp x.keep x.hash
 EXPOUND_LEVELS=x.levels.ndjson "$exe" y.list > y.log; [ $? != 0 ] || fail "a level file of another export: exit code 0" y.log
 grep -qF 'the level file was made from another export than y.ndjson' y.log || fail "a level file of another export: not said" y.log
 echo "refused: a level file of another export"
+# one made with the implementations in place is refused without them
+sed 's/implementations=0/implementations=1/' x.keep > x.hash; write round.list i.levels.ndjson || fail "a level file for the implementations" w.log
+EXPOUND_LEVELS=i.levels.ndjson "$exe" x.list > y.log; [ $? != 0 ] || fail "a level file for the implementations, read without: exit code 0" y.log
+grep -qF 'the level file was made for EXPOUND_IMPLEMENTATIONS=1' y.log || fail "a level file for the implementations, read without: not said" y.log
+echo "refused: a level file for the implementations, without them"
 rm x.hash; none "no hashes of the export" 'level file: left out: First: '
 echo ok

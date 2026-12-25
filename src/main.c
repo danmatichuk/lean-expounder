@@ -180,6 +180,11 @@ int main(int argc, char **argv) {
   }
   fclose(lf);
   }
+  if (nd_theorems()) for (int k = 0; k < nl; k++) {
+    const char *s = strncmp(lines[k], "statements ", 11) == 0 ? lines[k] + 11 : strncmp(lines[k], "trusted ", 8) == 0 ? lines[k] + 8 : lines[k];
+    if (!nd_isPath(s)) raise_fail("EXPOUND_THEOREMS is for exports of Lean: the list has another file");
+    Nd *d = nd_open(s); if (d->ndecls) nd_need(d, 0);
+  }
   try_pop(&hl);
   } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 2; }
   outS = fopen(outPath, "w");

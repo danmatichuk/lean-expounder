@@ -37,6 +37,7 @@ typedef struct Nd {
   NdModule *mods; int nmods, capmods;
   IMap projFn, isProjFn; bool projFnMade;             /* a structure and a field (interned name, number) -> its projection function */
   char sha[65]; bool hashed;                /* of the file, if asked for; whether its declarations go to EXPOUND_HASHES */
+  uint8_t *need;                            /* by declaration: whether it is read (nd_need), NULL: not known yet */
 } Nd;
 
 /* "<file>.ndjson" or "<file>.ndjson#<module>" */
@@ -69,8 +70,23 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
      {"module":"<name>","after":"<module of the export>"}            ("after":"": before all of the export's)
    anywhere in the file. Modules added after the same one come in the order of their lines, declarations "of" a module in
    the order of theirs. Format 1 had no modules, and is still read.
-   What the file declares is taken as it is: no implementation is put in its place. */
+   What the file declares is taken as it is: no implementation is put in its place. "implementations":true in the first
+   line: written for EXPOUND_IMPLEMENTATIONS, where Impl.x stands for x, and refused without it. */
+/* EXPOUND_THEOREMS=<names, with commas>, or @<file> with a name a line, or "module <name>" for a module's theorems: of an
+   export only the declarations that these need are read, by nd_need(d, k) for a module's declaration k. That is: the
+   constants in what a declaration says, and on from there; an inductive type with its constructors and recursors; and what
+   the checker uses without its name being there (needImplicit in ndjson.c) */
+const char *nd_theorems(void);
+bool nd_need(Nd *d, int k);
 Nd *nd_first(void);                         /* the exports read, the last one first; then by next */
 void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
+/* The expressions and levels by content, for the writer of a level file: up to the names and kinds of bound variables; impl:
+   a constant Impl.x is x. nd_share gives the number of an expression of the export, or of one given before, whose parts are
+   numbers that it gave; else the next number, and *made. In e, a name is the interned one (CONST, PROJ), a number's or a
+   string's text too; a CONST's levels are us. nd_shareLevel alike (PARAM a: the interned name) */
+void nd_shareInit(Nd *d, bool impl);
+uint32_t nd_share(NdExpr e, const uint32_t *us, bool *made);
+uint32_t nd_shareLevel(int kind, uint32_t a, uint32_t b, bool *made);
+extern size_t nd_shareExprs, nd_shareLevels;   /* the different ones of the export */
 extern char nd_sha[65];                     /* of the last export read */
 #endif
