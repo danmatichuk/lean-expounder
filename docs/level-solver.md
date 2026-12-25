@@ -7,7 +7,7 @@ the name that its scripts use; its settings are called `MLCHECK_...`, except tho
 | | |
 |---|---|
 | `solver/src/` | the program |
-| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), what is taken from an earlier round (`reuse.py`), tests (`test_small.sh`, `test_levels.sh`, `test_reuse.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
+| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), modules solved at the same time (`parallel.py`), what is taken from an earlier round (`reuse.py`), tests (`test_small.sh`, `test_levels.sh`, `test_reuse.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
 | `solver/tools/` | reading the solver's listings (`MLCHECK_LUSES`, `MLCHECK_DEPS`, failing units) |
 | `shared/` | `ndjson.c`, `ndjson.h`: Lean's export and level files, for both programs. `solver/src/expounder.h` stands for the expounder's header there |
 
@@ -33,9 +33,10 @@ correction in one may be needed in the other. Functions: in both, and of these w
 | `main.c` | `main.c` | 5, 3 the same | settings, lists |
 | `mlc.h` | `expounder.h` | | the main header |
 
-`cert.c`, `certidx.c` (mlcheck's certificates) and `memsites.c` are only the solver's.
+`cert.c`, `certidx.c` (mlcheck's certificates), `state.c` (states of modules for the workers of a parallel run), `prof.c` and `memsites.c` are only the solver's.
 
 ## Future work
 
-- Profile and speed up the slow modules: about 3,565 to 3,930 of round h7u took 36 minutes (a full solve: about 95).
-- Solve independent modules in parallel.
+- The longest chain of modules that need each other (7 minutes) bounds a round. Most of it is in a few modules: `Mathlib.RepresentationTheory.Homological.Resolution`
+  (96 s), `OAI.NumberTheory.Transcendence.Arith.Adele.Ray` (91 s), `...CFT.Lower` and `Mathlib.RingTheory.Smooth.Kaehler` (42 s each). The time there goes into
+  substitution and the lookup of terms, not into the levels: `PROF=1 bash solver/src/build.sh`, `MLCHECK_PROF=<file>`, `solver/tools/prof.py`.

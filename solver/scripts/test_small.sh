@@ -1,7 +1,7 @@
 #!/bin/bash
 # test_small.sh: rounds on the small proof of small_export.py, in a folder of its own. EXPOUNDER, SOLVER as in level_round.sh. R=<folder>: a
 # round's conf.sh, else the settings below. t1 solves all modules (one of them added, from New.impl.sexp), t2 to t5 only one and take the
-# others from t1's level file, t6 has the added modules' files in changed/ in place of a level file of the input, t7 and t8 must stop. Every declaration must be solved, and be the same in all; the export with each level file must check.
+# others from t1's level file, t6 has the added modules' files in changed/ in place of a level file of the input and solves in one process, t7 and t8 must stop. Every declaration must be solved, and be the same in all; the export with each level file must check.
 here="$(cd "$(dirname "$0")" && pwd)"; X=${EXPOUNDER:?}; : ${SOLVER:?}; [ -z "$R" ] || R="$(cd "$R" && pwd)"; cmp="python -I ${COMPARE:-$(dirname "$X")/tools/compare_hashes.py}"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; cd "$t" || exit 1; bad=0; no() { echo "FAILED: $*"; bad=1; }
 python "$here/small_export.py" . || exit 1; cp "$here/same.txt" "$here/nothm.txt" .
@@ -19,7 +19,7 @@ for x in 't2 C' 't3 B' 't4 New.impl' 't5 A'; do set -- $x; cp r_t1/order.txt r_t
 echo C > c.mods; for x in t7 t8; do cp r_t1/order.txt r_t1/need.txt r_$x/; done; grep -v '"module": *"New.impl"' t1.levels.ndjson > lost.levels.ndjson; cp t1.left.txt lost.left.txt; cp t1.levels.ndjson nolist.levels.ndjson
 INPUT=$W/t1.input.levels.ndjson bash "$here/level_round.sh" t7 x.ndjson c.mods $W/lost.levels.ndjson > t7.txt 2>&1 && no "t7: New.impl is missing and the round went on"; grep -q '^1 added modules are neither.*: New.impl$' t7.txt || { no "t7:"; tail -3 t7.txt; }
 INPUT=$W/t1.input.levels.ndjson bash "$here/level_round.sh" t8 x.ndjson c.mods $W/nolist.levels.ndjson > t8.txt 2>&1 && no "t8: no list of what was left out and the round went on"; grep -q '^1 added modules are neither.*: Extra.impl$' t8.txt || { no "t8:"; tail -3 t8.txt; }
-mkdir r_t6/changed; cp in/New.impl.sexp in/Extra.impl.sexp in/C.impl.sexp r_t6/changed/; cp r_t1/order.txt r_t1/need.txt r_t6/; ALL=1 bash "$here/level_round.sh" t6 x.ndjson > t6.txt 2>&1 || { tail -5 t6.txt; no "round t6"; }
+mkdir r_t6/changed; cp in/New.impl.sexp in/Extra.impl.sexp in/C.impl.sexp r_t6/changed/; cp r_t1/order.txt r_t1/need.txt r_t6/; ALL=1 WORKERS=1 bash "$here/level_round.sh" t6 x.ndjson > t6.txt 2>&1 || { tail -5 t6.txt; no "round t6"; }
 for x in t1 t2 t3 t4 t5 t6; do
   [ -s $x.solved.hash ] || { no "$x: no level file"; continue; }
   grep -q '^F\|^T' $x.tsv $x.check.tsv && { no "$x: declarations fail"; grep -h '^[FT]' $x.tsv $x.check.tsv | cut -f1-5 | cut -c1-250; }

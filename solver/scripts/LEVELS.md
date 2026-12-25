@@ -32,6 +32,22 @@ An added module of the input in which nothing is needed is not in the level file
 modules from that level file skips them and says how many. An added module that is missing for another reason stops it. For a round made
 before there was such a list, `left.py N proof.ndjson` in its folder makes it.
 
+## Modules solved at the same time
+
+`level_round.sh` solves 8 modules at a time; `WORKERS=<number>` sets another number, `WORKERS=1` is one process that takes one module after
+the other. `parallel.py` starts the processes (`mlcheck --worker`) and gives each a module as soon as all that it uses are solved, those with
+the longest chain of others waiting for them first; how long a module takes it knows from the earlier rounds' `.tsv` files in the folder.
+What a module uses comes from `expounder --modules`, as for the next section. A process that needs a module solved by another one loads its
+state: the declarations as they were in that process, with the solved heights and without proofs (`state.c`; `states_N/`, removed at the
+end). Nothing is checked again for that. What it has of later modules is hidden from it, so that each module is solved with what it would have in one
+process. `N.out` and `N.tsv` are in the order of the list as before; `N.workers.txt` says when each module was solved, and by which process.
+
+The whole proof (h7u's 4,870 modules, on machine B, an i9-14900KF) takes 7 minutes with 8 processes, all levels as in round h7u. Together they
+solve for 42 minutes. The longest chain of modules that need each other takes 426 s, so more than 8 processes gain nothing; estimated for 4:
+11 minutes. The 8 have up to 15 GB of memory together, one of them up to 5.
+
+A process that stops ends the round. `HEAP` is the limit of each process, not of all together.
+
 ## Modules taken from an earlier round
 
 A round that ends writes `N.reuse.json`: the settings, the programs, and a key for each module. The next one (`reuse.py`) takes the
