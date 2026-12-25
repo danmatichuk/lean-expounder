@@ -366,6 +366,16 @@ Spine spine(Term *t) {
 }
 Term *headOf(Term *t) { while (t->kind == K_APP) t = t->u.c.a; return t; }
 
+/* After each declaration nothing is left of what was found out while it was solved (tc_unitEnd): which terms and types would stay depends on the
+   modules that the process has solved before. MLCHECK_RL_FORGET=0: they stay until the module's end. Here the nodes that stay and have a type */
+bool rl_forget = false;
+static Term **t_typed = NULL; static size_t t_ntyped = 0, t_captyped = 0;
+void noteTyped(Term *t) {
+  if (!rl_forget || !t->ty) return;
+  if (t_ntyped == t_captyped) { t_captyped = t_captyped ? 2 * t_captyped : 1 << 16; t_typed = xrealloc(t_typed, t_captyped * sizeof(Term *)); }
+  t_typed[t_ntyped++] = t;
+}
+void forgetTyped(void) { for (size_t i = 0; i < t_ntyped; i++) t_typed[i]->ty = NULL; t_ntyped = 0; }
 /* into the permanent table, with what it refers to; a type kept only if it is permanent */
 void promote(Term *t) {
   if (isPerm(t)) return;
@@ -380,6 +390,7 @@ void promote(Term *t) {
     t->fvs = r ? r : fvs_up(t->fvs, 2);
   }
   if (t->ty && !isPerm(t->ty)) t->ty = NULL;
+  noteTyped(t);
 }
 /* into the generation of the environment caches */
 void promoteEnv(Term *t) {
@@ -395,6 +406,7 @@ void promoteEnv(Term *t) {
     t->fvs = r ? r : fvs_up(t->fvs, 1);
   }
   if (t->ty && !isEnv(t->ty)) t->ty = NULL;
+  noteTyped(t);
 }
 
 void term_init(void) {

@@ -4,8 +4,9 @@
 # KEYS: what the modules use, from "expounder --modules", with the names in LIST (P#module, or <module>.sexp). TIMES: the MLCHECK_OUT of an
 # earlier round, else all of them in this folder: which modules take long, so that the longest chain is started first; without any the number of
 # modules in the chain counts.
+# SEED: a number; of the modules that are ready any one is started, by chance, to test that the order does not count.
 # STATES: a new folder for the states, removed at the end (a few GB for the whole proof). LOG: when each module was solved, and by which worker.
-import bisect,glob,os,re,shutil,subprocess,sys,threading,time
+import bisect,glob,os,random,re,shutil,subprocess,sys,threading,time
 def closure(order,uses,every,rules):
     """what each module uses, directly, among the earlier ones: [names in order]; and all of it as a set of bits. rules: module of a recursor -> modules
     with its equations; they count for whoever uses the recursor"""
@@ -60,7 +61,8 @@ def main():
     cost=[.02 if g else c for g,c in zip(given,cost)]; chain=[0.0]*n
     for i in range(n-1,-1,-1): chain[i]=cost[i]+max((chain[j] for j in users[i]),default=0)
     ready=sorted((-chain[i],i) for i in todo if not left[i]); lock=threading.Condition(); done=0; stop=None; text=[None]*n; when=[None]*n; procs=[]; rest=[None]*W
-    os.makedirs(D)
+    os.makedirs(D); by=random.Random(E['SEED']) if E.get('SEED') else None
+    if by: print('any module that is ready is started, seed',E['SEED'])
     def fail(why):
         nonlocal stop
         with lock:
@@ -80,7 +82,7 @@ def main():
             with lock:
                 while not ready and stop is None and done<len(todo): lock.wait()
                 if stop is not None or done==len(todo): break
-                i=ready.pop(0)[1]
+                i=ready.pop(by.randrange(len(ready)) if by else 0)[1]
             s=now(); need=closed[name[i]]&~has&~(1<<i); job=''.join('%d\tstate\t%s/%d\n'%(j+1,D,j+1) for j in bits(need))+'%d\t%s/%d\t%s\n'%(i+1,D,i+1,lines[i])
             try: p.stdin.write(job.encode()); p.stdin.flush()
             except OSError: pass

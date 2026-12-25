@@ -190,6 +190,10 @@ void clearEnvCaches(void) {
   im_clear(&ufE); im_clear(&ufC);
   clearEnvGen();
 }
+void tc_unitEnd(void) {   /* MLCHECK_RL_FORGET, see term.c */
+  if (!rl_forget) return;
+  clearCaches(); im_clear(&whnfE); im_clear(&whnfCoreE); im_clear(&defeqE); im_clear(&unfoldE); km_clear(&instE); im_clear(&ufE); forgetTyped();
+}
 uint64_t envEntries(void) { return whnfE.cnt + whnfCoreE.cnt + defeqE.cnt + unfoldE.cnt + instE.cnt + ufE.cnt; }
 
 static uint32_t repE(uint32_t x) { uint64_t p; while (im_find(&ufE, x, &p)) x = (uint32_t)p; return x; }
@@ -348,7 +352,7 @@ static void placeTy(Term *r, Term *u) {
   }
   if (!isEnv(r)) r->ty = u;
   else if (cfg.inProof && u->gen < r->gen) im_insert(&tyTmp, r->id, (uint64_t)(uintptr_t)u);
-  else { promoteEnv(u); r->ty = u; }
+  else { promoteEnv(u); r->ty = u; noteTyped(r); }
 }
 static void tyCert(Term *t, Term *u);
 /* r was reached from t by reduction: a known type of t is passed on */
@@ -1636,6 +1640,7 @@ static bool cumIrr(CDecl *d, int i) {
   if (d->kind == C_REC && d->k && (i < d->np + d->nmot || (i >= d->np + d->nmot + d->nmin && i <= d->np + d->nmot + d->nmin + d->ni))) return true;   /* Eq.rec: its minor premise */
   if (d->kind == C_REC) return i >= d->np && i < d->np + d->nmot;
   if (d->kind == C_QUOT) return d->quot == 2 && (i == 2 || i == 4);
+  cumCompute(d);   /* asked for here: else the answer would depend on what was checked before */
   return d->cumState == 2 && d->irr && i < d->nirr && d->irr[i];
 }
 /* the type of a variable that only takes values of both levels' types: a sort at its end is let through */

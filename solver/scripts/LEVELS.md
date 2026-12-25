@@ -43,8 +43,9 @@ state: the declarations as they were in that process, with the solved heights an
 end). Nothing is checked again for that. What it has of later modules is hidden from it, so that each module is solved with what it would have in one
 process. `N.out` and `N.tsv` are in the order of the list as before; `N.workers.txt` says when each module was solved, and by which process.
 
-The level file is the same to the byte for any number of processes and any order in which modules finish. The solver's caches would hold what comes
-from the modules that a process has solved before, so each module starts with empty ones. The `.sexp` files in `exp_N/` can number their expressions
+The level file is the same to the byte for any number of processes and any order in which modules finish. What a process has found out while it
+solved a declaration (reductions, equal terms, types of terms) is dropped when it is done, and what is found out about a declaration depends on that
+declaration only. `SEED=<number>` starts the modules that are ready in a random order, to test this. The `.sexp` files in `exp_N/` can number their expressions
 otherwise; what they say is the same. What can still differ, with one process too, is a declaration that a limit of time stops on a busy computer:
 it is in `N.unsolved.txt`, and the next round solves it again.
 

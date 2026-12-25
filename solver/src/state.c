@@ -10,7 +10,10 @@ bool st_on = false;
 static int *added = NULL; static int nadded = 0, capadded = 0;   /* the names declared by the current module, in order */
 static int *ruled = NULL; static int nruled = 0, capruled = 0;   /* its equations that are rules (tc_addEqRule) */
 static void push(int **v, int *n, int *cap, int x) { if (*n == *cap) { *cap = *cap ? 2 * *cap : 256; *v = xrealloc(*v, *cap * sizeof(int)); } (*v)[(*n)++] = x; }
-void st_added(int c) { if (st_on) push(&added, &nadded, &capadded, c); }
+void st_added(int c) { push(&added, &nadded, &capadded, c); }
+void st_module(void) { nadded = 0; }   /* a module begins */
+/* What is found out about types that name each other can depend on which one is asked first: at the end of their module, always in its order */
+void st_facts(void) { for (int k = 0; k < nadded; k++) { CDecl *d = lookup(added[k]); if (d && (d->kind == C_IND || d->kind == C_REC)) { tc_monoTy(d); ld_facts(d); } } }
 void st_ruled(int c) { if (st_on) push(&ruled, &nruled, &capruled, c); }
 void st_begin(int at) { st_on = true; g_modAt = at; nadded = nruled = 0; tc_rulesAt(at); }
 
@@ -58,7 +61,7 @@ static void declOut(int c, CDecl *d) {
   w(&bd, d->kind == C_CTOR ? nameOf(d->ind) : -1); w(&bd, d->nf); w(&bd, d->nmot); w(&bd, d->nmin); w(&bd, d->k); w(&bd, nameOf(d->recInd)); w(&bd, d->quot);
   w(&bd, d->nrules); for (int k = 0; k < d->nrules; k++) { int r = termOf(d->rules[k].rhs); w(&bd, nameOf(d->rules[k].ctor)); w(&bd, d->rules[k].nf); w(&bd, r); }
   w(&bd, d->bump); w(&bd, d->nseeds); w(&bd, d->rlArity);
-  /* what was found out about it already: made before its own height parameters were added, it differs from what would be found now */
+  /* what was found out about it already */
   bytes(d->meets, d->nmeets); bytes(d->plain, d->nlps); bytes(d->sortLike, d->nlps);
   int cs = d->cumState == 2 ? 2 : 0, ms = d->monoState == 2 ? 2 : 0;
   w(&bd, cs); w(&bd, d->cumN); w(&bd, d->cumArity); w(&bd, d->nirr); w(&bd, ms);

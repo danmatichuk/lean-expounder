@@ -268,6 +268,7 @@ uint32_t nodeCounter(void);
 void renumberPerm(void);
 void clearEnvGen(void);
 void dropTypes(void);
+extern bool rl_forget; void noteTyped(Term *t); void forgetTyped(void); void tc_unitEnd(void);
 uint64_t envGenCount(void);
 uint64_t tempCount(void);
 uint64_t permCount(void);
@@ -308,7 +309,7 @@ void addDecl(int c, CDecl *d);
 extern IMap tc_classes;
 /* state.c: a worker of a parallel run */
 extern int g_modAt; extern bool st_on;
-void st_begin(int at); void st_added(int c); void st_ruled(int c);
+void st_begin(int at); void st_module(void); void st_facts(void); void ld_facts(CDecl *d); bool tc_monoTy(CDecl *d); void st_added(int c); void st_ruled(int c);
 void st_write(const char *path); void st_read(const char *path);
 void tc_rulesAt(int at);
 extern const int abbrevHeight;

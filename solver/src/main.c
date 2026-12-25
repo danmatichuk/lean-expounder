@@ -52,6 +52,7 @@ int main(int argc, char **argv) {
   mkSort(lv_zero);   /* node 0, as Cert.dummy in the SML version */
   rl_on = getenv("MLCHECK_RELEVEL") != NULL;
   if (rl_on) cfg.keepTerms = false;   /* relevelling drops and recycles the nodes of a unit */
+  rl_forget = rl_on && strcmp(envs("MLCHECK_RL_FORGET", "1"), "0") != 0;
   { extern bool g_free_dropped; g_free_dropped = getenv("MLCHECK_FREE_DROPPED") ? strcmp(getenv("MLCHECK_FREE_DROPPED"), "0") != 0 : rl_on; rl_recycle = rl_on && g_free_dropped && !getenv("MLCHECK_RL_NORECYCLE"); }
   const char *classes = getenv("MLCHECK_CLASSES");
   if (classes) {

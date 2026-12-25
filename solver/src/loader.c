@@ -286,6 +286,7 @@ static const uint8_t *sortLikeOf(CDecl *d) {
   im_free(&seen);
   return d->sortLike;
 }
+void ld_facts(CDecl *d) { sortLikeOf(d); }
 /* ---- monomorphic mode ---- */
 typedef struct { int n, k; int *vals; } MonoInst;      /* n instances of k levels each */
 typedef struct { int nlps; bool recLarge; int arity; } MonoInfo;   /* arity: binders + 1 of an instance's type, 0 if none is declared yet */
@@ -1392,7 +1393,7 @@ static void rl_close(void) {
       for (int k = 0; k < d->nlps; k++) nl[k] = d->lps[k];
       int q = d->nlps; for (int k = 0; k < ns; k++) if ((mask[i] >> k) & 1) nl[q++] = seeds[k];
       if (d->sortLike) { uint8_t *x = palloc(d->nlps + nm); memset(x, 0, d->nlps + nm); memcpy(x, d->sortLike, d->nlps); d->sortLike = x; }
-      if (d->plain) { uint8_t *x = palloc(d->nlps + nm); memset(x, 0, d->nlps + nm); memcpy(x, d->plain, d->nlps); d->plain = x; }
+      d->plain = NULL;
       d->lps = nl; d->nlps += nm; d->nseeds = nm;
     }
     g_padConsts = nrlAdded > 1;
@@ -1420,8 +1421,11 @@ static void rl_close(void) {
   certFlush(!bad && !certBad);   /* a proof whose heights fail has no certificate, though its statement stands */
   expFlush(!bad);
   g_padConsts = false;
+  /* what was found out about them before they had their heights and height parameters is found again when it is asked for: it must
+     depend on the declaration only, not on when it is asked, and be the same in a round that has the declaration from a level file */
+  for (int i = 0; i < nrlAdded; i++) rlAdded[i]->cumState = rlAdded[i]->monoState = 0;
   nrlAdded = 0; rlGroup = false; rlStmtMark = -1;
-  rl_drop();
+  rl_drop(); tc_unitEnd();
   { extern void cert_unitEnd(bool); cert_unitEnd(bad || certBad); }
   rl_begin();
 }
@@ -2640,7 +2644,7 @@ void load_module(const char *path, const char *modName) {
   if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); initDone = true; }
   bool nd = nd_isPath(path); char *buf = NULL; size_t rd = 0;
   /* what the caches and the kept types hold comes from the modules solved before, others in each worker of a parallel run: every module starts without them */
-  if (rl_on) { clearEnvCaches(); clearTemp(); clearCaches(); dropTypes(); }
+  if (rl_on) { clearEnvCaches(); clearTemp(); clearCaches(); dropTypes(); st_module(); }
   if (!nd) {
   FILE *in = fopen(path, "rb");
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
@@ -2743,6 +2747,7 @@ void load_module(const char *path, const char *modName) {
   }
   rlFile = f; rl_close();
   if (rl_on && readyHead < nready) { drain(f, modName); rlFile = f; rl_close(); }
+  if (rl_on) st_facts();
   if (expOut) { printf("  relevelled export: %ld declarations written, %ld left out\n", expWritten, expSkipped); for (int k = 0; k < nleft; k++) printf("  left out: %s\n", name_str(leftName[k])); nleft = 0; expFileClose(); }
   if (rl_on && rl_nunknowns() == 0) {   /* the ids once more, in a run with exports (maybeClear does not come to it) */
     static long at = -1; if (at < 0) { const char *e = getenv("MLCHECK_RENUMBER_AT"); at = e ? atol(e) : 2000; }

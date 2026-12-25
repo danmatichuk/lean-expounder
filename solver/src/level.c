@@ -358,6 +358,7 @@ static IMap applyMemo; static Level **solLevel = NULL;
 /* unknowns of earlier units stay in terms that the caches keep: they stand for their solutions */
 static Level **frozen = NULL; static long nfrozen = 0, capfrozen = 0; static long curBase = 0;
 
+static Level **atoms = NULL; static int natoms = 0, capatoms = 0; static IMap atomIdx; static bool atomInit = false;   /* see atomOf */
 static long *lastCon = NULL; static int capLastCon = 0; static long curCon = -1;
 int rl_nunknowns(void) { return nunk; }
 long rl_nconstraints(void) { return ncons; }
@@ -375,6 +376,7 @@ void rl_begin(void) {
   for (int i = 0; i < nunk; i++) { free(sol[i].v); sol[i].v = NULL; sol[i].n = sol[i].cap = 0; }
   for (int i = 0; i < capLastCon; i++) lastCon[i] = -1;
   nunk = 0; ncons = 0; rlFloor = 0;
+  if (atomInit) im_clear(&atomIdx); natoms = 0;   /* the depth counts for new atoms (rl_fix): not those of earlier units */
   free(seedOf); seedOf = NULL; nseedOf = 0;
   free(solLevel); solLevel = NULL;
 }
@@ -413,7 +415,6 @@ void rl_log(int kind, Level *l, Level *r) {
 
 /* a term of a normal form: a parameter (p >= 0), the constant (p = -1), or an atom (p <= -2): an
    imax whose second part can be zero, kept as it is so that it vanishes where Lean's does */
-static Level **atoms = NULL; static int natoms = 0, capatoms = 0; static IMap atomIdx; static bool atomInit = false;
 /* nesting of atoms: a cycle through imax(?x, l) nests them without raising any numeral */
 static int *atomDepth = NULL; static int atomDeepest = 0;
 static int atomOf(Level *l, int depth) {
