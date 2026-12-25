@@ -28,7 +28,8 @@ A round ends with the declarations that it could not solve, by name and with the
 The level file does not have them, so a reader sees them as Lean has them. A unit whose level constraints fail counts as "ok" in the
 solver's TOTAL, but is in this list. Declarations that `need.txt` does not name are not tried, and not listed (inductive types are).
 
-An added module of the input in which nothing is needed is not in the level file. `N.left.txt` names these, and a round that takes
+An added module of the input in which nothing is needed is not in the level file, nor one whose declarations all name a constant that is not
+there (two in h7u; no other module could use them in a round that solves all). `N.left.txt` names these, and a round that takes
 modules from that level file skips them and says how many. An added module that is missing for another reason stops it. For a round made
 before there was such a list, `left.py N proof.ndjson` in its folder makes it.
 
@@ -41,6 +42,15 @@ What a module uses comes from `expounder --modules`, as for the next section. A 
 state: the declarations as they were in that process, with the solved heights and without proofs (`state.c`; `states_N/`, removed at the
 end). Nothing is checked again for that. What it has of later modules is hidden from it, so that each module is solved with what it would have in one
 process. `N.out` and `N.tsv` are in the order of the list as before; `N.workers.txt` says when each module was solved, and by which process.
+
+The level file is the same to the byte for any number of processes and any order in which modules finish. The solver's caches would hold what comes
+from the modules that a process has solved before, so each module starts with empty ones. The `.sexp` files in `exp_N/` can number their expressions
+otherwise; what they say is the same. What can still differ, with one process too, is a declaration that a limit of time stops on a busy computer:
+it is in `N.unsolved.txt`, and the next round solves it again.
+
+The levels can depend on how the input is written: the solver gives an expression its levels once for each time it is written, so one that a `.sexp`
+file writes twice can get two, and Lean's export, which writes it once, one. In the whole proof this changes one theorem, `rank_le_one_iff`, against
+h7u: `fun c => c ≤ 1` on cardinals, twice in h7u's input. Its statement has the same levels, and its proof checks with either.
 
 The whole proof (h7u's 4,870 modules, on machine B, an i9-14900KF) takes 7 minutes with 8 processes, all levels as in round h7u. Together they
 solve for 42 minutes. The longest chain of modules that need each other takes 426 s, so more than 8 processes gain nothing; estimated for 4:
@@ -77,8 +87,7 @@ At the end the round compares: what was taken must have the hashes that it had, 
 unsolved declaration. If not, it says `REUSE FAILED` and stops; then `ALL=1` is the way. A round with `modules.txt` or `PASS`, or
 during which a setting, list, program or input changed, writes no `N.reuse.json`.
 
-What this does not see: the solver could in principle depend on the modules it has solved before in the same run, by its caches. The
-tests have not shown any such difference.
+The number of processes (`WORKERS`) does not count, as the levels do not depend on it: another number solves nothing again.
 
 `test_reuse.sh` changes one thing at a time on the small proof, and compares each round with one that solves everything.
 

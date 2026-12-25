@@ -38,6 +38,8 @@ try() {
 }
 round t0 || exit 1
 try e1 '' 'nothing changed'
+# the number of processes: nothing is solved again for it, and a level file is the same to the byte
+WORKERS=1 try w1 '' 'one process, t0 had 8'; WORKERS=1 ALL=1 round w1a; WORKERS=2 ALL=1 round w2a; for x in w1a w2a; do cmp -s t0.levels.ndjson $x.levels.ndjson || no "$x: another level file than t0's"; done
 edit in/C.impl.sexp useX same; try m1 'C' 'a module that no other uses'; back
 edit in/B.sexp getX same; try m2 'B C' 'a module that another uses'; back
 edit in/A.sexp Two same; try m3 'A B New.impl Extra.impl C' 'a module that all use'; back
