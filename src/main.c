@@ -50,7 +50,7 @@ extern void sample_start(void) __attribute__((weak));
 extern void sample_module(const char *m) __attribute__((weak));
 
 /* a module's end: its line, its results to the results file */
-static FILE *outS; static long tot[5]; static int doneCount = 0, unread = 0;
+static FILE *outS; static long tot[5]; static int doneCount = 0, unread = 0; static bool stopped = false;
 static void finishModule(const char *m, double dt) {
   long ok = 0, fl = 0, to = 0, tr = 0, np = 0;
   for (int k = 0; k < g_nresults; k++) switch (g_results[k].kind) {
@@ -190,7 +190,7 @@ int main(int argc, char **argv) {
   if (nd_isPath(list)) addLines(list);
   else {
   lf = fopen(list, "rb");
-  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return check || getenv("EXPOUND_LEVELS_OUT") ? 2 : 0; }
+  if (!lf) { printf("uncaught exception: cannot read %s\n", list); return check || getenv("EXPOUND_LEVELS_OUT") || getenv("EXPOUND_STOP_UNREAD") ? 2 : 0; }
   while (fgets(buf, sizeof buf, lf)) {
     size_t k = 0; char clean[8192];
     for (char *p = buf; *p; p++) if (*p != '\n' && *p != '\r') clean[k++] = *p;
@@ -208,7 +208,7 @@ int main(int argc, char **argv) {
   try_pop(&hl);
   } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 2; }
   outS = fopen(outPath, "w");
-  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return check || getenv("EXPOUND_LEVELS_OUT") ? 2 : 0; }
+  if (!outS) { printf("uncaught exception: cannot write %s\n", outPath); return check || getenv("EXPOUND_LEVELS_OUT") || getenv("EXPOUND_STOP_UNREAD") ? 2 : 0; }
   extern bool hash_close(bool); extern void hash_left(const char *, const char *); bool written = true;
   double t0 = now_sec();
   const char *budgetS = getenv("EXPOUND_BUDGET");
@@ -305,6 +305,7 @@ int main(int argc, char **argv) {
         else if (g_ex == EX_FAIL + 100) printf("  module %s: cannot read\n", m);
         else rethrow();
         hash_left(m, g_exmsg ? g_exmsg : "cannot read");
+        if (getenv("EXPOUND_STOP_UNREAD")) { stopped = true; char s[4200]; snprintf(s, sizeof s, "stopped at the first module that cannot be read: %s", path); raise_fail(s); }
       }
       if (!trust) hash_left(m, "its line in the list does not begin with \"trusted\"");
       double dt = now_sec() - t1;
@@ -337,5 +338,5 @@ int main(int argc, char **argv) {
     written = hash_close(false);
   }
   fflush(stdout);
-  return !written ? 2 : !check ? 0 : tot[1] ? 1 : tot[2] || tot[4] || unread || doneCount < nl ? 2 : 0;
+  return !written || stopped ? 2 : !check ? 0 : tot[1] ? 1 : tot[2] || tot[4] || unread || doneCount < nl ? 2 : 0;
 }

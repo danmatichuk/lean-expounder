@@ -126,6 +126,9 @@ Same meaning as in the Standard ML version (`docs/design.md` describes them unde
 `EXPOUND_CLASSES`, `EXPOUND_DERIVATION`, `EXPOUND_DERIVATION_BASE`, `EXPOUND_DERIVATION_REUSE` (in run.sh),
 `EXPOUND_BUDGET`, `EXPOUND_PROGRESS`.
 
+`EXPOUND_STOP_UNREAD=1` ends the run, with exit code 2, at the first module that cannot be read, is empty or is cut off.
+Without it such a module is reported, counts as having no declarations, and the run goes on.
+
 New in the C version:
 
 - `EXPOUND_STACK_MB` (default 1536): the recursion depth limit, checked as stack use. Going over it
