@@ -5,7 +5,7 @@
 # A module is reused if its key is the same: a hash of what it says and of the keys of all it uses (expounder --modules). The settings with the files
 # they name, the programs, levels.sh and the export must be the same, or nothing is reused. See LEVELS.md.
 import glob,hashlib,json,os,re,subprocess,sys
-sys.stdout.reconfigure(encoding='utf-8'); what,N,P,INPUT,NEED=sys.argv[1:6]; E=os.environ; here=os.path.dirname(os.path.abspath(__file__)).replace('\\','/'); FORMAT=1
+sys.stdout.reconfigure(encoding='utf-8'); what,N,P,INPUT,NEED=sys.argv[1:6]; E=os.environ; here=os.path.dirname(os.path.abspath(__file__)).replace('\\','/'); FORMAT=2
 rd=lambda f:[l.rstrip('\r\n') for l in open(f,encoding='utf-8',errors='replace')]
 def wr(f,ls): open(f,'w',encoding='utf-8',newline='\n').write(''.join(l+'\n' for l in ls))
 def sha(f):
@@ -29,9 +29,10 @@ def settings():
     s['levels.sh']=sha(here+'/levels.sh'); s['the solver']=program(E['SOLVER']); s['the expounder']=program(E['EXPOUNDER'])
     return s
 stat=lambda:[[os.stat(f).st_size,os.stat(f).st_mtime_ns] if f and os.path.exists(f) else None for f in (P,INPUT,NEED)]
+def leftout(T): return {m for m in rd(T+'.left.txt') if m}   # added modules that T's level file does not have, as nothing in them is needed
 def moved(T,old,order,mods):
     """T's level file, for the modules to reuse, against the export of now; None: it could not be made"""
-    O=N+'.moved.levels.ndjson'; wr(N+'.moved.from',[old['proof']+'#'+m for m in order if m not in mods])
+    O=N+'.moved.levels.ndjson'; gone=leftout(T); wr(N+'.moved.left.txt',sorted(gone)); wr(N+'.moved.from',[old['proof']+'#'+m for m in order if m not in mods and m not in gone])
     e={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_')) and k not in ('PASS','PLAIN')}; e.update(EXPOUND_LEVELS=os.path.abspath(T+'.levels.ndjson'),EXPOUND_LEVELS_MOVE='1')
     r=subprocess.run([E.get('BASHEXE') or 'bash',here+'/levels.sh',N+'.moved.from',P,O],env=e,stdout=open(N+'.moved.log','wb'),stderr=subprocess.STDOUT)
     return os.path.abspath(O).replace('\\','/') if r.returncode==0 and os.path.isfile(O) else None
@@ -110,9 +111,9 @@ if what=='choose':
         S=moved(T,old,order,reason)
         if not S: why=['the levels of round %s could not be moved to this export, see %s.moved.log and %s.moved.levels.log'%(T,N,N)]; best=None
     if best and len(best[1])<len(order):
-        S=S or os.path.abspath(T+'.levels.ndjson').replace('\\','/'); now['from']=os.path.abspath(T); mods=set(best[1])
+        S=S or os.path.abspath(T+'.levels.ndjson').replace('\\','/'); now['from']=os.path.abspath(T); mods=set(best[1]); gone=leftout(T)
         for f,g in ((N+'.list',lambda m:'given '+P+'#'+m),(N+'.out.list',lambda m:P+'#'+m)):
-            ls=rd(f); assert len(ls)==len(order); wr(f,[l if m in mods else g(m) for m,l in zip(order,ls)])
+            ls=rd(f); assert len(ls)==len(order); wr(f,[l if m in mods else g(m) for m,l in zip(order,ls) if m in mods or m not in gone])
         now['check']=[m for m in order if reason.get(m,' ')[0]=='fail']; wr(N+'.earlier',[S]); count={}
         for m in order:
             if m in reason: count.setdefault(reason[m][0],[]).append(m)
@@ -144,5 +145,5 @@ else:
         if bad: print('REUSE FAILED: with the same input these came out otherwise than in %s: %s. Do not use %s.levels.ndjson; run the round again with ALL=1'%(T,names(sorted(bad)),N)); sys.exit(1)
     if now['pass']: print('no %s.reuse.json: PASS is set'%N); sys.exit(0)
     if settings()!=now['settings'] or stat()!=now['files']: print('no %s.reuse.json: a setting, a list, a program or the input changed while the round ran'%N); sys.exit(0)
-    now['results']={x:sha(N+x) for x in ('.levels.ndjson','.solved.hash','.unsolved.txt')}
+    now['results']={x:sha(N+x) for x in ('.levels.ndjson','.solved.hash','.unsolved.txt','.left.txt')}
     json.dump(now,open(N+'.reuse.json.part','w',encoding='utf-8')); os.replace(N+'.reuse.json.part',N+'.reuse.json')

@@ -28,6 +28,10 @@ A round ends with the declarations that it could not solve, by name and with the
 The level file does not have them, so a reader sees them as Lean has them. A unit whose level constraints fail counts as "ok" in the
 solver's TOTAL, but is in this list. Declarations that `need.txt` does not name are not tried, and not listed (inductive types are).
 
+An added module of the input in which nothing is needed is not in the level file. `N.left.txt` names these, and a round that takes
+modules from that level file skips them and says how many. An added module that is missing for another reason stops it. For a round made
+before there was such a list, `left.py N proof.ndjson` in its folder makes it.
+
 ## Modules taken from an earlier round
 
 A round that ends writes `N.reuse.json`: the settings, the programs, and a key for each module. The next one (`reuse.py`) takes the

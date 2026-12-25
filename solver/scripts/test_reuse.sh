@@ -32,7 +32,7 @@ try() {
   EARLIER=${E:-t0.levels.ndjson} round $1 && ALL=1 round $1full || return
   got=$(tr '\n' ' ' < $1.mods); [ "$got" = "$2${2:+ }" ] || no "$1: solved again: $got, not $2"
   s=$($cmp $1full.solved.hash $1.solved.hash | grep '^old'); case $s in *" 0 different, 0 only in new, 0 only in old"*) ;; *) no "$1: not as a full round: $s";; esac
-  [ $(wc -l < $1full.mods) = 4 ] || no "$1: ALL=1 did not solve everything"; diff $1full.unsolved.txt $1.unsolved.txt > /dev/null || no "$1: others are unsolved than in a full round"
+  [ $(wc -l < $1full.mods) = 5 ] || no "$1: ALL=1 did not solve everything"; diff $1full.unsolved.txt $1.unsolved.txt > /dev/null || no "$1: others are unsolved than in a full round"
   diff <(cut -f1,3 $1full.check.tsv | sort) <(cut -f1,3 $1.check.tsv | sort) > /dev/null || no "$1: the check differs"
   echo "$1, $3: $(grep REUSED $1.txt); $(grep -A1 REUSED $1.txt | grep '^  ' | sed 's/^ *//'); ${s#*: }"
 }
@@ -40,14 +40,15 @@ round t0 || exit 1
 try e1 '' 'nothing changed'
 edit in/C.impl.sexp useX same; try m1 'C' 'a module that no other uses'; back
 edit in/B.sexp getX same; try m2 'B C' 'a module that another uses'; back
-edit in/A.sexp Two same; try m3 'A B New.impl C' 'a module that all use'; back
-sed -i 's/ MLCHECK_RL_POLYDEF=OAI\.//' r/conf.sh; try s1 'A B New.impl C' 'a setting'; back
-echo 'getX' >> same.txt; try l1 'A B New.impl C' 'same.txt'; back
-echo 'getX' >> nothm.txt; try l2 'A B New.impl C' 'nothm.txt'; back
-echo '# ' >> r/lift.txt; try l3 'A B New.impl C' 'lift.txt'; back
+edit in/A.sexp Two same; try m3 'A B New.impl Extra.impl C' 'a module that all use'; back
+sed -i 's/ MLCHECK_RL_POLYDEF=OAI\.//' r/conf.sh; try s1 'A B New.impl Extra.impl C' 'a setting'; back
+echo 'getX' >> same.txt; try l1 'A B New.impl Extra.impl C' 'same.txt'; back
+echo 'getX' >> nothm.txt; try l2 'A B New.impl Extra.impl C' 'nothm.txt'; back
+echo '# ' >> r/lift.txt; try l3 'A B New.impl Extra.impl C' 'lift.txt'; back
 sed -i '/^byX$/d' r/need.txt r/keep.txt; try n1 'C' 'the needed names'; back
-cp "$Y" solver2.exe; echo >> solver2.exe; SOLVER=$W/solver2.exe; try p1 'A B New.impl C' 'the solver'; back
-cp "$X" expounder2.exe; echo >> expounder2.exe; EXPOUNDER=$W/expounder2.exe; try p2 'A B New.impl C' 'the expounder'; back
+echo Extra.unused | tee -a r/need.txt >> r/keep.txt; try n2 'Extra.impl' 'a name needed in a module that was left out'; [ -s n2.left.txt ] && no "n2: Extra.impl is still left out"; back
+cp "$Y" solver2.exe; echo >> solver2.exe; SOLVER=$W/solver2.exe; try p1 'A B New.impl Extra.impl C' 'the solver'; back
+cp "$X" expounder2.exe; echo >> expounder2.exe; EXPOUNDER=$W/expounder2.exe; try p2 'A B New.impl Extra.impl C' 'the expounder'; back
 # u0 cannot solve the definition bad and the proof of getX. The level file has neither: where it is read, bad is there as Lean has it, and what
 # is right only by its value (useBad, new in u1) must be refused all the same; and getX stays usable by its statement, with the levels it was solved with
 edit in/B.sexp getX wrong; add in/B.sexp '(def "bad" () T T abbrev)'; try u0 'B C' 'declarations that fail'; grep -q '	bad	' u0.unsolved.txt && grep -q '	getX	' u0.unsolved.txt || no "u0: bad and getX should be unsolved"
@@ -56,11 +57,11 @@ E=u0.levels.ndjson try u2 'B C' 'the failures mended'
 # another export, with a longer proof in B and other numbers from there on: the levels of A and New are moved to it. And with the earlier export gone
 python "$here/small_export.py" new getX; D=new try x1 'B C' 'a new export'; grep -q 'which had another export' x1.txt || no "x1: not from t0"; cmp -s x.ndjson new/x.ndjson && no "x1: the same export"
 D=new E=x1.levels.ndjson try x2 '' 'a round after that'
-mv x.ndjson y; D=new try x3 'A B New.impl C' 'a new export, the earlier one gone'; mv y x.ndjson
+mv x.ndjson y; D=new try x3 'A B New.impl Extra.impl C' 'a new export, the earlier one gone'; mv y x.ndjson
 # with no EARLIER: the round with the most to take
-edit in/C.impl.sexp useX same; round a1 && { grep -q 'REUSED: 4 of 4 modules, from round m1' a1.txt || no "a1: $(grep REUSED a1.txt)"; }; back
+edit in/C.impl.sexp useX same; round a1 && { grep -q 'REUSED: 5 of 5 modules, from round m1' a1.txt || no "a1: $(grep REUSED a1.txt)"; }; back
 # results that are not as the earlier round left them, a round that has not ended, PASS: everything is solved
-cp t0.levels.ndjson keep; echo >> t0.levels.ndjson; try d1 'A B New.impl C' 'a damaged level file'; mv keep t0.levels.ndjson
-mv t0.reuse.json keep; try d2 'A B New.impl C' 'no record'; mv keep t0.reuse.json
-echo 'cp $1 $2' > pass.sh; PASS="bash pass.sh" EARLIER=t0.levels.ndjson round d3; [ "$(wc -l < d3.mods)" = 4 ] && [ ! -e d3.reuse.json ] || no "d3: reuse with PASS"
+cp t0.levels.ndjson keep; echo >> t0.levels.ndjson; try d1 'A B New.impl Extra.impl C' 'a damaged level file'; mv keep t0.levels.ndjson
+mv t0.reuse.json keep; try d2 'A B New.impl Extra.impl C' 'no record'; mv keep t0.reuse.json
+echo 'cp $1 $2' > pass.sh; PASS="bash pass.sh" EARLIER=t0.levels.ndjson round d3; [ "$(wc -l < d3.mods)" = 5 ] && [ ! -e d3.reuse.json ] || no "d3: reuse with PASS"
 [ $bad = 0 ] && echo ok; [ -z "$KEEP" ] || cp -r . "$KEEP"; exit $bad

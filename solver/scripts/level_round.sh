@@ -9,6 +9,7 @@
 # FROM=<list>: instead, all of an earlier round's input: its .sexp modules with Lean's levels, one a line, in checking order. What
 # they have otherwise than the export, or more, is N.input.levels.ndjson; r_N/order.txt is made, and r_N/need.txt cut down to the names
 # that they have or r_N/keep.txt names (the whole list is kept as need.all.txt).
+# Added modules in which nothing is needed are not in the level file: N.left.txt names them, and a round with that file as SOLVED skips them.
 # At the end, and in N.unsolved.txt: the declarations that could not be solved, which the level file leaves as Lean has them.
 here="$(cd "$(dirname "$0")" && pwd)"; N=${1:?which round}; P=${2:?export of Lean}; M=$3; S=$4; X=${EXPOUNDER:?the expounder program}; R=r_$N; W=$(pwd -W 2>/dev/null || pwd)
 [ ! -e exp_$N ] || { echo "exp_$N is there already: this round was run before"; exit 1; }; [ -z "$M" ] || [ -e "$S" ] || { echo "no level file with the other modules' levels"; exit 1; }
@@ -35,9 +36,9 @@ Y
   fi
   NEED=$W/$R/need.txt
 fi
-python - "$N" "$P" "$M" <<'Y' || exit 1
-import os,re,sys
-N,P,M=sys.argv[1:]; mods=[l[7:].strip() for l in open(P[:-7]+'.modules',encoding='utf-8') if l.startswith('module ')]; W=os.getcwd().replace('\\','/')
+python - "$N" "$P" "$M" "$S" <<'Y' || exit 1
+import json,os,re,sys
+N,P,M,S=sys.argv[1:]; mods=[l[7:].strip() for l in open(P[:-7]+'.modules',encoding='utf-8') if l.startswith('module ')]; W=os.getcwd().replace('\\','/')
 # r_N/changed/<module>[.impl].sexp; one that the export does not have needs its place: order.txt, all modules in checking order
 C=os.listdir('r_%s/changed'%N) if os.path.isdir('r_%s/changed'%N) else []; ch={}
 o='r_%s/order.txt'%N; order=[l.strip() for l in open(o,encoding='utf-8') if l.strip()] if os.path.exists(o) else mods
@@ -46,9 +47,16 @@ miss=(set(ch)|set(mods))-set(order)
 if miss: sys.exit('modules without a place in the order (r_%s/order.txt): %s'%(N,' '.join(sorted(miss)[:5])))
 only={l.strip() for l in open(M,encoding='utf-8') if l.strip()} if M else set(order)
 if only-set(order): sys.exit('no such modules: '+' '.join(sorted(only-set(order))[:5]))
+# added modules that the earlier round left out of its level file, as nothing in them is needed (left.py)
+old=set(mods)|only; new=[m for m in order if m not in old] if M else []; skip=set()
+if new:
+    have={json.loads(l)['module'] for l in open(S,encoding='utf-8') if l.startswith('{"module"')}; f=re.sub(r'\.levels\.ndjson$','',S)+'.left.txt'
+    left={l.strip() for l in open(f,encoding='utf-8')} if os.path.exists(f) else set(); gone=[m for m in new if m not in have and m not in left]; skip={m for m in new if m not in have}
+    if gone: sys.exit('%d added modules are neither in %s nor in %s: %s'%(len(gone),S,f+('' if os.path.exists(f) else ' (which is not there: see left.py)'),' '.join(gone[:5])))
+    if skip: print(len(skip),'added modules skipped: nothing in them is needed, the earlier round left them out')
 def w(f,ls): open(N+f,'w',encoding='utf-8',newline='\n').write(''.join(l+'\n' for l in ls))
 w('.npair.list',['%s/r_%s/changed/%s'%(W,N,ch[m]) if m in ch else P+'#'+m for m in order]); w('.order',order); w('.changed',['%s\t%s/r_%s/changed/%s'%(m,W,N,f) for m,f in ch.items()])
-w('.list',[('' if m in only else 'given ')+P+'#'+m for m in order]); w('.out.list',[('%s/exp_%s/%s.sexp'%(W,N,m) if m in only else P+'#'+m) for m in order]); print(len(only),'modules to solve of',len(order))
+w('.list',[('' if m in only else 'given ')+P+'#'+m for m in order if m not in skip]); w('.out.list',[('%s/exp_%s/%s.sexp'%(W,N,m) if m in only else P+'#'+m) for m in order if m not in skip]); print(len(only),'modules to solve of',len(order))
 Y
 if [ -z "$INPUT" ]; then
   INPUT=$W/$N.input.levels.ndjson
@@ -77,6 +85,7 @@ solver_env timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; echo 
 grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.out | head -5; exit 1; }
 env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" $N.out.list "$P" $W/$N.levels.ndjson || exit 1
 NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
+python "$here/left.py" $N "$P" ${M:+"$S" "$M"} || exit 1
 [ -z "$REUSE" ] || SOLVER=$SOLVER PASS=$PASS SAME=$SAME solver_env python "$here/reuse.py" finish $N "$P" "$INPUT" "$NEED" || [ ! -e $N.earlier ] || exit 1
 [ -n "$SKIPCHECK" ] && exit 0
 # the check: the export with the level file, nothing else
