@@ -467,9 +467,9 @@ Nd *nd_open(const char *path) {
   GROW(d->levels, d->nlevels, d->caplevels, 4096); memset(&d->levels[0], 0, sizeof(NdLevel)); d->levels[0].k = L_ZERO; d->nlevels = 1; idNew(&d->levelIds, 0, 0);
   fileName = d->path; lineNo = 0; metaSeen = false;
   double t0 = now_sec();
-  const char *levels = getenv("EXPOUND_LEVELS"); sha.on = levels || wantSha; if (sha.on) shaStart();
+  const char *levels = getenv("EXPOUND_LEVELS"); sha.on = levels || wantSha || getenv("EXPOUND_HASHES"); if (sha.on) shaStart();
   eachLine(d->path, exportLine, d);
-  if (sha.on) shaEnd();
+  if (sha.on) { shaEnd(); memcpy(d->sha, nd_sha, sizeof d->sha); }
   sha.on = false;
   if (!metaSeen) bad("an empty file");
   readModules(d);
@@ -478,6 +478,7 @@ Nd *nd_open(const char *path) {
          now_sec() - t0, (double)(d->captext + d->capnames * sizeof(NdName) + d->caplevels * sizeof(NdLevel) + d->capexprs * sizeof(NdExpr) + d->capus * 4 + (size_t)d->capdecls * sizeof(NdDecl)) / 1048576.0);
   d->next = opened; opened = d; return d;
 }
+Nd *nd_first(void) { return opened; }
 NdModule *nd_module(Nd *d, const char *path) {
   size_t n = exportLen(path); if (path[n] != '#') return d->nmods == 1 ? &d->mods[0] : NULL;
   for (int k = 0; k < d->nmods; k++) if (strcmp(d->mods[k].name, path + n + 1) == 0) return &d->mods[k];

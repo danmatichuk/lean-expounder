@@ -80,7 +80,9 @@ It is written from the solver's modules:
     EXPOUND_LEVELS_FROM=proof.ndjson EXPOUND_LEVELS_HASHES=export.hash \
       EXPOUND_LEVELS_OUT=proof.levels.ndjson ./expounder.exe list2                # list2: a line trusted <file>.sexp for each module
 
-The hashes must be of that same export, with the same settings: they decide what is written. A declaration is left to the
+The hashes decide what is written, so they must be of that same export: the hash file ends with the export's SHA-256, and is
+refused with another export, without that line (an older file, or a run that did not end), or if it was made with a level file
+or another `EXPOUND_HASHES_BETA`. A declaration is left to the
 export only if it is the same there with every level written the same way (`max u u` is not `u`), up to the names of bound
 variables. A module of which the export has nothing is added, after the last module that it uses.
 

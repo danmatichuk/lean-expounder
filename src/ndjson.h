@@ -36,6 +36,7 @@ typedef struct Nd {
   IMap owner;                               /* interned name -> the name that prints so (constName) */
   NdModule *mods; int nmods, capmods;
   IMap projFn, isProjFn; bool projFnMade;             /* a structure and a field (interned name, number) -> its projection function */
+  char sha[65]; bool hashed;                /* of the file, if asked for; whether its declarations go to EXPOUND_HASHES */
 } Nd;
 
 /* "<file>.ndjson" or "<file>.ndjson#<module>" */
@@ -69,6 +70,7 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
    anywhere in the file. Modules added after the same one come in the order of their lines, declarations "of" a module in
    the order of theirs. Format 1 had no modules, and is still read.
    What the file declares is taken as it is: no implementation is put in its place. */
+Nd *nd_first(void);                         /* the exports read, the last one first; then by next */
 void nd_shaOn(void);                        /* from now on an export's hash is computed as it is read */
 extern char nd_sha[65];                     /* of the last export read */
 #endif

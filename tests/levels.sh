@@ -103,5 +103,17 @@ none() {   # none <name> <what the output must say>: round.list with bad.list's 
 { cat round.list; echo 'trusted Twice.sexp'; } > bad.list; none "a declaration that comes twice" 'level file: left out: b: '
 { cat round.list; echo 'Odd.sexp'; } > bad.list; none "a module that is not trusted" 'level file: left out: Odd: '
 EXPOUND_BUDGET=0 none "a run that ends early" 'level file: left out: the rest of the list: '
-rm x.hash; cp round.list bad.list; none "no hashes of the export" 'level file: left out: First: '
+# a hash file or a level file of another export
+cp round.list bad.list; cp x.hash x.keep
+sed 's/"str":"b"/"str":"b2"/' x.ndjson > y.ndjson; sed 's/^ b$/ b2/' x.modules > y.modules; echo 'trusted y.ndjson' > y.list
+EXPOUND_HASHES=x.hash "$exe" y.list > y.log || fail "the other export" y.log
+none "hashes of another export" 'EXPOUND_LEVELS_HASHES was made from another export (y.ndjson, '
+EXPOUND_LEVELS=x.levels.ndjson EXPOUND_HASHES=x.hash "$exe" x.list > y.log || fail "reading the level file" y.log
+none "hashes of the export with a level file" 'EXPOUND_LEVELS_HASHES was made from the export with a level file'
+grep -v '^export' x.keep > x.hash; none "hashes that do not name their export" 'EXPOUND_LEVELS_HASHES does not say which export'
+cp x.keep x.hash
+EXPOUND_LEVELS=x.levels.ndjson "$exe" y.list > y.log; [ $? != 0 ] || fail "a level file of another export: exit code 0" y.log
+grep -qF 'the level file was made from another export than y.ndjson' y.log || fail "a level file of another export: not said" y.log
+echo "refused: a level file of another export"
+rm x.hash; none "no hashes of the export" 'level file: left out: First: '
 echo ok

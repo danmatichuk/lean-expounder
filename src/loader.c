@@ -847,7 +847,9 @@ static void checkQuot(int k, Term *t, const int *lps, int nlps) {
 
 /* ---------------- EXPOUND_HASHES=<file>: the content of each declaration as a number ----------------
    a line for each: its kind, its name, a hash of its level parameters, type, value and numbers, up to the names of bound
-   variables; for the comparison of two exports, whatever their form (with "trusted" lines nothing is checked).
+   variables; for the comparison of two exports, whatever their form (with "trusted" lines nothing is checked). At the end a
+   line for each export of Lean that was read: export, its path, sha256:<of the file>, and the settings. A run that ends
+   early writes none.
    EXPOUND_HASHES_BETA=1: the types of binders with their heads reduced, as our .sexp exporter leaves all those of a value
    in which it has rewritten a projection */
 static FILE *hashOut = NULL; static bool hashBeta = false;
@@ -1017,13 +1019,20 @@ static void levelsOpen(void) {
   if (!from || !hs) raise_fail("EXPOUND_LEVELS_OUT needs EXPOUND_LEVELS_FROM and EXPOUND_LEVELS_HASHES");
   nd_shaOn(); levNd = nd_open(from); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
   IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos, &levRank, &levDone }; for (int k = 0; k < 9; k++) im_init(ms[k], 1024);
-  size_t cap = 1 << 16; char *b = xmalloc(cap);
+  size_t cap = 1 << 16; char *b = xmalloc(cap); bool said = false;
   while (fgets(b, (int)cap, in)) {
     char *x[5]; int n = 0; for (char *q = b; n < 5; q++) { x[n++] = q; q = strchr(q, '\t'); if (!q) break; *q = 0; }
     if (n != 5) raise_fail("EXPOUND_LEVELS_HASHES: not a file of EXPOUND_HASHES");
+    if (strcmp(x[0], "export") == 0) {
+      if (said || strncmp(x[2], "sha256:", 7) != 0 || strcmp(x[2] + 7, levNd->sha) != 0) { char m[1400]; snprintf(m, sizeof m, "EXPOUND_LEVELS_HASHES was made from another export (%.500s, %.80s) than %.500s (sha256:%s)", x[1], x[2], levNd->path, levNd->sha); raise_fail(m); }
+      if (strstr(x[4], "levels=1")) raise_fail("EXPOUND_LEVELS_HASHES was made from the export with a level file, not from the export alone");
+      if ((strstr(x[4], "beta=1") != NULL) != hashBeta) raise_fail("EXPOUND_LEVELS_HASHES was made with another EXPOUND_HASHES_BETA");
+      said = true; continue;
+    }
     im_update(&levHash, (uint64_t)name_intern(x[1]), hTwo(hTwo(hTwo(strtoull(x[2], NULL, 16), strtoull(x[3], NULL, 16)), strtoull(x[4], NULL, 16)), hName(name_intern(x[0]))));
   }
   free(b); fclose(in);
+  if (!said) raise_fail("EXPOUND_LEVELS_HASHES does not say which export it was made from: make it again, with EXPOUND_HASHES in a run that ends");
   /* names of declarations first: a name that only prints so is another name */
   for (int k = 0; k < levNd->ndecls; k++) { int c = nd_constName(levNd, levNd->decls[k].name); if (!im_find(&levNames, (uint64_t)c, NULL)) im_insert(&levNames, (uint64_t)c, levNd->decls[k].name); }
   for (size_t k = 1; k < levNd->nnames; k++) { int c = nd_name(levNd, (uint32_t)k); if (!im_find(&levNames, (uint64_t)c, NULL)) im_insert(&levNames, (uint64_t)c, k); }
@@ -1036,7 +1045,7 @@ static void levelsOpen(void) {
   levN = (long)levNd->nnames - 1; levL = (long)levNd->nlevels - 1; levE = (long)levNd->nexprs - 1;
   levPart = xmalloc(strlen(out) + 6); strcpy(levPart, out); strcat(levPart, ".part");
   levOut = fopen(levPart, "wb"); if (!levOut) raise_fail("cannot write EXPOUND_LEVELS_OUT");
-  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld}}\n", nd_sha, levN, levL, levE);
+  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld}}\n", levNd->sha, levN, levL, levE);
 }
 static void levelsModule(Sx **decls, int n, const char *modName) {
   im_clear(&hashSeen);
@@ -1081,7 +1090,11 @@ static bool hashing(void) { static int on = -1; if (on < 0) { const char *p = ge
 /* complete: every module of the list was read. false: a level file was asked for and is not written */
 bool hash_close(bool complete) {
   const char *out = getenv("EXPOUND_LEVELS_OUT");
-  if (hashOut) fclose(hashOut);
+  if (hashOut) {
+    if (complete) for (Nd *d = nd_first(); d; d = d->next) if (d->hashed)
+      fprintf(hashOut, "export\t%s\tsha256:%s\timplementations=%d\tbeta=%d levels=%d\n", d->path, d->sha, getenv("EXPOUND_IMPLEMENTATIONS") != NULL, hashBeta, getenv("EXPOUND_LEVELS") != NULL);
+    fclose(hashOut);
+  }
   if (!out) return true;
   if (!complete) hash_left("the rest of the list", "the run ended before it");
   if (!levOut) { printf("level file: nothing of the list could be read for it; %s is not written\n", out); return false; }
@@ -2049,7 +2062,7 @@ void load_module(const char *path, const char *modName) {
     bool *done = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     IMap posOf; im_init(&posOf, 1024);
-    if (g_trustModule && hashing()) levelsModule(decls, ndecls, modName);
+    if (g_trustModule && hashing()) { levelsModule(decls, ndecls, modName); if (nd) nd_open(path)->hashed = true; }
     for (int q = 0; q < ndecls; q++) {
       Sx *x = decls[q];
       if (x->n >= 2 && x->l[1]->k == SX_S && (isA(x->l[0], "def") || isA(x->l[0], "thm") || isA(x->l[0], "opaque") || isA(x->l[0], "axiom")))

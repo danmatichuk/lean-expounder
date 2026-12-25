@@ -7,7 +7,8 @@ sys.stdout.reconfigure(encoding='utf-8')
 def read(p):
     r = {}
     for l in open(p, encoding='utf-8'):
-        a = l.rstrip('\r\n').split('\t'); r[a[1]] = a
+        a = l.rstrip('\r\n').split('\t')
+        if a[0] != 'export': r[a[1]] = a
     return r
 old, new = read(sys.argv[1]), read(sys.argv[2])
 diff = [n for n in new if n in old and old[n] != new[n]]; added = [n for n in new if n not in old]
