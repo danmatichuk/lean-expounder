@@ -2206,3 +2206,10 @@ static bool stuckWhnf(Term *t, Term *s) {
   return appEq(t, s) || etaExp(t, s) || etaExp(s, t) || etaStruct(t, s) || etaStruct(s, t) ||
          natSucc(t, s) || natSucc(s, t) || unitLike(t, s);
 }
+/* for a module of Lean's export (implProj in loader.c) */
+Term *tc_unfold(Term *t) { return unfold(t); }
+/* (fun x y => b) a c d as b[x := a, y := c] d; any other term itself */
+Term *tc_headBeta(Term *t) {
+  if (headOf(t)->kind != K_LAM || t->kind != K_APP) return t;
+  size_t m = smark(); Spine s = spine(t); Term *r = beta(s.h, s.args, s.n); srelease(m); return r;
+}

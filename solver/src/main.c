@@ -1,5 +1,6 @@
 /* The driver (main.sml): checks a list of module files in order, in one environment. */
 #include "mlc.h"
+#include "ndjson.h"
 
 static const char *envs(const char *v, const char *d) { const char *s = getenv(v); return s ? s : d; }
 static long envl(const char *v, long d) { const char *s = getenv(v); return s ? strtol(s, NULL, 10) : d; }
@@ -81,6 +82,19 @@ int main(int argc, char **argv) {
     clean[k] = 0;
     if (!k) continue;
     if (nl == cl) { cl = cl ? 2 * cl : 64; lines = xrealloc(lines, cl * sizeof(char *)); }
+    /* a whole export of Lean: a line for each of its modules */
+    extern bool g_given; g_given = strncmp(clean, "given ", 6) == 0;
+    const char *lp = strchr(clean, ' ') && (g_given || strncmp(clean, "trusted ", 8) == 0 || strncmp(clean, "statements ", 11) == 0) ? strchr(clean, ' ') + 1 : clean;
+    if (nd_isPath(lp) && !strchr(lp, '#')) {
+      extern int nd_moduleCount(const char *); extern const char *nd_moduleName(const char *, int);
+      Handler hl; if (!TRY(hl)) { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 1; }
+      for (int q = 0, n = nd_moduleCount(lp); q < n; q++) {
+        char one[8192]; snprintf(one, sizeof one, "%s#%s", clean, nd_moduleName(lp, q));
+        if (nl == cl) { cl = cl ? 2 * cl : 64; lines = xrealloc(lines, cl * sizeof(char *)); }
+        lines[nl++] = xstrdup(one);
+      }
+      try_pop(&hl); continue;
+    }
     lines[nl++] = xstrdup(clean);
   }
   fclose(lf);
@@ -109,6 +123,7 @@ int main(int argc, char **argv) {
       while (b > path && b[-1] != '/' && b[-1] != '\\') b--;
       char m[4096]; snprintf(m, sizeof m, "%s", b);
       size_t ml = strlen(m); if (ml > 5 && strcmp(m + ml - 5, ".sexp") == 0) m[ml - 5] = 0;
+      if (nd_isPath(path)) { const char *h = strrchr(path, '#'); if (h) snprintf(m, sizeof m, "%s", h + 1); }
       /* MLCHECK_CERT_DIR=<dir>: a certificate for each module checked, <dir>/<module>.cert */
       const char *certDir = getenv("MLCHECK_CERT_DIR");
       if (certDir && !trust) {

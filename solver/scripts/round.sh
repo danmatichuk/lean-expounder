@@ -27,4 +27,5 @@ env MLCHECK_ERR_DEPTH=6 MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_NEEDED=$PW
 grep -a TOTAL $T.out | cut -c1-160
 env MLCHECK_STAGES=1 MLCHECK_CUM_STAGETY=Cardinal,Ordinal MLCHECK_CUM_STAGEVAL=Cardinal,Ordinal MLCHECK_CUM_NOT=Cardinal.univ,Ordinal.univ MLCHECK_CUM_SAME=@same.txt MLCHECK_OUT=${T}q.tsv MLCHECK_DECL_SECONDS=30 MLCHECK_NODE_LIMIT=40000000 MLCHECK_STACK_MB=1500 MLCHECK_CTOR_STUCK=0 MLCHECK_HEAP_MB=14000 MLCHECK_TEMP_LIMIT=20000000 MLCHECK_KEEP_TERMS=0 MLCHECK_STAGE_NEED=${T}q.need MLCHECK_ERR_DEPTH=9 timeout ${SECS:-3000} r_$T/mlcheck_st.exe ${T}q.list > ${T}q.out 2>&1; echo "mlcheck: exit $?"; date
 grep -a TOTAL ${T}q.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" ${T}q.tsv | grep -v "unknown constant" | cut -f1,3
-tar czf results_$T.tar.gz $T.list $T.out $T.err $T.tsv ${T}q.out ${T}q.tsv exp_$T && ls -la results_$T.tar.gz
+RES=exp_$T; if [ -n "$LEVELS" ]; then bash "$(dirname "$0")/levels.sh" ${T}q.list "$LEVELS" $T.levels.ndjson && RES=$T.levels.ndjson || echo "no level file: the modules in exp_$T are packed"; fi   # LEVELS=<proof.ndjson>, Lean's export: one level file in the place of exp_$T; EXPOUNDER, PASS: see levels.sh
+tar czf results_$T.tar.gz $T.list $T.out $T.err $T.tsv ${T}q.out ${T}q.tsv $RES && ls -la results_$T.tar.gz

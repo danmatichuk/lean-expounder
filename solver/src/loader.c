@@ -1,6 +1,7 @@
 #include <ctype.h>
 /* Reading a module file and checking its declarations (loader.sml). */
 #include "mlc.h"
+#include "ndjson.h"
 
 /* ---------------- module arena ---------------- */
 typedef struct ABlk { struct ABlk *next; size_t used, size; char data[]; } ABlk;
@@ -365,7 +366,7 @@ static void monoLoad(void) {
 static bool monoNonzero(void) { static int all = -1; if (all < 0) all = getenv("MLCHECK_MONO_NONZERO") ? 1 : 0; return all; }
 static bool monoTypeStyle(int id, int k) { uint64_t v; return k < 64 && im_find(&monoStyles, (uint64_t)id, &v) && ((v >> k) & 1); }
 /* a "given" module of the list: its levels are pairs (Lean's, the solved height) already (given.py), no unknowns */
-bool g_given = false;
+bool g_given = false; static bool givenNd = false;   /* givenNd: from a level file, that has all of the module and not only what is needed */
 static Term *cConst(int c, Level **ls, int n) {
   CDecl *d = declOf(c);
   if (g_given) { if (d->nlps != n) errf("wrong number of levels for %s", name_str(c)); return mkConstL(c, ls, n); }
@@ -466,6 +467,54 @@ static Term *conv(File *f, int i, const Ctx *ctx) {
   im_insert(&f->openC, key, (uint64_t)(uintptr_t)t);
   return t;
 }
+/* With the implementations in place a proposition S is no inductive type, and a projection x.i of a proof x : S ps is
+   written without one, as our exporter for .sexp files does: by the projection function, which has an implementation, if S
+   has one; else by the recursor of S into Prop, if the fields up to i are proofs: S.rec ps (fun _ => T) (fun fs => fs i) x, T
+   the type of field i with the projections before it in this form. NULL: it stays (its structure is data, or it has none) */
+static Nd *implNd = NULL;        /* the export whose implementations are put in place */
+static bool plainProj = false;   /* in a projection function that has no implementation */
+extern Term *tc_unfold(Term *t), *tc_headBeta(Term *t);
+static Term *implProj(int s, int i, Term *x) {
+  NdDecl *d = nd_decl(implNd, "", s);
+  if (plainProj || !d || d->kind != ND_IND || d->ni != 0 || d->nlist != 1) return NULL;
+  CDecl *sd = declOf(s); Term *r = sd->ty; while (r->kind == K_PI) r = r->u.c.b;
+  if (r->kind == K_SORT && lv_leq(lv_succ(lv_zero), r->u.l)) return NULL;
+  Term *ty = tyOf(x);
+  for (Term *h; (h = headOf(ty))->kind != K_CONST || h->x != s; ) { Term *w = whnfCore(ty); if (w == ty && !(w = tc_unfold(ty))) return NULL; ty = w; }
+  if (!isProp(ty)) return NULL;
+  size_t m = smark(); Spine sp = spine(ty); Term *res = NULL;
+#define APP(f_, a_) cApp(f_, a_)
+  int fn = nd_decl(implNd, "Impl.", s) ? nd_projFn(implNd, s, i) : -1;
+  if (fn >= 0) {
+    declOf(fn); res = mkConst(fn, sp.h->u.ls);
+    for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
+    res = APP(res, x); srelease(m); return res;
+  }
+  int ctor = nd_constName(implNd, d->list[0]); NdDecl *cd = nd_decl(implNd, "", ctor);
+  Str b; str_init(&b); str_addf(&b, "%s.rec", name_str(s)); int rec = name_intern(b.s); str_free(&b);
+  if (!cd || sp.n != d->np || i >= cd->nf) { srelease(m); return NULL; }
+  CDecl *rd = declOf(rec); declOf(ctor);
+  Term *t = constType(ctor, sp.h->u.ls);
+  for (int k = 0; k < sp.n; k++) { t = whnf(t); if (t->kind != K_PI) { srelease(m); return NULL; } t = inst1(t->u.c.b, t->u.c.a, sp.args[k]); }
+  Level **ls = salloc((size_t)(sp.h->u.ls->n + 1) * sizeof(Level *)); int nl = 0;
+  if (rd->nlps == sp.h->u.ls->n + 1) ls[nl++] = lv_zero;
+  for (int k = 0; k < sp.h->u.ls->n; k++) ls[nl++] = sp.h->u.ls->l[k];
+  Term **fs = salloc((size_t)cd->nf * sizeof(Term *)); Term *u = t;
+  for (int k = 0; k < cd->nf; k++) { u = whnf(u); if (u->kind != K_PI) { srelease(m); return NULL; } fs[k] = u->u.c.a; u = u->u.c.b; }
+  for (int j = 0; j <= i; j++) {
+    t = whnf(t); Term *v = t->u.c.a, *T = varTy(v);
+    if (!isProp(T)) { srelease(m); return NULL; }
+    int32_t id = T->fvs && T->fvs->n ? T->fvs->v[T->fvs->n - 1] + 1 : 1;
+    Term *mot = mkLam(mkVar(id, ty, NULL), T), *min = fs[j];
+    /* the types of its binders with their heads reduced, those of the motives as they are: as Lean's mkLambdaFVars does */
+    for (int k = cd->nf - 1; k >= 0; k--) { Term *S = tc_headBeta(varTy(fs[k])), *w = S == varTy(fs[k]) ? fs[k] : mkVar(varId(fs[k]), S, NULL); min = mkLam(w, w == fs[k] ? min : inst1(min, fs[k], w)); }
+    res = cConst(rec, ls, nl); for (int k = 0; k < sp.n; k++) res = APP(res, sp.args[k]);
+    res = APP(APP(APP(res, mot), min), x);
+    t = inst1(t->u.c.b, v, res);
+  }
+#undef APP
+  srelease(m); return res;
+}
 static Term *conv1(File *f, int i, const Ctx *ctx) {
   Expr e = *exprAt(f, i);
   tick();
@@ -506,7 +555,7 @@ static Term *conv1(File *f, int i, const Ctx *ctx) {
       char *s = salloc(e.natn + 1); memcpy(s, e.nat, e.natn); s[e.natn] = 0;
       mpz_t z; mpz_init_set_str(z, s, 10); Term *r = mkLit(z); mpz_clear(z); return r;
     }
-    case RJ: { Term *x = conv(f, e.c, ctx); return cProj(e.a, e.b, x); }
+    case RJ: { Term *x = conv(f, e.c, ctx); if (implNd) { Term *r = implProj(e.a, e.b, x); if (r) return r; } return cProj(e.a, e.b, x); }
   }
   return NULL;
 }
@@ -584,7 +633,8 @@ static void expFileOpen(const char *path) {
   if (!expInit) { im_init(&expLvM, 1024); im_init(&expClosed, 65536); im_init(&expOpenM, 65536); im_init(&expVar, 1024); expInit = true; }
   im_clear(&expLvM); im_clear(&expClosed); im_clear(&expOpenM); im_clear(&expVar); expNL = expNE = 0;
   const char *b = path; for (const char *q = path; *q; q++) if (*q == '/' || *q == '\\') b = q + 1;
-  char out[4096]; snprintf(out, sizeof out, "%s/%s", expDir, b);
+  char out[4096]; const char *h = nd_isPath(path) ? strrchr(path, '#') : NULL;   /* a module of an export: <module>.sexp */
+  if (h) snprintf(out, sizeof out, "%s/%s.sexp", expDir, h + 1); else snprintf(out, sizeof out, "%s/%s", expDir, b);
   expOut = fopen(out, "wb");
   if (!expOut) { printf("  MLCHECK_RL_OUT: cannot write %s\n", out); return; }
   fputs("(\n", expOut);
@@ -1794,6 +1844,7 @@ static OutKind attempt(DeclCtx *c, const int64_t *idxs, int nidx) {
   Handler h; volatile OutKind r;
   if (TRY(h)) {
     if (!mono_on) checkLps(c->f, c->lps, c->nlps, idxs, nidx);
+    if (implNd) { int id = name_intern(c->name); NdDecl *x = nd_decl(implNd, "", id); plainProj = x && nd_projFnOf(implNd, id); }
     rl_open(c->f, c->kind, c->name);
     rl_owner = name_intern(c->name);
     r = body(c);
@@ -2142,7 +2193,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   }
   if (!form) { printf("    unknown declaration form\n"); return; }
   c.name = sx_str(l[1]);
-  if (!g_given && !onlyWanted(c.kind, c.name)) return;
+  if ((!g_given || givenNd) && !onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
   monoLoad();
   if (!mono_on) { run(f, modName, &c, idxs, nidx); return; }
@@ -2320,12 +2371,262 @@ static void npModule(File *f, const char *path, Sx **ds, int n) {
 }
 static int groupCounter = 0;
 static bool initDone = false;
+/* ---------------- a module of Lean's own export (ndjson.c) ---------------- */
+/* As the expounder reads it (its loader.c): the levels and expressions of the module, numbered from 0 in the export's order,
+   added to f as those of a module file are; its declarations as items of a module file. "given <export>#<module>" is the
+   module with the solved levels of an earlier level file (EXPOUND_LEVELS), any other the module as Lean has it, or as the
+   level file of EXPOUND_LEVELS_INPUT has it: what was changed before solving, with Lean's levels */
+static Nd *ndOf(const char *path) { Nd *d = nd_open(path); return g_given ? d : nd_input(d); }
+int nd_moduleCount(const char *path) { return ndOf(path)->nmods; }
+const char *nd_moduleName(const char *path, int k) { return ndOf(path)->mods[k].name; }
+/* nd_need, for EXPOUND_THEOREMS, is not used here: MLCHECK_NEEDED is the solver's */
+void tc_natOpNeeds(int c, void (*f)(int)) { }
+bool stagesOn(void) { return rl_stages(); }
+static Sx *sxNew(int k) { Sx *x = malloc_m(sizeof(Sx)); memset(x, 0, sizeof *x); x->k = (uint8_t)k; return x; }
+static Sx *sxAtom(const char *s) { Sx *x = sxNew(SX_A); x->s = s; x->n = (int)strlen(s); return x; }
+static Sx *sxInt(int64_t i) { Sx *x = sxNew(SX_I); x->i = i; return x; }
+static Sx *sxName(int c) { Sx *x = sxNew(SX_S); x->s = name_str(c); x->n = (int)strlen(x->s); return x; }
+static Sx *sxList(int n) { Sx *x = sxNew(SX_L); x->n = n; x->l = malloc_m((n ? n : 1) * sizeof(Sx *)); return x; }
+typedef struct { Nd *d; File *f; IMap lv, ex; int nlv, nex; uint32_t *todo; int ntodo, captodo; int str[4]; IMap zip, duals; } NdBuild;
+/* an item for addLevel or addExpr, which keep none of it but a literal's digits */
+static Sx ndA(const char *s) { return (Sx){ .k = SX_A, .s = s, .n = (int)strlen(s) }; }
+static Sx ndI(int64_t i) { return (Sx){ .k = SX_I, .i = i }; }
+static Sx ndN(int c) { const char *s = name_str(c); return (Sx){ .k = SX_S, .s = s, .n = (int)strlen(s) }; }
+static int ndLevel(NdBuild *b, uint32_t i) {
+  uint64_t v; if (im_find(&b->lv, i, &v)) return (int)v;
+  NdLevel *l = &b->d->levels[i]; Sx x[3]; Sx *r[3] = { x, x + 1, x + 2 }; int n = 2;
+  switch (l->k) {
+    case L_ZERO: x[0] = ndA("zero"); n = 1; break;
+    case L_SUCC: { int a = ndLevel(b, l->a); x[0] = ndA("succ"); x[1] = ndI(a); break; }
+    case L_PARAM: x[0] = ndA("param"); x[1] = ndN(nd_name(b->d, l->a)); break;
+    default: { int a = ndLevel(b, l->a), c = ndLevel(b, l->b); x[0] = ndA(l->k == L_MAX ? "max" : "imax"); x[1] = ndI(a); x[2] = ndI(c); n = 3; }
+  }
+  addLevel(b->f, b->nlv, r, n); im_insert(&b->lv, i, (uint64_t)b->nlv); return b->nlv++;
+}
+static int u32Cmp(const void *a, const void *b) { uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b; return x < y ? -1 : x > y; }
+/* the levels of the expressions in todo made in the export's order: a derivation depends on the order they are made in */
+static void ndLevels(NdBuild *b) {
+  IMap seen; im_init(&seen, 256); uint32_t *v = NULL; int n = 0, cap = 0;
+#define WANT(j) do { uint32_t j_ = (j); if (!im_find(&seen, j_, NULL)) { im_insert(&seen, j_, 1); if (n == cap) { cap = cap ? 2 * cap : 256; v = xrealloc(v, cap * sizeof *v); } v[n++] = j_; } } while (0)
+  for (int k = 0; k < b->ntodo; k++) {
+    NdExpr *e = &b->d->exprs[b->todo[k]];
+    if (e->k == NE_SORT) WANT(e->a);
+    else if (e->k == NE_CONST) for (uint32_t q = 0; q < e->c; q++) WANT(b->d->us[e->b + q]);
+  }
+  for (int k = 0; k < n; k++) { NdLevel l = b->d->levels[v[k]]; if (l.k == L_SUCC || l.k == L_MAX || l.k == L_IMAX) WANT(l.a); if (l.k == L_MAX || l.k == L_IMAX) WANT(l.b); }
+#undef WANT
+  if (n) qsort(v, (size_t)n, sizeof *v, u32Cmp);
+  for (int k = 0; k < n; k++) ndLevel(b, v[k]);
+  free(v); im_free(&seen);
+}
+static int ndAdd(NdBuild *b, Sx *x, int n) { Sx *r[5]; for (int k = 0; k < n; k++) r[k] = x + k; addExpr(b->f, b->nex, r, n); return b->nex++; }
+static bool ndHasValue(const NdDecl *x);
+static int ndConst(NdBuild *b, const char *name, const uint32_t *us, int n) {
+  Sx x[3], *ls = sxList(n); for (int k = 0; k < n; k++) ls->l[k] = sxInt(ndLevel(b, us[k]));
+  x[0] = ndA("const"); x[1] = (Sx){ .k = SX_S, .s = name, .n = (int)strlen(name) }; x[2] = *ls; return ndAdd(b, x, 3);
+}
+static int ndTwo(NdBuild *b, const char *k, int a, int c) { Sx x[3] = { ndA(k), ndI(a), ndI(c) }; return ndAdd(b, x, 3); }
+/* a string: String.ofList of its characters, each Char.ofNat of its number, as our exporter writes it */
+static int ndString(NdBuild *b, const char *s, uint32_t n) {
+  static const uint32_t zero = 0;
+  if (b->str[0] < 0) {
+    int ch = ndConst(b, "Char", NULL, 0);
+    b->str[1] = ndTwo(b, "app", ndConst(b, "List.nil", &zero, 1), ch); b->str[2] = ndTwo(b, "app", ndConst(b, "List.cons", &zero, 1), ch);
+    b->str[3] = ndConst(b, "Char.ofNat", NULL, 0); b->str[0] = ndConst(b, "String.ofList", NULL, 0);
+  }
+  int r = b->str[1];
+  for (uint32_t e = n; e > 0; ) {
+    uint32_t st = e - 1; while (st > 0 && ((unsigned char)s[st] & 0xC0) == 0x80) st--;
+    unsigned char c = (unsigned char)s[st]; uint32_t len = e - st, want = c < 0x80 ? 1 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : 4;
+    if (len != want || (c >= 0x80 && c < 0xC2) || c > 0xF4) raise_fail("a string is not UTF-8");
+    uint32_t u = want == 1 ? c : c & (0x7Fu >> want); for (uint32_t k = st + 1; k < e; k++) u = u << 6 | ((unsigned char)s[k] & 0x3F);
+    char *t = malloc_m(12); Sx x[2] = { ndA("natlit"), { .k = SX_I, .s = t, .n = snprintf(t, 12, "%u", u) } };
+    r = ndTwo(b, "app", ndTwo(b, "app", b->str[2], ndTwo(b, "app", b->str[3], ndAdd(b, x, 2))), r); e = st;
+  }
+  return ndTwo(b, "app", b->str[0], r);
+}
+static void ndExpr(NdBuild *b, uint32_t i) {
+  Nd *d = b->d; NdExpr e = d->exprs[i]; Sx x[5]; int r;
+#define AT(j) ({ uint64_t v_; if (!im_find(&b->ex, (j), &v_)) raise_subscript(); ndI((int64_t)v_); })
+  switch (e.k) {
+    case NE_BVAR: x[0] = ndA("bvar"); x[1] = ndI(e.a); r = ndAdd(b, x, 2); break;
+    case NE_SORT: x[1] = ndI(ndLevel(b, e.a)); x[0] = ndA("sort"); r = ndAdd(b, x, 2); break;
+    case NE_CONST: r = ndConst(b, name_str(implNd ? nd_implName(nd_constName(d, e.a)) : nd_constName(d, e.a)), d->us + e.b, (int)e.c); break;
+    case NE_APP: case NE_LAM: case NE_PI: x[0] = ndA(e.k == NE_APP ? "app" : e.k == NE_LAM ? "lam" : "pi"); x[1] = AT(e.a); x[2] = AT(e.b); r = ndAdd(b, x, 3); break;
+    case NE_LET: x[0] = ndA("let"); x[1] = AT(e.a); x[2] = AT(e.b); x[3] = AT(e.c); x[4] = ndI(0); r = ndAdd(b, x, 5); break;
+    case NE_PROJ: x[0] = ndA("proj"); x[1] = ndN(nd_constName(d, e.a)); x[2] = ndI(e.b); x[3] = AT(e.c); r = ndAdd(b, x, 4); break;
+    case NE_NAT: x[0] = ndA("natlit"); x[1] = (Sx){ .k = SX_I, .s = d->text + e.a, .n = (int)e.b }; r = ndAdd(b, x, 2); break;
+    default: r = ndString(b, d->text + e.a, e.b);
+  }
+#undef AT
+  im_insert(&b->ex, i, (uint64_t)r);
+}
+static void ndWant(NdBuild *b, uint32_t i) {
+  if (im_find(&b->ex, i, NULL)) return;
+  if (b->ntodo == b->captodo) { b->captodo = b->captodo ? 2 * b->captodo : 4096; b->todo = xrealloc(b->todo, b->captodo * sizeof(uint32_t)); }
+  im_insert(&b->ex, i, 0); b->todo[b->ntodo++] = i;
+}
+/* a given module: its solved form j and Lean's form i of the same term as one, each level the pair of Lean's and the solved
+   height, as scripts/given.py makes it. A projection of a proof (implProj) is Lean's again, with the proof from the solved form */
+static int ndDual(NdBuild *b, uint32_t lean, uint32_t solved) {
+  uint64_t v, key = pair_key(lean, solved); if (im_find(&b->duals, key, &v)) return (int)v;
+  int p = ndLevel(b, lean), q = ndLevel(b, solved); Sx x[3] = { ndA("dual"), ndI(p), ndI(q) }; Sx *r[3] = { x, x + 1, x + 2 };
+  addLevel(b->f, b->nlv, r, 3); im_insert(&b->duals, key, (uint64_t)b->nlv); return b->nlv++;
+}
+static int ndZip(NdBuild *b, uint32_t i, uint32_t j) {
+  uint64_t v, key = pair_key(i, j); if (im_find(&b->zip, key, &v)) return (int)v;
+  Nd *d = b->d; NdExpr e = d->exprs[i], s = d->exprs[j]; Sx x[5]; int r;
+  if (e.k != s.k && !(e.k == NE_PROJ && s.k == NE_APP && implNd)) raise_fail("another form than Lean's");
+  switch (e.k) {
+    case NE_BVAR: if (e.a != s.a) raise_fail("another variable than Lean's"); x[0] = ndA("bvar"); x[1] = ndI(e.a); r = ndAdd(b, x, 2); break;
+    case NE_SORT: x[0] = ndA("sort"); x[1] = ndI(ndDual(b, e.a, s.a)); r = ndAdd(b, x, 2); break;
+    case NE_CONST: {
+      int c = nd_constName(d, e.a), c2 = nd_constName(d, s.a); if (implNd) { c = nd_implName(c); c2 = nd_implName(c2); }
+      if (c != c2 || e.c > s.c) raise_fail("another constant than Lean's");
+      Sx *ls = sxList((int)s.c); for (uint32_t k = 0; k < s.c; k++) ls->l[k] = sxInt(ndDual(b, k < e.c ? d->us[e.b + k] : 0, d->us[s.b + k]));   /* a seed parameter's: over zero */
+      x[0] = ndA("const"); x[1] = ndN(c); x[2] = *ls; r = ndAdd(b, x, 3); break;
+    }
+    case NE_APP: case NE_LAM: case NE_PI: { int p = ndZip(b, e.a, s.a), q = ndZip(b, e.b, s.b); r = ndTwo(b, e.k == NE_APP ? "app" : e.k == NE_LAM ? "lam" : "pi", p, q); break; }
+    case NE_LET: { int p = ndZip(b, e.a, s.a), q = ndZip(b, e.b, s.b), t = ndZip(b, e.c, s.c); x[0] = ndA("let"); x[1] = ndI(p); x[2] = ndI(q); x[3] = ndI(t); x[4] = ndI(0); r = ndAdd(b, x, 5); break; }
+    case NE_PROJ: { int p = ndZip(b, e.c, s.k == NE_PROJ ? s.c : s.b); x[0] = ndA("proj"); x[1] = ndN(nd_constName(d, e.a)); x[2] = ndI(e.b); x[3] = ndI(p); r = ndAdd(b, x, 4); break; }
+    case NE_NAT: if (e.b != s.b || memcmp(d->text + e.a, d->text + s.a, e.b) != 0) raise_fail("another number than Lean's"); x[0] = ndA("natlit"); x[1] = (Sx){ .k = SX_I, .s = d->text + e.a, .n = (int)e.b }; r = ndAdd(b, x, 2); break;
+    default: if (e.b != s.b || memcmp(d->text + e.a, d->text + s.a, e.b) != 0) raise_fail("another string than Lean's"); r = ndString(b, d->text + e.a, e.b);
+  }
+  im_insert(&b->zip, key, (uint64_t)r); return r;
+}
+/* the declaration of the name c before it was solved; false: there is none */
+static bool ndLean(Nd *d, int c, NdDecl *out) {
+  Nd *q = nd_input(d); NdDecl *x = nd_decl(q, "", c); int o; if (!x && implNd) x = nd_decl(q, "Impl.", c);
+  if (!x) return false;
+  if (!implNd) { *out = *x; return true; }
+  return nd_implemented(q, (int)(x - q->decls), out, &o) && o == c;
+}
+static Sx *ndNames(Nd *d, const uint32_t *v, int n, bool consts) { Sx *l = sxList(n); for (int k = 0; k < n; k++) l->l[k] = sxName(consts ? nd_constName(d, v[k]) : nd_name(d, v[k])); return l; }
+static bool ndHasValue(const NdDecl *x) { return x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE; }
+/* for MLCHECK_NPAIR: ImplAux.NPair and BPair, which npair puts in the place of ImplAux.DPair and which the export does not
+   have, after DPair and Bool, as scripts/addnpair.py puts them into a module file */
+static int npLv(NdBuild *b, const char *k, int a, int c) { Sx x[3] = { ndA(k), ndI(a), ndI(c) }; Sx *r[3] = { x, x + 1, x + 2 }; addLevel(b->f, b->nlv, r, c < 0 ? a < 0 ? 1 : 2 : 3); return b->nlv++; }
+static int npPar(NdBuild *b, const char *n) { Sx x[2] = { ndA("param"), { .k = SX_S, .s = n, .n = (int)strlen(n) } }; Sx *r[2] = { x, x + 1 }; addLevel(b->f, b->nlv, r, 2); return b->nlv++; }
+static int npCon(NdBuild *b, const char *n, int l) { Sx x[3], *ls = sxList(l >= 0); if (l >= 0) ls->l[0] = sxInt(l); x[0] = ndA("const"); x[1] = (Sx){ .k = SX_S, .s = n, .n = (int)strlen(n) }; x[2] = *ls; return ndAdd(b, x, 3); }
+static int npOne(NdBuild *b, const char *k, int a) { Sx x[2] = { ndA(k), ndI(a) }; return ndAdd(b, x, 2); }
+static int npProj(NdBuild *b, const char *s, int i, int e) { Sx x[4] = { ndA("proj"), { .k = SX_S, .s = s, .n = (int)strlen(s) }, ndI(i), ndI(e) }; return ndAdd(b, x, 4); }
+static Sx *npStr(const char *s) { Sx *x = sxNew(SX_S); x->s = s; x->n = (int)strlen(s); return x; }
+static Sx *npItem(const char *kind, const char *name, const char *lp1, const char *lp2, int ty, int n) {
+  Sx *s = sxList(n), *lps = sxList(lp2 ? 2 : 1); lps->l[0] = npStr(lp1); if (lp2) lps->l[1] = npStr(lp2);
+  s->l[0] = sxAtom(kind); s->l[1] = npStr(name); s->l[2] = lps; s->l[3] = sxInt(ty); return s;
+}
+static int npTypes(NdBuild *b, const char *const nm[5], const char *index, Sx **out) {
+  int v = npPar(b, "v"), u = npPar(b, "u_1"), one = npLv(b, "succ", npLv(b, "zero", -1, -1), -1), V[4]; for (int k = 0; k < 4; k++) V[k] = npOne(b, "bvar", k);
+  int N = npCon(b, index, -1), B = ndTwo(b, "pi", N, npOne(b, "sort", v)), T = npCon(b, nm[0], v), mk = npCon(b, nm[1], v);
+#define AP(f_, a_) ndTwo(b, "app", f_, a_)
+#define PI(a_, b_) ndTwo(b, "pi", a_, b_)
+#define LAM(a_, b_) ndTwo(b, "lam", a_, b_)
+  int M = PI(AP(T, V[0]), npOne(b, "sort", u)), m = PI(N, PI(AP(V[2], V[0]), AP(V[2], AP(AP(AP(mk, V[3]), V[1]), V[0]))));
+  Sx *s = out[0] = npItem("ind", nm[0], "v", NULL, PI(B, npOne(b, "sort", npLv(b, "max", one, v))), 8);
+  s->l[4] = sxInt(1); s->l[5] = sxInt(0); s->l[6] = sxList(1); s->l[6]->l[0] = npStr(nm[1]); s->l[7] = sxInt(0);
+  s = out[1] = npItem("ctor", nm[1], "v", NULL, PI(B, PI(N, PI(AP(V[1], V[0]), AP(T, V[2])))), 7); s->l[4] = npStr(nm[0]); s->l[5] = sxInt(1); s->l[6] = sxInt(2);
+  s = out[2] = npItem("rec", nm[2], "u_1", "v", PI(B, PI(M, PI(m, PI(AP(T, V[2]), AP(V[2], V[0]))))), 10);
+  s->l[4] = sxInt(1); s->l[5] = sxInt(0); s->l[6] = sxInt(1); s->l[7] = sxInt(1); s->l[8] = sxInt(0); s->l[9] = sxList(1); Sx *r = s->l[9]->l[0] = sxList(3);
+  r->l[0] = npStr(nm[1]); r->l[1] = sxInt(2); r->l[2] = sxInt(LAM(B, LAM(M, LAM(m, LAM(N, LAM(AP(V[3], V[0]), AP(AP(V[2], V[1]), V[0])))))));
+  int p0 = npProj(b, nm[0], 0, V[0]), p1 = npProj(b, nm[0], 1, V[0]);
+  s = out[3] = npItem("def", nm[3], "v", NULL, PI(B, PI(AP(T, V[0]), N)), 6); s->l[4] = sxInt(LAM(B, LAM(AP(T, V[0]), p0))); s->l[5] = sxAtom("abbrev");
+  s = out[4] = npItem("def", nm[4], "v", NULL, PI(B, PI(AP(T, V[0]), AP(V[1], p0))), 6); s->l[4] = sxInt(LAM(B, LAM(AP(T, V[0]), p1))); s->l[5] = sxAtom("abbrev");
+#undef AP
+#undef PI
+#undef LAM
+  return 5;
+}
+static Sx **npAdd(NdBuild *b, Sx **ds, int *n) {
+  static const char *const np[5] = { "ImplAux.NPair", "ImplAux.NPair.mk", "ImplAux.NPair.rec", "ImplAux.NPair.fst", "ImplAux.NPair.snd" };
+  static const char *const bp[5] = { "ImplAux.BPair", "ImplAux.BPair.mk", "ImplAux.BPair.rec", "ImplAux.BPair.fst", "ImplAux.BPair.snd" };
+  int at = -1; bool dp = false;
+  for (int q = 0; q < *n; q++) { char *s = sx_str(ds[q]->l[1]); if (strcmp(s, np[0]) == 0) return ds; if (strcmp(s, "ImplAux.DPair.rec") == 0) { dp = true; at = q; } if (dp ? strncmp(s, "Bool.", 5) == 0 && (isA(ds[q]->l[0], "ctor") || isA(ds[q]->l[0], "rec")) : false) at = q; }
+  if (!dp) return ds;
+  ds = xrealloc(ds, (size_t)(*n + 10) * sizeof(Sx *)); memmove(ds + at + 11, ds + at + 1, (size_t)(*n - at - 1) * sizeof(Sx *));
+  npTypes(b, np, "Nat", ds + at + 1); npTypes(b, bp, "Bool", ds + at + 6); *n += 10; return ds;
+}
+static Sx **exportModule(File *f, const char *path, int *ndecls) {
+  Nd *d = ndOf(path); NdModule *m = nd_module(d, path);
+  if (!m) raise_fail("the export has no such module");
+  NdBuild B; memset(&B, 0, sizeof B); NdBuild *b = &B; b->d = d; b->f = f; b->str[0] = -1; im_init(&b->lv, 256); im_init(&b->ex, 4096);
+  implNd = NULL; if (getenv("EXPOUND_IMPLEMENTATIONS")) { implNd = nd_plain(d); nd_projFns(implNd); }
+  NdDecl *ds = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(NdDecl)); int *names = xmalloc((size_t)(m->n ? m->n : 1) * sizeof(int)), nd = 0;
+  for (int q = 0; q < m->n; q++) {
+    if (!implNd) { ds[nd] = d->decls[m->decls[q]]; names[nd] = nd_constName(d, ds[nd].name); nd++; }
+    else if (nd_implemented(d, m->decls[q], &ds[nd], &names[nd])) nd++;
+  }
+  if (g_given) {   /* the numbers of its expressions are then those of the file, not the export's */
+    im_init(&b->zip, 4096); im_init(&b->duals, 256); int n = 0;
+    for (int q = 0; q < nd; q++) {
+      NdDecl *x = &ds[q], o; if (!ndLean(d, names[q], &o)) o = *x;
+      Handler h;
+      if (TRY(h)) {
+        if (o.kind != x->kind || (x->kind == ND_REC && o.nlist != x->nlist)) raise_fail("another kind than Lean's");
+        uint32_t ty = (uint32_t)ndZip(b, o.type, x->type), val = x->kind == ND_DEF ? (uint32_t)ndZip(b, o.value, x->value) : ndHasValue(x) ? 0 : x->value;   /* no proofs */
+        if (x->kind == ND_REC) { uint32_t *ls = malloc_m((size_t)(3 * x->nlist + 1) * sizeof *ls); memcpy(ls, x->list, (size_t)(3 * x->nlist) * sizeof *ls); for (int k = 0; k < x->nlist; k++) ls[3 * k + 2] = (uint32_t)ndZip(b, o.list[3 * k + 2], x->list[3 * k + 2]); x->list = ls; }
+        x->type = ty; x->value = val; ds[n] = *x; names[n++] = names[q]; try_pop(&h);
+      } else { if (g_ex != EX_FAIL) rethrow(); printf("    %s: not given: %s\n", name_str(names[q]), g_exmsg ? g_exmsg : ""); }
+    }
+    nd = n; im_free(&b->zip); im_free(&b->duals);
+    im_clear(&b->ex); for (int k = 0; k < b->nex; k++) im_insert(&b->ex, (uint64_t)k, (uint64_t)k);
+  } else {
+  for (int q = 0; q < nd; q++) {
+    NdDecl *x = &ds[q]; ndWant(b, x->type);
+    if (ndHasValue(x) && !(x->kind == ND_THM && cfg.skipProofs)) ndWant(b, x->value);
+    if (x->kind == ND_REC) for (int k = 0; k < x->nlist; k++) ndWant(b, x->list[3 * k + 2]);
+  }
+  for (int at = 0; at < b->ntodo; at++) {
+    NdExpr e = d->exprs[b->todo[at]];
+    switch (e.k) {
+      case NE_APP: case NE_LAM: case NE_PI: ndWant(b, e.a); ndWant(b, e.b); break;
+      case NE_LET: ndWant(b, e.a); ndWant(b, e.b); ndWant(b, e.c); break;
+      case NE_PROJ: ndWant(b, e.c); break;
+      default: break;
+    }
+  }
+  /* an expression comes after its parts in the export */
+  qsort(b->todo, (size_t)b->ntodo, sizeof(uint32_t), u32Cmp);
+  ndLevels(b);
+  for (int k = 0; k < b->ntodo; k++) ndExpr(b, b->todo[k]);
+  }
+  Sx **decls = xmalloc((nd ? nd : 1) * sizeof(Sx *));
+#define AT(j) ({ uint64_t v_; if (!im_find(&b->ex, (j), &v_)) raise_subscript(); sxInt((int64_t)v_); })
+  static const char *const kinds[] = { "axiom", "def", "thm", "opaque", "quot", "ind", "ctor", "rec" };
+  for (int q = 0; q < nd; q++) {
+    NdDecl *x = &ds[q]; Sx *s = sxList(10); Sx **l = s->l; int n = 4; decls[q] = s;
+    l[0] = sxAtom(kinds[x->kind]); l[1] = sxName(names[q]);
+    if (x->bad) { l[0] = sxAtom("refused"); l[2] = sxAtom(x->bad); s->n = 3; continue; }
+    l[2] = ndNames(d, x->lps, x->nlps, false); l[3] = AT(x->type);
+    if (ndHasValue(x)) l[n++] = x->kind == ND_THM && cfg.skipProofs ? sxInt(0) : AT(x->value);
+    switch (x->kind) {
+      case ND_DEF: l[n++] = x->hint == -1 ? sxAtom("abbrev") : x->hint == -2 ? sxAtom("opaque") : sxInt(x->hint); break;
+      case ND_IND: l[n++] = sxInt(x->np); l[n++] = sxInt(x->ni); l[n++] = ndNames(d, x->list, x->nlist, true); l[n++] = sxInt(x->flag); break;
+      case ND_CTOR: l[n++] = sxName(nd_constName(d, x->value)); l[n++] = sxInt(x->np); l[n++] = sxInt(x->nf); break;
+      case ND_REC: {
+        l[n++] = sxInt(x->np); l[n++] = sxInt(x->ni); l[n++] = sxInt(x->nmot); l[n++] = sxInt(x->nmin); l[n++] = sxInt(x->flag);
+        Sx *rs = sxList(x->nlist); l[n++] = rs;
+        for (int k = 0; k < x->nlist; k++) { Sx *r = sxList(3); rs->l[k] = r; r->l[0] = sxName(nd_constName(d, x->list[3 * k])); r->l[1] = sxInt(x->list[3 * k + 1]); r->l[2] = AT(x->list[3 * k + 2]); }
+        break;
+      }
+      default: break;
+    }
+    s->n = n;
+  }
+#undef AT
+  if (getenv("MLCHECK_NPAIR")) decls = npAdd(b, decls, &nd);
+  im_free(&b->lv); im_free(&b->ex); free(b->todo);
+  free(ds); free(names); *ndecls = nd; return decls;
+}
+
 void load_module(const char *path, const char *modName) {
   if (!initDone) { im_init(&ctxTab, 4096); im_init(&groupOf, 1024); im_init(&groups, 1024); initDone = true; }
+  bool nd = nd_isPath(path); char *buf = NULL; size_t rd = 0;
+  if (!nd) {
   FILE *in = fopen(path, "rb");
   if (!in) { free(g_exmsg); g_exmsg = xstrdup("cannot read"); throw_ex(EX_FAIL + 100); }
   fseek(in, 0, SEEK_END); long sz = ftell(in); fseek(in, 0, SEEK_SET);
-  char *buf = xmalloc(sz + 1); size_t rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
+  buf = xmalloc(sz + 1); rd = fread(buf, 1, sz, in); fclose(in); buf[rd] = 0;
+  }
   src = buf; srclen = rd; pos = 0;
   File F; memset(&F, 0, sizeof F); File *f = &F;
   if (!expDir) expDir = getenv("MLCHECK_RL_OUT");
@@ -2336,13 +2637,15 @@ void load_module(const char *path, const char *modName) {
   Handler h;
   if (TRY(h)) {
     ws();
-    if (peekc() == '(') pos++; else raise_fail("module file: no (");
+    if (!nd) { if (peekc() == '(') pos++; else raise_fail("module file: no ("); }
     /* first the levels and expressions, which are only stored, and the declarations in order;
        then the declarations, the equations of implemented recursors (ImplAux.Iota.*, rules for
        whnf, see tc.c) first: each waits for what it refers to and is then checked before the
        declarations that need its rule, which the module may list earlier */
     Sx **decls = NULL; int ndecls = 0, capdecls = 0;
-    for (;;) {
+    implNd = NULL; givenNd = nd && g_given;
+    if (nd) decls = exportModule(f, path, &ndecls);
+    else for (;;) {
       ws();
       if (pos >= srclen || peekc() == ')') break;
       Sx *x = item();
