@@ -1,13 +1,13 @@
 # The level solver
 
 It finds universe levels for a proof with which Leanabelle's model needs no universe axioms, and writes them as a level file, which
-the expounder reads (`EXPOUND_LEVELS`). `solver/scripts/LEVELS.md` says how a round goes. `build.sh` builds it as `solver/src/mlcheck.exe`,
+the expounder reads (`EXPOUND_LEVELS`). `docs/run.md` has its place on the way from an export to derivations, `solver/scripts/LEVELS.md` says how a round goes. `build.sh` builds it as `solver/src/mlcheck.exe`,
 the name that its scripts use; its settings are called `MLCHECK_...`, except those for exports and level files (`EXPOUND_...`).
 
 | | |
 |---|---|
 | `solver/src/` | the program |
-| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), modules solved at the same time (`parallel.py`), what is taken from an earlier round (`reuse.py`), tests (`test_small.sh`, `test_levels.sh`, `test_reuse.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
+| `solver/scripts/` | rounds (`level_round.sh`, `levels.sh`), modules solved at the same time (`parallel.py`), what is taken from an earlier round (`reuse.py`), tests (`test_small.sh`, `test_levels.sh`, `test_reuse.sh`, `test_order.sh`, `test_uses.sh`, `test_time.sh`), and the settings and helper scripts of the runs that led to round h7u, some with paths of the machines they were used on |
 | `solver/tools/` | reading the solver's listings (`MLCHECK_LUSES`, `MLCHECK_DEPS`, failing units) |
 | `shared/` | `ndjson.c`, `ndjson.h`: Lean's export and level files, for both programs. `solver/src/expounder.h` stands for the expounder's header there |
 

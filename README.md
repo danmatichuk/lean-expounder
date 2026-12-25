@@ -15,12 +15,13 @@ Lean: it has no parser, elaborator or tactics.
 
 | | |
 |---|---|
+| `docs/run.md` | **the whole way, from Lean's export to derivations**, with the commands |
 | `solver/` | the level solver, a program of its own that is built with this one: `docs/level-solver.md` |
 | `shared/` | what both programs use: Lean's export and level files (`ndjson.c`) |
-| `src/` | the program; `scan.c` and `sample.c` are development tools apart from it |
+| `src/` | the program; apart from it `scan.c`, which looks through finished derivations, and `sample.c`, a development tool |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/theorems.sh` tests `EXPOUND_THEOREMS`; `tests/levels.sh`: level files |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/theorems.sh` tests `EXPOUND_THEOREMS`; `tests/levels.sh`: level files; `tests/structures.sh`: what a derivation says of inductive types; `tests/circular.sh`, `tests/variables.sh`, `tests/scan.sh`: faults that `src/scan.c` must find; `tests/added.sh`: derivations of the small proof that the solver's `test_small.sh` leaves |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build
