@@ -101,8 +101,8 @@ static TLS IMap tyTmp, whnfC, whnfCoreC, whnfCoreKC, defeqC, unfoldC, ufC, local
    a projection reduces only when its structure's whnfCore is a constructor. Its own caches. */
 static TLS bool cheapProj = false;
 static TLS int ownBusy = 0;
-static void cycReset(void);
-void tc_declReset(void) { extern void tc_hintReset(void); tc_hintReset(); cheapProj = false; ownBusy = 0; cycReset(); }   /* a timeout's longjmp may leave them set */
+static void cycReset(void); static void recDepthReset(void);
+void tc_declReset(void) { extern void tc_hintReset(void); tc_hintReset(); cheapProj = false; ownBusy = 0; cycReset(); recDepthReset(); }   /* a timeout's longjmp may leave them set */
 /* proj facts from the structure value's non-zeroness, not the constructor arguments' memberships */
 static int projNzOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_PROJ_NZ"); e = c ? atoi(c) != 0 : 1; } return e; }
 static int cheapOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_CHEAP_PROJ"); e = c ? atoi(c) != 0 : 1; } return e; }
@@ -1891,7 +1891,8 @@ extern bool g_ctrace;
    (unfolding instead of comparing arguments) can take; a failure below such a cut is not kept.
    By pair of nodes; the frames a longjmp left are dropped when met, all at a declaration */
 static TLS IMap cycM; static TLS bool cycInit = false;
-typedef struct { IMap m; uint64_t cuts; } CycScope;
+typedef struct { IMap m; uint64_t cuts; int rec; } CycScope;
+static TLS int recDepth;
 static TLS struct { uint64_t key; char *sp; } cycS[1 << 16];
 static TLS int nCyc;
 static int cycleOn(void) { static int e = -1; if (e < 0) { const char *c = getenv("EXPOUND_DERIVATION_CYCLE"); e = c ? atoi(c) != 0 : 1; } return e; }
@@ -1911,8 +1912,8 @@ void tc_cycRestore(int k) {
 }
 /* a question of its own, whose answer is kept for all (a constant's level theorem, stages.c): the conversions under way
    outside do not count in it, nor its cuts outside. A constant is asked for once, so this ends too */
-void tc_cycOpen(CycScope *c) { if (!cycInit) { im_init(&cycM, 4096); cycInit = true; } c->m = cycM; c->cuts = cycCuts; im_init(&cycM, 256); }
-void tc_cycClose(CycScope *c) { im_free(&cycM); cycM = c->m; cycCuts = c->cuts; }
+void tc_cycOpen(CycScope *c) { if (!cycInit) { im_init(&cycM, 4096); cycInit = true; } c->m = cycM; c->cuts = cycCuts; c->rec = recDepth; recDepth = 0; im_init(&cycM, 256); }
+void tc_cycClose(CycScope *c) { im_free(&cycM); cycM = c->m; cycCuts = c->cuts; recDepth = c->rec; }
 static bool defeqCore(Term *t, Term *s);
 /* defeqCore, the pair marked as under way; false at once if it is already */
 static bool defeqCycle(Term *t, Term *s, bool *cut) {
@@ -2178,11 +2179,15 @@ static bool stageHeads(Spine xs, Spine ys, int *lev) {
 static Term *mkEq(Level *w, Term *T, Term *a, Term *b) { LevelList *l = ll_intern(&w, 1); return mkApp(mkApp(mkApp(mkConst(name_intern("Eq"), l), T), a), b); }
 static Term *mkEqRefl(Level *w, Term *T, Term *a) { LevelList *l = ll_intern(&w, 1); return mkApp(mkApp(mkConst(name_intern("Eq.refl"), l), T), a); }
 static Term *headPis(Term *t) { while (t->kind == K_PI) t = t->u.c.b; return headOf(t); }
-static int recDepth = 0;
+/* how deep one recursor's minor premise may hold the next: a type of n constructors is a case distinction n - 1 deep. A setting
+   (EXPOUND_REC_DEPTH), since both directions are tried at each depth */
+static TLS int recDepth = 0;
+static void recDepthReset(void) { recDepth = 0; }   /* a stop's longjmp leaves it as it was then */
+static int recDepthMax(void) { static int m = -1; if (m < 0) { const char *e = getenv("EXPOUND_REC_DEPTH"); m = e ? atoi(e) : 64; } return m; }
 static Term *stageRec(Spine xs, Spine ys, int k) {
   CDecl *d = lookup(xs.h->x);
   int np = d->np, nm = d->nmin, ni = d->ni;
-  if (d->nmot != 1 || xs.h->u.ls->n != ys.h->u.ls->n || xs.h->u.ls->n == 0 || recDepth > 3) return NULL;
+  if (d->nmot != 1 || xs.h->u.ls->n != ys.h->u.ls->n || xs.h->u.ls->n == 0 || recDepth > recDepthMax()) return NULL;
   int nEq = name_intern("Eq"), nRefl = name_intern("Eq.refl"), nEqRec = name_intern("Eq.rec"), nFunext = name_intern("funext");
   if (!lookup(nEq) || !lookup(nRefl) || !lookup(nEqRec)) return NULL;
   CDecl *id = d->recInd >= 0 ? lookup(d->recInd) : NULL;
@@ -2339,6 +2344,13 @@ static bool stepBoth(Term *t, Term *s) { Term *t2 = unfold(t); Term *s2 = unfold
 static bool stepL(Term *t, Term *s) { Term *t2 = unfold(t); return step(t2, s) && okVia(t, s, t2, s); }
 static bool stepR(Term *t, Term *s) { Term *s2 = unfold(s); return step(t, s2) && okVia(t, s, t, s2); }
 static bool stuck(Term *t, Term *s);
+/* stages: c was unfolded first, being the higher, and its body at two levels did not do. If d is an abbreviation for
+   the same constant (outParam C at another level), d is unfolded alone and the two compared; swap: d is the left side */
+static bool stageUnder(Term *c, Term *d, bool swap) {
+  Term *d1 = unfold(d), *h = headOf(c), *k = headOf(whnfCore(d1));
+  if (h->kind != K_CONST || k->kind != K_CONST || k->x != h->x) return false;
+  return swap ? step(d1, c) && okVia(d, c, d1, c) : step(c, d1) && okVia(c, d, c, d1);
+}
 static bool lazyDelta(Term *t, Term *s) {
   Term *x = reduceNat(t);
   if (x) return defeq(x, s) && okVia(t, s, x, s);
@@ -2350,8 +2362,8 @@ static bool lazyDelta(Term *t, Term *s) {
   if (!dt && !ds) return stuck(t, s);
   if (dt && !ds) { Term *s2 = unfoldProjApp(s); if (s2) return step(t, s2) && okVia(t, s, t, s2); return stepL(t, s); }
   if (!dt && ds) { Term *t2 = unfoldProjApp(t); if (t2) return step(t2, s) && okVia(t, s, t2, s); return stepR(t, s); }
-  if (ht < hs) return stepR(t, s);
-  if (hs < ht) return stepL(t, s);
+  if (ht < hs) return stepR(t, s) || (stagesOn() && stageUnder(s, t, true));
+  if (hs < ht) return stepL(t, s) || (stagesOn() && stageUnder(t, s, false));
   bool af = argsFirst(ht, t, s);
   if (af && sameHeadArgs(t, s)) return true;
   if (stepBoth(t, s)) return true;

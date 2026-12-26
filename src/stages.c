@@ -321,7 +321,7 @@ bool stage_check(int c, bool native) {
   bool ok = appsTyped(&seen, t) && (native || (appsTyped(&seen, v) && defeq(t, tyOf(v))));
   curSelf = old; im_free(&seen); return ok;
 }
-typedef struct { IMap m; uint64_t cuts; } CycScope; extern void tc_cycOpen(CycScope *c), tc_cycClose(CycScope *c);   /* tc.c */
+typedef struct { IMap m; uint64_t cuts; int rec; } CycScope; extern void tc_cycOpen(CycScope *c), tc_cycClose(CycScope *c);   /* tc.c */
 static bool wantOk(int c, CDecl *d) {
   if (d->stageThm == 0) {
     d->stageThm = -1;   /* under way: a request from below is refused; a stop leaves it so */

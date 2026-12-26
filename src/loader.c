@@ -458,6 +458,34 @@ static int stageOf(const char *name) {
   size_t n = strlen(name); if (n <= 7 || strcmp(name + n - 7, "._stage") != 0 || !stagesOn()) return -1;
   char *b = xstrdup(name); b[n - 7] = 0; int c = name_intern(b); free(b); return c;
 }
+/* A definition that is checked early, or waited for, by an equation of an implemented recursor (load_module), and its comparison theorem:
+   the theorem stands after it in the module, but the recursor, checked early too, needs it. So it is made ready right after
+   its constant, before those that wait for this, if every constant it speaks of has its own theorem by then; if not, it
+   keeps its place in the module */
+static struct { Sx **decls; bool *done, *eager; IMap *posOf; } early;
+static int stagePos(int c) { uint64_t v; return im_find(early.posOf, (uint64_t)stage_thmName(c), &v) ? (int)v : -1; }
+static bool stagesDone(IMap *seen, Term *t, int self) {
+  if (im_find(seen, t->id, NULL)) return true;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_CONST) { int p = t->x == self ? -1 : stagePos(t->x); return p < 0 || early.done[p]; }
+  if (t->kind == K_LAM || t->kind == K_PI) { if (!stagesDone(seen, varTy(t->u.c.a), self)) return false; }
+  Term *cs[2]; int n = children(t, cs);
+  for (int i = 0; i < n; i++) if (!stagesDone(seen, cs[i], self)) return false;
+  return true;
+}
+static Sx *earlyStage(int c, CDecl *d) {
+  uint64_t v; if (!early.decls || !stagesOn() || d->kind != C_DEF || !im_find(early.posOf, (uint64_t)c, &v)) return NULL;
+  bool asked = early.eager[v]; for (int k = 0; k < npending && !asked; k++) asked = pending[k].c == c;
+  if (!asked) return NULL;
+  int p = stagePos(c); if (p < 0 || early.done[p]) return NULL;
+  IMap seen; im_init(&seen, 64); bool ok = stagesDone(&seen, d->value, c); im_free(&seen);
+  if (!ok) return NULL;
+  early.done[p] = true; return early.decls[p];
+}
+static void makeReady(Sx *x) {
+  if (nready == capready) { capready = capready ? 2 * capready : 64; ready = xrealloc(ready, capready * sizeof(Sx *)); }
+  ready[nready++] = x;
+}
 static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
   promote(ty);
   if (d->kind == C_DEF) promote(d->value);
@@ -466,13 +494,13 @@ static void add(const char *name, int *lps, int nlps, Term *ty, CDecl *d) {
   int c = name_intern(name);
   addDecl(c, d);
   int sc = stageOf(name); if (sc >= 0) stage_setThm(sc, c);
+  Sx *es = earlyStage(c, d); if (es) makeReady(es);
   /* the waiting declarations of c, newest first, to the ready queue */
   int k2 = 0;
   Pending *keep = xmalloc((npending ? npending : 1) * sizeof(Pending));
   for (int k = npending - 1; k >= 0; k--) {
     if (pending[k].c == c) {
-      if (nready == capready) { capready = capready ? 2 * capready : 64; ready = xrealloc(ready, capready * sizeof(Sx *)); }
-      ready[nready++] = pending[k].sx;
+      makeReady(pending[k].sx);
       free(pending[k].name);
     }
   }
@@ -2124,6 +2152,7 @@ void load_module(const char *path, const char *modName) {
       if (x->n >= 2 && x->l[1]->k == SX_S && (isA(x->l[0], "def") || isA(x->l[0], "thm") || isA(x->l[0], "opaque") || isA(x->l[0], "axiom")))
         im_update(&posOf, (uint64_t)name_intern(sx_str(x->l[1])), (uint64_t)q);
     }
+    early.decls = decls; early.done = done; early.eager = eager; early.posOf = &posOf;
     #define PULL_EAGER() do { \
       bool found = true; \
       while (found) { \
@@ -2167,12 +2196,14 @@ void load_module(const char *path, const char *modName) {
     }
     PULL_EAGER();
     #undef PULL_EAGER
+    early.decls = NULL;
     runProofs(f);
     if (g_trustModule && hashing()) hashRest(f, modName, decls, ndecls);
     if (ovCur) { ovCur->buf = buf; buf = NULL; ovCur->arena = marena; marena = NULL; }
     free(done); free(eager); im_free(&posOf); free(decls);
     try_pop(&h);
   } else {
+    early.decls = NULL;
     for (int k = 0; k < npj; k++) { free(pjobs[k].name); free(pjobs[k].msg); }
     npj = 0;
     free(buf); marena_free(); im_free(&f->openC); free(f->levels); free(f->ex); free(f->tempIdx);
