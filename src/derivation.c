@@ -1131,7 +1131,7 @@ void derivation_workerPhase(MBuf *o, bool shOn, long shLOff, long shTOff) {
     for (int k = 0; k < 12; k++) im_clear(ms[k]);
     im_clear(&varsM); im_clear(&nodeVarM);
   }
-  npathE = 0; nFacts = 0; nBr = 0; ffreeAll(); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
+  npathE = 0; nFacts = 0; nBr = 0; ffreeAll(); if (subInit) im_clear(&subF); if (missInit) im_clear(&missF); if (repairInit) im_clear(&repairM);
   /* a large fact table not kept */
   if (capFacts > (1 << 20)) { free(facts); free(hyps); free(writtenF); facts = NULL; hyps = NULL; writtenF = NULL; size_t b = (size_t)capFacts * (sizeof(Fact) + sizeof(Fvs *) + sizeof(long)); ATOMIC_SUB(g_derivation_bytes, b); g_my_bytes -= (long)b; capFacts = 0; }
   if (writtenF) memset(writtenF, 0, capFacts * sizeof(long));
