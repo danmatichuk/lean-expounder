@@ -134,29 +134,35 @@ def same_lift1(name, thm, dom):
     return f
 
 def family(name, thm, up_, vp):
-    """sum, prod: the values' stage by the theorem on lift, the index type's by unfolding"""
+    """sum, prod: the values' stage by the theorem on lift, the index type's by unfolding. The levels that the
+    solver chooses, of the result and of a function type, from the statements"""
     def f():
         u, v = P(up_), P(vp); us, vs = P(up_ + '_s'), P(vp + '_s'); u2, v2 = M(u, us), M(v, vs)
-        r = lambda a, b: M(S(a), M(b, a)); R = r(u, v); R2 = r(u2, v2); T, l = Card(R2), cl(R2)
+        def r(a, b):
+            t = inst(name, (a, b), ())
+            while t[0] == 'pi': t = t[2]
+            return t[2][0]
+        R = r(u, v); R2 = r(u2, v2); T, l = Card(R2), cl(R2)
         o = lambda a, b, I, f: App(C(name, a, b), I, f)
         def pf(I, f):
             x = o(u, v, I, f); W = M(R, vs); g = Lam(I, lambda i: lift(vs, v, App(f, i))); F = Pi(I, lambda _: Card(v2))
             y = o(u, v2, I, g); z = o(u, v2, I, f); Rm = M(R, vs); Tm, lm = Card(Rm), cl(Rm)
-            fe = App(C('funext', S(u), S(S(v2))), I, Lam(I, lambda _: Card(v2)), g, f, Lam(I, lambda i: lself(vs, v, App(f, i))))
+            fa = (I, Lam(I, lambda _: Card(v2)), g, f, Lam(I, lambda i: lself(vs, v, App(f, i)))); fl = (S(u), S(S(v2)))
+            fe = App(C('funext', *fl), *fa)
             h = chain(lm, Tm, x, (lift(vs, R, x), symm(lm, Tm, lift(vs, R, x), x, lself(vs, R, x))),
-                (y, App(C(thm, u, v, vs), I, f)), (z, congr(IM(S(u), S(S(v2))), F, lm, Tm, Lam(F, lambda k: o(u, v2, I, k)), g, f, fe)))
+                (y, App(C(thm, u, v, vs), I, f)), (z, congr(eqn(inst('funext', fl, fa))[0], F, lm, Tm, Lam(F, lambda k: o(u, v2, I, k)), g, f, fe)))
             return up(lm, Tm, l, T, x, z, h)
         return Lam(Type(u), lambda I: Lam(Pi(I, lambda _: Card(v)), lambda f: pf(I, f)))
     return f
 
 def statement(name):
     """name's level parameters and type, from the exports: a function of the levels to a term"""
-    key = '(thm "%s" ' % name
+    keys = ['\n(%s "%s" ' % (k, name) for k in ('thm', 'def')]
     for p in open(lst, encoding='utf-8'):
-        t = open(p.strip(), encoding='utf-8').read(); k = t.find('\n' + key)
+        t = open(p.strip(), encoding='utf-8').read(); k = max(t.find(x) for x in keys)
         if k >= 0: break
-    else: sys.exit('no theorem ' + name)
-    m = re.match(r'\(thm "[^"]*" \(([^)]*)\) (\d+)', t[k + 1:]); ps = re.findall(r'"([^"]*)"', m[1])
+    else: sys.exit('no theorem or definition ' + name)
+    m = re.match(r'\((?:thm|def) "[^"]*" \(([^)]*)\) (\d+)', t[k + 1:]); ps = re.findall(r'"([^"]*)"', m[1])
     return ps, reader(ps, m[2], t[:k].split('\n'))
 
 def reader(ps, n, lines):
@@ -260,23 +266,26 @@ def inst(name, ls, args):
 
 def rank():
     """rank is an opaque constant: by its equation the supremum of the sizes of the independent sets, at either stage; both
-    lifted are the same supremum at a stage above (lift_iSup), the sizes being bounded by that of the module"""
+    lifted are the same supremum at a stage above (lift_iSup; above w: the supremum there is over cardinals of level k + 1 at least), the sizes being bounded by that of the module"""
     r, m = P('u_1'), P('u_2'); ms = P('u_2_s'); w = M(m, ms); r2 = M(r, P('u_1_s'))
     rk = lambda a, b, xs: App(C('Module.rank', a, b), *xs)
     def sup(q, k, x):      # the right side of rank_def: iSup K I inst f
         y = eqn(inst('Module.rank_def', (q, k), x))[3]; return y, y[1][1][2], y[2]
     def lifted(k, y, I, f, X):
-        """the lift of y to w as a supremum: the equation's level, type, sides, proof"""
-        K = Card(k); a = S(k); le = C('Cardinal.instLE', k); rg = App(C('Set.range', a, S(k)), K, I, f); top = mk(k, X)
+        """the lift of y above w as a supremum: the equation's level, type, sides, proof"""
+        K = Card(k); a = S(k); le = C('Cardinal.instLE', k); top = mk(k, X)
+        J = y[1][1][1][1][2][1]; sub = I[1][1][2][0]; rg = App(C('Set.range', a, J), K, I, f)   # J: the sort of I
+        if J[0] != 'succ': sys.exit('Module.rank_def: the sort of the index type')
+        ms = App(C('Set.instMembership', a), K); ml = inst('Set.instMembership', (a,), (K,))[1][1][2][1]
         Le = lambda c: App(C('LE.le', a), K, le, c, top); ub = App(C('upperBounds', a), K, le, rg)
         def bound(c):
-            p = Lam(I, lambda i: Eq(S(a), K, ('app', f, i), c)); ex = App(C('Exists', S(k)), I, p)
-            sz = lambda i: App(C('Cardinal.mk_set_le', k), X, App(C('Subtype.val', a), I[1][2], I[2], i))
+            p = Lam(I, lambda i: Eq(S(a), K, ('app', f, i), c)); ex = App(C('Exists', J), I, p)
+            sz = lambda i: App(C('Cardinal.mk_set_le', k), X, App(C('Subtype.val', sub), I[1][2], I[2], i))
             mt = lambda i: Lam(K, lambda z: Lam(Eq(S(a), K, ('app', f, i), z), lambda _: Le(z)))
-            return Lam(ex, lambda h: App(C('Exists.rec', S(k)), I, p, Lam(ex, lambda _: Le(c)),
+            return Lam(ex, lambda h: App(C('Exists.rec', J), I, p, Lam(ex, lambda _: Le(c)),
                 Lam(I, lambda i: Lam(Eq(S(a), K, ('app', f, i), c), lambda e: App(C('Eq.rec', Z, S(a)), K, ('app', f, i), mt(i), sz(i), c, e))), h))
-        bd = App(C('Exists.intro', S(a)), K, Lam(K, lambda z: App(C('Membership.mem', a, a), K, App(C('Set', a), K), App(C('Set.instMembership', a), K), ub, z)), top, Lam(K, bound))
-        lv = (w, k, k); return eqn(inst('Cardinal.lift_iSup', lv, (I, f, bd))) + (App(C('Cardinal.lift_iSup', *lv), I, f, bd),)
+        bd = App(C('Exists.intro', S(a)), K, Lam(K, lambda z: App(C('Membership.mem', a, ml), K, App(C('Set', a), K), ms, ub, z)), top, Lam(K, bound))
+        lv = (S(w), J[1], k); return eqn(inst('Cardinal.lift_iSup', lv, (I, f, bd))) + (App(C('Cardinal.lift_iSup', *lv), I, f, bd),)
     def pf(*x):
         X = x[1]; ya, Ia, fa = sup(r, m, x); yb, Ib, fb = sup(r2, w, x); T, l = Card(w), cl(w); a, b = rk(r, m, x), rk(r2, w, x)
         l1, T1, c1, R1, h1 = lifted(m, ya, Ia, fa, X); l2, T2, c2, R2, h2 = lifted(w, yb, Ib, fb, X); z = T2[2][0]
