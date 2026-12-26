@@ -161,6 +161,7 @@ void rl_begin(void);                       /* forget unknowns and constraints */
 int rl_solve(Str *report);                 /* least solution; the number of constraints that fail */
 int rl_nunknowns(void);
 void rl_dump(void);
+void rl_core(const char *who);             /* MLCHECK_RL_UNSATCORE: a smallest clashing set of constraints */
 int rl_solve_prefix(long m, Str *report);
 int rl_solve_parts(void (*bad)(int owner, const char *msg));   /* a unit in independent parts; the number that fail */
 int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report);   /* one of the three, within the time limit */

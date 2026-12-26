@@ -1362,6 +1362,55 @@ static int rl_check(Str *report, bool cyc) {
   return bad;
 }
 
+/* MLCHECK_RL_UNSATCORE: when a declaration does not fit even with every free level dropped, a smallest
+   (irredundant) set of its constraints that still have no common solution, each with the declaration it
+   comes from. Off by default. Deletion-based: a constraint is dropped when the rest are still unsolvable,
+   so what is left is a minimal clash -- every one of it is needed for the contradiction.
+   coreFits compacts the active constraints to the front of a copy and asks rl_solve, so the verdict is
+   exactly the solver's own (the guided search included), not a weaker check. */
+static Con *coreSave = NULL;
+static bool coreFits(const uint8_t *active) {
+  long n = 0;
+  for (long i = 0; i < ncons; i++) if (active[i]) coreSave[n++] = cons[i];
+  Con *keep = cons; long nkeep = ncons;
+  cons = coreSave; ncons = n;
+  for (int u = 0; u < nunk; u++) sol[u].n = 0;
+  int bad = rl_solve(NULL);
+  cons = keep; ncons = nkeep;
+  return bad == 0;
+}
+void rl_core(const char *who) {
+  if (ncons <= 0) { printf("      (no constraints)\n"); return; }
+  uint8_t *active = xmalloc(ncons);
+  memset(active, 1, ncons);
+  coreSave = xmalloc(ncons * sizeof(Con));
+  if (coreFits(active)) { printf("      (no clash: the constraints do fit together)\n"); free(active); free(coreSave); coreSave = NULL; fflush(stdout); return; }
+  double t0 = now_sec(); const char *bs = getenv("MLCHECK_RL_CORESECS"); double budget = bs ? atof(bs) : 60.0;
+  bool full = true;
+  for (long i = 0; i < ncons; i++) {
+    if (!active[i]) continue;
+    if (now_sec() - t0 > budget) { full = false; break; }
+    active[i] = 0;
+    if (coreFits(active)) active[i] = 1;   /* needed for the clash: keep it */
+  }
+  long m = 0; for (long i = 0; i < ncons; i++) if (active[i]) m++;
+  printf("      %s set of %ld clashing constraints of %s%s:\n", full ? "smallest" : "a", m, who, full ? "" : " (time limit; not fully reduced)");
+  (void)coreFits(active);   /* leave solLevel at the core's own least solution, for the i.e. forms */
+  bool saved = rl_on; rl_on = false;
+  for (long i = 0; i < ncons; i++) if (active[i]) {
+    Level *l = apply_h(cons[i].l), *r = apply_h(cons[i].r);
+    bool ok = cons[i].kind == 0 ? (l == r || (lv_leq(l, r) && lv_leq(r, l))) : lv_leq(l, r);
+    Str b; str_init(&b);
+    lv_toString(&b, cons[i].l); str_add(&b, cons[i].kind == 0 ? "  =  " : "  <=  "); lv_toString(&b, cons[i].r);
+    str_add(&b, "   i.e. "); lv_toString(&b, l); str_add(&b, cons[i].kind == 0 ? "  =  " : "  <=  "); lv_toString(&b, r);
+    printf("        %s%s      @ %s  in %s\n", ok ? "" : "clashes: ", b.s,
+      cons[i].site >= 0 ? name_str(cons[i].site) : "-", cons[i].owner >= 0 ? name_str(cons[i].owner) : "-");
+    str_free(&b);
+  }
+  rl_on = saved; im_clear(&applyMemo);
+  free(active); free(coreSave); coreSave = NULL; fflush(stdout);
+}
+
 /* The heights of a unit (since rl_begin) have the time of one declaration (MLCHECK_DECL_SECONDS, or MLCHECK_RL_SECONDS) together: rl_late is set when it is over. The declaration
    that is checked at the moment, if any, does not lose what they take. Then every unknown is zero, as for heights that do not fit. */
 static bool inTime(int (*f)(void *), void *x, int *res) {

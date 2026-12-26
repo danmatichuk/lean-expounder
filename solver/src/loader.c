@@ -1425,6 +1425,9 @@ static void rl_close(void) {
   rl_wantBlame = false;
   rlUnits++;
   { const char *dn = getenv("MLCHECK_RL_DUMP"); if (dn && strcmp(dn, rlFirst) == 0) { printf("    constraints of %s:\n", rlFirst); rl_dump(); } }
+  { const char *cn = getenv("MLCHECK_RL_UNSATCORE");
+    if (cn && bad && (strcmp(cn, "1") == 0 || strcmp(cn, "all") == 0 || strcmp(cn, rlFirst) == 0)) {
+      printf("    %s does not fit; the clash:\n", rlFirst); fflush(stdout); rl_core(rlFirst); } }
   if (bad && !rl_late && rlStmtMark >= 0 && !rlGroup && nrlAdded == 1) {
     /* the statement alone: if it has a solution, the proof is what fails (to be proved again) */
     Str rep2; str_init(&rep2);
