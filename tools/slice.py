@@ -1,5 +1,6 @@
-"""slice.py LIST ROOTS OUT [EXTRA]: the part of solved modules (LIST: MODULE.sexp, one a line, in checking order) that some declarations need.
+"""slice.py LIST ROOTS OUT [WITHOUT]: the part of solved modules (LIST: MODULE.sexp, one a line, in checking order) that some declarations need.
 ROOTS: lines "name", or "module M" for all declarations of a module, or "optional name" (no error if there is none).
+WITHOUT: names, one a line, that are left out with all that depends on them (OUT/without.txt).
 OUT gets x/MODULE.sexp, list (modules with a declaration that is needed) and needed.txt (the declarations' names).
 A structure without its constructor in LIST, and what needs it, is reported: OUT/lack.tsv."""
 import os, re, shutil, sys, time
@@ -77,14 +78,32 @@ for l in open(roots, encoding="utf-8"):
     if n in where: start.append(n)
     elif not o: sys.exit("no declaration " + n)
 start += [n for n, (i, l) in where.items() if l.startswith("(quot ")]
-lack = {}; todo = list(start); need = set(start)
+lack = {}; todo = list(start); need = set(start); users = {}
 while todo:
     # by module, so that few modules are read twice
     todo.sort(key=lambda n: where[n][0]); n = todo.pop(); i = where[n][0]
     for x in [j for j in cache if j > i + 3]: del cache[x]
     for x in deps(n):
+        users.setdefault(x, []).append(n)
         if x not in where: lack.setdefault(x, []).append(n)
         elif x not in need: need.add(x); todo.append(x); use[x] = n
+if len(sys.argv) > 4:
+    bad = [esc(l.strip()) for l in open(sys.argv[4], encoding="utf-8") if l.strip()]; bad = [n for n in bad if n in need]; out_ = set(bad); todo = list(bad)
+    while todo:
+        for x in users.get(todo.pop(), ()):
+            if x not in out_: out_.add(x); todo.append(x)
+    need -= out_; lack = {x: [n for n in u if n in need] for x, u in lack.items()}; lack = {x: u for x, u in lack.items() if u}
+    # what only the declarations left out used goes too: needed again from the roots that stay
+    keep = set(n for n in start if n in need); back = {}
+    for x, u in users.items():
+        for n in u: back.setdefault(n, []).append(x)
+    todo = list(keep)
+    while todo:
+        for x in back.get(todo.pop(), ()):
+            if x in where and x not in keep: keep.add(x); todo.append(x)
+    need = keep
+    os.makedirs(out, exist_ok=True); open(out + "/without.txt", "w", encoding="utf-8", newline="\n").writelines(l + "\n" for l in sorted(out_))
+    print(len(bad), "left out by name,", len(out_), "with what depends on them", flush=True)
 print(len(need), "declarations needed, %d s" % (time.time() - t0), flush=True)
 shutil.rmtree(out + "/x", ignore_errors=True); os.makedirs(out + "/x"); O = os.path.abspath(out).replace("\\", "/"); new = []; names = []; ANY = re.compile(r"^\([a-z]\w+ " + S)
 for i, f in enumerate(files):
