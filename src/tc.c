@@ -639,7 +639,8 @@ static IVec betaMems(Term *f, Term **args, int n) {
 static IVec constMems(Term *c, Term **args, int n) { return betaMems(tyOf(c), args, n); }
 static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b.v[k]); }
 
-static Term *projTypeF(int s, int i, Term *e, IVec *steps);
+static Term *projTypeAt(int s, int i, Term *e, Term *te, IVec *steps);
+static Term *projTypeF(int s, int i, Term *e, IVec *steps) { return projTypeAt(s, i, e, tyOf(e), steps); }
 Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
 
 /* ---------------- the stage model (EXPOUND_MODE=no-universes and zfc) ----------------
@@ -1081,9 +1082,10 @@ static Term *infer(Term *t) {
 }
 
 /* the type of field i of e, a structure s; with the whnf facts of the walk (derivations) */
-static Term *projTypeF(int s, int i, Term *e, IVec *steps) {
+/* te: e's type, or one equal to it */
+static Term *projTypeAt(int s, int i, Term *e, Term *te, IVec *steps) {
   size_t m = smark();
-  Term *ety = whnf(tyOf(e));
+  Term *ety = whnf(te);
   Spine sp = spine(ety);
   if (sp.h->kind != K_CONST) err("projection of a non-structure");
   int I = sp.h->x; LevelList *ls = sp.h->u.ls;
@@ -2550,6 +2552,81 @@ static bool stageEta(Term *t, Term *s) {
   }
   srelease(m); return r;
 }
+/* C.{ls} xs == b, where only C at other levels unfolds to b: C.{ls} xs == C.{ls'} xs by C's theorem (_stage), and that
+   one unfolds to b. The levels ls' are read off b's head: C's value has the same head, at levels p + k for parameters p of C */
+static bool stageVia1(Term *a, Term *b) {
+  Term *h = headOf(a);
+  if (h->kind != K_CONST || h->u.ls->n == 0) return false;
+  CDecl *d = lookup(h->x);
+  if (!d || d->kind != C_DEF || !d->value || d->nlps != h->u.ls->n) return false;
+  Term *v = d->value; while (v->kind == K_LAM) v = v->u.c.b;
+  Term *wb = whnf(b), *g = headOf(v), *k = headOf(wb);
+  if (g->kind != K_CONST || k->kind != K_CONST || g->x == h->x) return false;
+  if (g->x != k->x) {   /* by way of another definition */
+    Term *a1 = whnfCore(unfold(a));
+    if (a1 == a || headOf(a1)->kind != K_CONST || headOf(a1)->x != g->x || !stageVia1(a1, b)) return false;
+    if (derivation_on) { Term *ch[3] = {a, a1, b}; derivation_chain(ch, 3); }
+    return true;
+  }
+  if (g->u.ls->n != k->u.ls->n) return false;
+  size_t m = smark(); bool r;
+  Level **ls = salloc(d->nlps * sizeof(Level *)); for (int j = 0; j < d->nlps; j++) ls[j] = h->u.ls->l[j];
+  for (int i = 0; i < g->u.ls->n; i++) {
+    Level *x = g->u.ls->l[i], *y = k->u.ls->l[i];
+    while (x->kind == L_SUCC && y->kind == L_SUCC) { x = x->a; y = y->a; }
+    if (x->kind != L_PARAM) continue;
+    for (int j = 0; j < d->nlps; j++) if (d->lps[j] == x->p && !lv_eq(ls[j], y)) ls[j] = y;   /* the same levels: the two unfolded, where the conversion itself was cut short */
+  }
+  {
+    Spine xs = spine(a); Term *a1 = mkApps(mkConst(h->x, ll_intern(ls, d->nlps)), xs.args, xs.n), *w1;
+    r = defeq(a, a1) && (defeq(w1 = whnf(a1), wb) || appEq(w1, wb));   /* by its parts too: the pair can be kept as unequal from a conversion cut short */
+    if (r && derivation_on) { Term *ch[5] = {a, a1, w1, wb, b}; derivation_chain(ch, 5); }
+  }
+  srelease(m); return r;
+}
+bool stageVia(Term *a, Term *b) {
+  static TLS int in = 0;   /* not inside itself */
+  if (!stagesOn() || in) return false;
+  bool r = false; Handler e; in = 1;
+  if (TRY(e)) { r = stageVia1(a, b) || stageVia1(b, a); try_pop(&e); } else { in = 0; rethrow(); }
+  in = 0; return r;
+}
+/* a, the projection k of t, in the type that it has where t is taken at the type ts, equal to its own by a theorem
+   (the structure at other levels): the fields' types are then equal only as the two structures are, and no conversion
+   shows it. Its typing, for this one use, into P with its type's inclusion in dom */
+static bool projMemAt(Term *a, int k, Term *t, Term *ts, Term *dom, IVec *P) {
+  Term *tt = tyOf(t); int ind = a->u.pj.s, i0, a0;
+  if (tt == ts || defeq(tyOf(a), dom)) return false;
+  i0 = tyFact(t); a0 = tyFact(a);
+  int p[2] = { i0, derivation_get(tt, ts) }, i1;
+  derivation_typing("tyconv", t, ts, p, 2); bool ok = derivation_tyKnown(t, &i1); derivation_tySet(t, i0);
+  if (!ok) return false;
+  IVec Q = {0}, st = {0};
+  iv_push(&Q, i1); iv_push(&Q, whnfFact(ts));
+  Spine s = spine(whnf(ts));
+  iv_cat(&Q, constMems(s.h, s.args, s.n));
+  Term *u = projTypeAt(ind, k, t, ts, &st); iv_cat(&Q, st);
+  if (isProp(u)) { iv_push(&Q, tyFact(u)); iv_push(&Q, whnfFact(tyOf(u))); }
+  int e = subFact(u, dom);
+  derivation_typing("proj", a, u, Q.v, Q.n); ok = derivation_tyKnown(a, &i1); derivation_tySet(a, a0);
+  if (!ok) return false;
+  iv_push(P, i1); iv_push(P, e); return true;
+}
+/* constMems of a structure's constructor, whose fields can be the projections of t */
+static IVec ctorMems(Spine sp, int np, Term *t, Term *ts) {
+  IVec P = {0}; Term *f = tyOf(sp.h);
+  SigmaE *sig = salloc((sp.n ? sp.n : 1) * sizeof(SigmaE)); int j = 0;
+  while (j < sp.n && f->kind == K_PI) {
+    Term *v = f->u.c.a, *a = sp.args[j], *dom = substMany(sig + (sp.n - j), j, varTy(v));
+    if (!(j > np && a->kind == K_PROJ && a->u.pj.e == t && projMemAt(a, j - np, t, ts, dom, &P))) {
+      int e = subFact(tyOf(a), dom), y = tyFact(a);
+      iv_push(&P, y); iv_push(&P, e);
+    }
+    sig[sp.n - 1 - j].i = varId(v); sig[sp.n - 1 - j].t = a;
+    j++; f = f->u.c.b;
+  }
+  return P;
+}
 static bool etaStruct(Term *t, Term *s) {
   size_t m = smark();
   Spine sp = spine(s);
@@ -2561,7 +2638,7 @@ static bool etaStruct(Term *t, Term *s) {
       int ind = ci->ind, np = ci->np; nf = ci->nf;
       if (sp.n == np + nf) {
         Term *tt = tyOf(t), *ts = tyOf(s);
-        r = defeq(tt, ts);
+        r = defeq(tt, ts) || stageVia(tt, ts);
         for (int j = 0; r && j < nf; j++) r = defeq(mkProj(ind, j, t), sp.args[np + j]);
         if (r && derivation_on) {
           IVec P = {0};
@@ -2570,10 +2647,10 @@ static bool etaStruct(Term *t, Term *s) {
           /* for the model, where t is the tuple of its projections as a member of the structure:
              t's type, its whnf S ps, the memberships of ps and of the constructor's arguments */
           iv_push(&P, tyFact(t)); iv_push(&P, whnfFact(tyOf(t)));
-          Spine ts = spine(whnf(tyOf(t)));
-          IVec sm = constMems(ts.h, ts.args, ts.n), cm = constMems(sp.h, sp.args, sp.n);
+          Spine us = spine(whnf(tyOf(t)));
+          IVec sm = constMems(us.h, us.args, us.n), cm = ctorMems(sp, np, t, ts);
           iv_cat(&P, sm); iv_cat(&P, cm);
-          int nums[3] = {nf, ts.n, sp.n};
+          int nums[3] = {nf, us.n, sp.n};
           derivation_eq("etaStruct", t, s, P.v, P.n, NULL, 0, nums, 3);
         }
       }
