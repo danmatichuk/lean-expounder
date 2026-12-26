@@ -1248,6 +1248,7 @@ static bool rl_usualTry(int lo, int hi, Level *c, double t1) {   /* all, or by h
 }
 static void rl_usual(void) {
   const char *e = getenv("MLCHECK_RL_USUAL"); if (!e || rl_nunknowns() == 0) return;
+  const char *in = getenv("MLCHECK_RL_USUALIN"); if (in && !inList(in, rlFirst, false)) return;   /* only in the declarations of this list */
   nusX = 0; IMap seen; im_init(&seen, 256);
   for (int i = 0; i < nrlAdded; i++) { usTerm(rlAdded[i]->ty, &seen); if (rlAdded[i]->kind == C_DEF) usTerm(rlAdded[i]->value, &seen); }
   im_free(&seen);
@@ -1481,6 +1482,7 @@ static void rl_close(void) {
     if (bad && stored) { printf("    [stored levels do not fit] %s (%d seeds)\n", rlFirst, ns); rl_unseed(); ns = 0; storeTry = false; goto seedAgain; }   /* again without them */
     if (bad) { if (getenv("MLCHECK_RL_POLYDEBUG")) { printf("    [seeds fail] %s (%d seeds)\n", rlFirst, ns); fflush(stdout); } rl_unseed(); ns = 0; rlSeedFail++; }
   }
+  { static double ls = -1; if (ls < 0) { const char *e = getenv("MLCHECK_RL_LASTSECS"); ls = e ? atof(e) : 0; } if (ns == 0 && ls > 0) rl_moreTime(ls); }
   if (ns == 0) bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rep);
   if (g_given) { if (bad) printf("    %s: given, HEIGHTS %d constraints fail:%s\n", rlFirst, bad, rep.s ? rep.s : ""); nrlAdded = 0; rlGroup = false; rlStmtMark = -1; str_free(&rep); rl_drop(); rl_begin(); return; }
   rl_wantBlame = false;

@@ -166,6 +166,7 @@ int rl_solve_prefix(long m, Str *report);
 int rl_solve_parts(void (*bad)(int owner, const char *msg));   /* a unit in independent parts; the number that fail */
 int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report);   /* one of the three, within the time limit */
 extern bool rl_late, rlRelevel;
+void rl_moreTime(double s);
 extern bool rl_wantBlame;                  /* print the cycle of a unit whose heights grow without bound */
 void lv_unknowns(Level *h, void (*f)(int u));
 int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *key, const uint8_t *stored);   /* height polymorphism: seeds for the unknowns of a unit's types */

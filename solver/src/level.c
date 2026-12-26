@@ -453,6 +453,8 @@ int rl_nunknowns(void) { return nunk; }
 long rl_nconstraints(void) { return ncons; }
 bool rl_late = false; static double rlLeft = 0;   /* see inTime */
 static double rl_seconds(void) { static double t = -1; if (t < 0) { const char *e = getenv("MLCHECK_RL_SECONDS"); t = e ? atof(e) : cfg.declTime; } return t; }
+/* MLCHECK_RL_LASTSECS: at least s more seconds, for the solve without free levels after those took the time */
+void rl_moreTime(double s) { if (rl_late || rlLeft < s) { rlLeft = s; rl_late = false; } }
 void rl_begin(void) {
   rlLeft = rl_seconds(); rl_late = false;
   { extern void clearPadTy(void); clearPadTy(); }   /* types kept for the unknowns before */
