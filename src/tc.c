@@ -858,6 +858,14 @@ static bool otherTy(Term *t, Term *u) {
   Term *r = structTy(t);
   return r && r != u;
 }
+/* the plain HOL model's rule for an abstraction asks for its domain in a sort (premises D : X, X == Sort): with
+   EXPOUND_STRICT a typing states them, and an inferred one goes through the domain; not for a proof whose body
+   is read as 0 too */
+static bool domNeeded(Term *t) {
+  if (!strictOn()) return false;
+  Term *b = t->u.c.b;
+  return !(isProof(t) && b->kind != K_VAR);
+}
 static bool ownStep(Term *t, Term *u) {
   if (otherTy(t, u)) return true;
   bool proofKind = t->kind == K_APP || t->kind == K_LAM || t->kind == K_LET || t->kind == K_PROJ;
@@ -895,7 +903,10 @@ static bool ownStep(Term *t, Term *u) {
     }
     case K_LAM: {
       Term *tb = tyOf(t->u.c.b);
-      return cfg.cheapBeta && cheapBetaReduce(tb) != tb;
+      if (cfg.cheapBeta && cheapBetaReduce(tb) != tb) return true;
+      if (!domNeeded(t)) return false;
+      Term *td = tyOf(varTy(t->u.c.a));
+      return whnf(td) != td;
     }
     case K_PI: {
       Term *td = tyOf(varTy(t->u.c.a)), *tb = tyOf(t->u.c.b);
@@ -923,7 +934,7 @@ static int tyChildren(Term *t, Term *cs[2]) {
   switch (t->kind) {
     case K_VAR: if (t->u.c.b) { cs[0] = t->u.c.b; return 1; } return 0;
     case K_APP: cs[0] = t->u.c.a; cs[1] = t->u.c.b; return 2;
-    case K_LAM: cs[0] = t->u.c.b; return 1;
+    case K_LAM: cs[0] = t->u.c.b; if (!domNeeded(t)) return 1; cs[1] = varTy(t->u.c.a); return 2;
     case K_PI: cs[0] = varTy(t->u.c.a); cs[1] = t->u.c.b; return 2;
     default: return 0;
   }
@@ -1019,6 +1030,7 @@ static void tyDerivation(Term *t, Term *u) {
       Term *cb = cfg.cheapBeta ? cheapBetaReduce(tb) : tb;
       rule = "lam";
       iv_push(&P, tyFact(t->u.c.b)); iv_push(&P, derivation_get(tb, cb));
+      if (strictOn()) { Term *d = varTy(t->u.c.a); iv_push(&P, tyFact(d)); iv_push(&P, whnfFact(tyOf(d))); }
       break;
     }
     case K_PI: {
