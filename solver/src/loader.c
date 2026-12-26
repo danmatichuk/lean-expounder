@@ -465,10 +465,16 @@ static Level *mlevelAt(File *f, int64_t i) {
 }
 /* the class of a level argument: 0, 1, or 2 for anything larger */
 static int monoClass(Level *l) { int k = lv_closedNat(lv_lean(l)); return k >= 0 && k <= 1 ? k : 2; }
+/* MLCHECK_RL_POLYBOUND: a function over types, as "exists" is given, is not shared: a proof can take "exists X : Type, P X"
+   apart at one level and give it at another */
+static bool boundFun(File *f, int i) {
+  static int on = -1; if (on < 0) { const char *q = getenv("MLCHECK_RL_POLYBOUND"); on = q && *q ? 1 : 0; }
+  return on && exprAt(f, i)->r == RL && exprAt(f, exprAt(f, i)->a)->r == RS;
+}
 static Term *conv(File *f, int i, const Ctx *ctx) {
   Expr *e = exprAt(f, i);
   /* relevelling: a sort or a constant with levels gets its unknowns per reference, not per node */
-  if (rl_on && (e->r == RS || (e->r == RC && rl_levelled(e)) || (e->r == RA && rl_partial(f, i)))) return conv1(f, i, ctx);
+  if (rl_on && (e->r == RS || (e->r == RC && rl_levelled(e)) || (e->r == RA && rl_partial(f, i)) || boundFun(f, i))) return conv1(f, i, ctx);
   if (e->loose == 0) {
     if (e->closed && (!(rl_on || mono_on) || e->cgen == rl_gen)) { if (!cfg.inProof) promote(e->closed); return e->closed; }
     Term *t = conv1(f, i, NULL);
@@ -1238,6 +1244,15 @@ static Level **seedGrp = NULL; static Level *seedCur = NULL;
    a constant with such a parameter carries it: the other fields of an inductive type, and the value of a definition that is a
    type or a proposition, which its own type does not show. A declaration has one for each such parameter of each constant. */
 static bool polyStore(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_POLYSTORE") ? 1 : 0; return on; }
+/* MLCHECK_RL_POLYBOUND=1, or a list of prefixes: a type bound inside the value of a definition that is a proposition or a type
+   ("exists X : Type, ..", "forall X : Type, .."), and inside the fields of an inductive type of MLCHECK_RL_POLYIND, has a level
+   of its own, made and carried like that of a stored type; those bound in one definition, or in one inductive type, share one
+   (a smaller type can stand where a larger one is asked for). Works with or without
+   MLCHECK_RL_POLYSTORE. A prefix with - before it is left out, and = at its end stands for that name only. The binders of a
+   theorem's statement need nothing: MLCHECK_RL_POLYTHM has them already. */
+static bool inList(const char *e, const char *nm, bool whole);
+static bool polyBound(void) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_RL_POLYBOUND"); if (e && !*e) e = NULL; } return e && (strcmp(e, "1") == 0 || inList(e, rlFirst, false)); }
+static bool polyAny(void) { static int on = -1; if (on < 0) on = getenv("MLCHECK_RL_POLYSTORE") || getenv("MLCHECK_RL_POLYBOUND") ? 1 : 0; return on; }
 static bool isStored(int p) { const char *n = name_str(p); return n[0] == '$' && atoi(n + 1) >= 1000; }
 static bool storeOn = false;         /* off in the second try, when the levels do not fit with them */
 static bool storeCur = false;        /* seedNote: what is noted is a stored type's level */
@@ -1289,6 +1304,22 @@ static void seedTerm(Term *t, IMap *seen) {
   if (t->kind == K_PROJ) { seedTerm(t->u.pj.e, seen); return; }
   if (t->kind == K_LIT) return;
   seedTerm(t->u.c.a, seen); seedTerm(t->u.c.b, seen);
+}
+/* the levels of the types that are bound in t, by a function type or a function (what "exists" is given) */
+static void seedBound(Term *t, IMap *seen) {
+  uint64_t v;
+  if (!t || !t->pad || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  switch (t->kind) {
+    case K_SORT: case K_CONST: case K_LIT: return;
+    case K_VAR: seedBound(varTy(t), seen); return;
+    case K_PROJ: seedBound(t->u.pj.e, seen); return;
+    case K_APP: seedBound(t->u.c.a, seen); seedBound(t->u.c.b, seen); return;
+    default: {
+      Level *l = typeBinder(t->u.c.a);
+      if (l) { seedCur = lv_lean(l); storeCur = true; storeName = name_intern(rlFirst); storeKey = -2; lv_unknowns(l, seedNote); storeCur = false; storeName = -1; }
+      seedBound(t->u.c.a, seen); seedBound(t->u.c.b, seen); return; }
+  }
 }
 /* the seeds a term mentions through the solutions of its unknowns, and the declarations of the unit it refers to */
 static SeedSet mkMask; static const int *mkSeeds; static int mkNs; static uint64_t mkRefs;
@@ -1365,7 +1396,7 @@ static void rl_close(void) {
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
   int bad = 0; bool certBad = false;
-  bool storeTry = polyStore() && thmFor;
+  bool storeTry = polyAny() && thmFor;
  seedAgain:
   if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
     bool ok = true;
@@ -1387,10 +1418,10 @@ static void rl_close(void) {
         /* MLCHECK_RL_POLYFIELD=<name>,...: and the fields of these structures that are types (I : Type) */
         if (indFor && rlAdded[i]->kind == C_CTOR && (storeOn || inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true)))
           for (; t->kind == K_PI; t = t->u.c.b) {
-            if (typeBinder(t->u.c.a)) { storeCur = storeOn; seedTerm(varTy(t->u.c.a), &seen); storeCur = false; }
-            else if (storeOn) { seedCarried = true; seedTerm(varTy(t->u.c.a), &seen); seedCarried = false; }
+            if (typeBinder(t->u.c.a)) { if (storeOn && !polyStore() && !inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true)) continue; storeCur = storeOn; seedTerm(varTy(t->u.c.a), &seen); storeCur = false; }
+            else if (storeOn) { seedCarried = true; seedTerm(varTy(t->u.c.a), &seen); seedCarried = false; if (polyBound()) { IMap s2; im_init(&s2, 256); seedBound(varTy(t->u.c.a), &s2); im_free(&s2); } }
           }
-        if (storeOn && defFor && t->kind == K_SORT) { IMap s2; im_init(&s2, 256); seedCarried = true; seedTerm(rlAdded[i]->value, &s2); seedCarried = false; im_free(&s2); }
+        if (storeOn && defFor && t->kind == K_SORT) { IMap s2; im_init(&s2, 256); seedCarried = true; seedTerm(rlAdded[i]->value, &s2); seedCarried = false; im_free(&s2); if (polyBound()) { im_init(&s2, 256); Term *b = rlAdded[i]->value; while (b->kind == K_LAM) b = b->u.c.b; seedBound(b, &s2); im_free(&s2); } }
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
