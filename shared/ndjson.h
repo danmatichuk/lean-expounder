@@ -69,7 +69,7 @@ void nd_projFns(Nd *d);
 int nd_projFn(Nd *d, int s, int field);
 bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
 /* The level file (EXPOUND_LEVELS=<file>.levels.ndjson), read after the export. First line
-     {"levels":{"format":2,"export":"sha256:<of the export>","in":N,"il":N,"ie":N}}
+     {"levels":{"format":2,"export":"sha256:<of the export>","in":N,"il":N,"ie":N,"rule":{"name":"<rule>","version":N}}}
    with the last number of a name, level and expression in the export; then lines as in the export, whose numbers go on
    from those and which may name any earlier number of either file. A declaration takes the place of the one of its name
    (or of Impl.<name>, if only that is there). Any other is new, and its line says where it goes, next to "thm", "def"...:
@@ -79,7 +79,9 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
    anywhere in the file. Modules added after the same one come in the order of their lines, declarations "of" a module in
    the order of theirs. Format 1 had no modules, and is still read.
    What the file declares is taken as it is: no implementation is put in its place. "implementations":true in the first
-   line: written for EXPOUND_IMPLEMENTATIONS, where Impl.x stands for x, and refused without it. */
+   line: written for EXPOUND_IMPLEMENTATIONS, where Impl.x stands for x, and refused without it. "rule": the rule that the
+   levels are for, as a derivation names it (mode.h), and refused in a run with another one; a file without it, from before it was
+   written, is read only if EXPOUND_MODE names the mode. A file of EXPOUND_LEVELS_INPUT has Lean's levels: "lean-universes". */
 /* EXPOUND_THEOREMS=<names, with commas>, or @<file> with a name a line, or "module <name>" for a module's theorems: of an
    export only the declarations that these need are read, by nd_need(d, k) for a module's declaration k. That is: the
    constants in what a declaration says, and on from there; an inductive type with its constructors and recursors; and what

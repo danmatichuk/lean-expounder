@@ -87,13 +87,15 @@ list as it is, and keeps all inductive types.
 module of their own right before it; the list then has a line for each (`PROOF.ndjson#<new module>`, `PROOF.ndjson#<module>`).
 
 `tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
-levels; `--strict` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
+levels; `--mode zfc` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
 `tools/slice.py` cuts what some declarations need out of solved modules, for a quick check of a few.
 
 ### Level files
 
 `EXPOUND_LEVELS=<file>.levels.ndjson` gives declarations that take the place of the export's, or are new: what the level
-solver changes. `shared/ndjson.h` describes the form. The file holds the hash of its export, and is refused with another one.
+solver changes. `shared/ndjson.h` describes the form. The file holds the hash of its export, and is refused with another one. It also holds the rule for the universe
+levels (`EXPOUND_MODE`) of the run that wrote it, and is refused in a run with another rule. One that does not say its rule, from
+before December 2026, is read only if `EXPOUND_MODE` names the mode; the older switches do not count for that.
 It is written from the solver's modules:
 
     EXPOUND_IMPLEMENTATIONS=1 EXPOUND_HASHES=export.hash ./expounder.exe list1    # list1: trusted proof.ndjson

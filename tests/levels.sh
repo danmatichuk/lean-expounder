@@ -1,5 +1,5 @@
 #!/bin/bash
-# levels.sh [expounder program]: level files. One is written from a small round (a level written in another way, a changed and
+# [SOLVER=program] levels.sh [expounder program]: level files. One is written from a small round (a level written in another way, a changed and
 # a new declaration, two added modules, a constant that is nowhere), read with its export, and must give the round's
 # declarations. Then rounds of which something cannot go into the file: no file may be there and the exit code must not be 0.
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -134,5 +134,35 @@ sed 's/implementations=0/implementations=1/' x.keep > x.hash; write round.list i
 EXPOUND_LEVELS=i.levels.ndjson "$exe" x.list > y.log; [ $? != 0 ] || fail "a level file for the implementations, read without: exit code 0" y.log
 grep -qF 'the level file was made for EXPOUND_IMPLEMENTATIONS=1' y.log || fail "a level file for the implementations, read without: not said" y.log
 echo "refused: a level file for the implementations, without them"
+# the rule for the levels: in the first line, that of the run that wrote it; read by a run with the same one. Without it, only where EXPOUND_MODE names one
+cp x.keep x.hash; first() { head -1 $1 | grep -qF "\"rule\":{\"name\":\"$2\",\"version\":1}" || fail "$1: the rule $2 is not in the first line"; }
+not() {   # not <what the output must say> <settings>: x.ndjson with a level file is refused
+  local t=$1; shift; env "$@" "$exe" x.list > y.log 2>&1; [ $? != 0 ] || fail "read: $*" y.log; grep -qF "$t" y.log || fail "another reason: $*" y.log; }
+takes() { env "$@" "$exe" x.list > y.log 2>&1 || fail "refused: $*" y.log; }
+first x.levels.ndjson lean-universes
+for q in 'lean lean-universes' 'no-universes limit-stages' 'zfc size-bounds'; do set -- $q
+  EXPOUND_MODE=$1 write round.list $1.levels.ndjson || fail "a level file in the mode $1" w.log; first $1.levels.ndjson $2
+  cmp <(tail -n +2 x.levels.ndjson) <(tail -n +2 $1.levels.ndjson) || fail "$1: more than the first line differs"
+  sed '1s/,"rule":{[^}]*}//' $1.levels.ndjson > $1.old.ndjson; grep -q '"rule"' $1.old.ndjson && fail "the rule is still there"
+  sed '1s/"version":1/"version":2/' $1.levels.ndjson > $1.two.ndjson
+  for m in lean no-universes zfc; do
+    if [ $m = $1 ]; then takes EXPOUND_MODE=$m EXPOUND_LEVELS=$1.levels.ndjson; else not "for the rule $2 1, and this run has" EXPOUND_MODE=$m EXPOUND_LEVELS=$1.levels.ndjson; fi
+    takes EXPOUND_MODE=$m EXPOUND_LEVELS=$1.old.ndjson
+  done
+  not "for the rule $2 2, and this run has $2 1" EXPOUND_MODE=$1 EXPOUND_LEVELS=$1.two.ndjson
+done
+takes EXPOUND_LEVELS=lean.levels.ndjson; takes EXPOUND_STAGES=1 EXPOUND_LEVELS=no-universes.levels.ndjson; not 'and this run has lean-universes 1' EXPOUND_LEVELS=no-universes.levels.ndjson
+for m in EXPOUND_STAGES=0 EXPOUND_STAGES=1; do not 'does not say which rule' $m EXPOUND_LEVELS=lean.old.ndjson; done
+# the solver's input has Lean's levels, whatever it solves for
+takes EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=lean.levels.ndjson; takes EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=lean.old.ndjson
+not 'does not say which rule' EXPOUND_STAGES=1 EXPOUND_LEVELS_INPUT=lean.old.ndjson
+not 'those before solving must be for lean-universes 1' EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=no-universes.levels.ndjson
+if [ -n "$SOLVER" ]; then s="$SOLVER"; r=$exe; exe=$s   # the level solver reads them with the same code and its own switch
+  takes MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.levels.ndjson EXPOUND_LEVELS_INPUT=lean.levels.ndjson
+  not 'for the rule size-bounds 1, and this run has limit-stages 1' EXPOUND_MODE=no-universes MLCHECK_OUT=s.tsv EXPOUND_LEVELS=zfc.levels.ndjson
+  not 'does not say which rule' MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.old.ndjson
+  not 'MLCHECK_RELEVEL is for no-universes only' EXPOUND_MODE=lean MLCHECK_RELEVEL=1 MLCHECK_OUT=s.tsv; exe=$r
+fi
+echo "the rule: written, and refused in a run with another one; a file without it is read where the mode is named"
 rm x.hash; none "no hashes of the export" 'level file: left out: First: '
 echo ok

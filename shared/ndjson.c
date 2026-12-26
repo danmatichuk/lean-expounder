@@ -2,6 +2,7 @@
    declaration. Everything is kept in tables of numbers; no term is made here. */
 #include <stdarg.h>
 #include "ndjson.h"
+#include "mode.h"
 
 /* ---------------- a line as a tree ---------------- */
 enum { J_OBJ, J_ARR, J_STR, J_NUM, J_TRUE, J_FALSE, J_NULL };
@@ -360,7 +361,7 @@ static void readModules(Nd *d) {
 }
 
 /* ---------------- the level file ---------------- */
-static bool levelsSeen;
+static bool levelsSeen, levelsInput;   /* levelsInput: the file is that of EXPOUND_LEVELS_INPUT */
 /* where a name's module and place are: "before" and "after" are looked up once all lines are read */
 typedef struct { int decl; int at; bool before; int of; } LevPlace;   /* of: a module's name (interned), -1: none */
 static struct { LevPlace *v; size_t n, cap; } lev;
@@ -368,6 +369,14 @@ typedef struct { int name, after; int at; } LevMod;                     /* names
 static struct { LevMod *v; size_t n, cap; } levMod;
 static int textName(Nd *d, int v) { uint32_t s, n; addText(d, v, &s, &n); return name_intern_n(d->text + s, n); }
 static uint64_t lastOf(NdIds *t, size_t n) { if (t->direct != n) bad("the export's numbers are not consecutive: no level file can go with it"); return n - 1; }   /* before the file's own numbers */
+/* the rule that the file's levels are for (mode.h) must be the run's; those before solving are Lean's. A file from before it said so, only with EXPOUND_MODE */
+static void levelsRule(int v) {
+  const Mode *m = levelsInput ? mode_lean() : mode_get(); int r = opt(v, "rule");
+  if (r < 0) { if (mode_named()) return; bad("the level file does not say which rule its levels are for: name the mode with EXPOUND_MODE"); }
+  int x = get(r, "name"); uint64_t ver = num(get(r, "version")); if (js[x].t != J_STR) bad("a string expected");
+  if (js[x].n == strlen(m->rule) && memcmp(js[x].s, m->rule, js[x].n) == 0 && ver == (uint64_t)m->version) return;
+  bad("the levels of this file are for the rule %.*s %llu, and %s %s %d", (int)(js[x].n < 100 ? js[x].n : 100), js[x].s, (unsigned long long)ver, levelsInput ? "those before solving must be for" : "this run has", m->rule, m->version);
+}
 static void levelsLine(void *arg, const char *s, size_t n) {
   Nd *d = arg; p = s; pend = s + n; njs = 0;
   sp(); if (p >= pend) return;
@@ -379,7 +388,7 @@ static void levelsLine(void *arg, const char *s, size_t n) {
     int x = get(v, "export"); if (js[x].t != J_STR || js[x].n != 71 || memcmp(js[x].s, "sha256:", 7) != 0 || memcmp(js[x].s + 7, nd_sha, 64) != 0) bad("the level file was made from another export than %.300s (sha256:%s)", d->path, nd_sha);
     if (num(get(v, "in")) != lastOf(&d->nameIds, d->first[0]) || num(get(v, "il")) != lastOf(&d->levelIds, d->first[1]) || num(get(v, "ie")) != lastOf(&d->exprIds, d->first[2])) bad("the last numbers are not those of the export");
     int im = opt(v, "implementations"); if (im >= 0 && boolean(im) && !getenv("EXPOUND_IMPLEMENTATIONS")) bad("the level file was made for EXPOUND_IMPLEMENTATIONS=1");
-    levelsSeen = true; return;
+    levelsRule(v); levelsSeen = true; return;
   }
   if ((v = opt(o, "ie")) >= 0) { exprLine(d, o, v); return; }
   if ((v = opt(o, "in")) >= 0) { nameLine(d, o, v); return; }
@@ -579,7 +588,7 @@ Nd *nd_open(const char *path) {
       r = plainNew(q); tables(r, d);
       r->ntext = d->ntext; r->captext = d->captext; r->nnames = d->nnames; r->capnames = d->capnames; r->nlevels = d->nlevels; r->caplevels = d->caplevels; r->nexprs = d->nexprs; r->capexprs = d->capexprs; r->nus = d->nus; r->capus = d->capus;
       im_init(&r->nameIds.other, 64); im_init(&r->levelIds.other, 64); im_init(&r->exprIds.other, 64);
-      readLevels(r, input); tables(d, r); tables(q, r);
+      levelsInput = true; readLevels(r, input); levelsInput = false; tables(d, r); tables(q, r);
     }
     d->plain = q; d->input = r;
   }

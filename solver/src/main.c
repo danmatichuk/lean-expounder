@@ -29,6 +29,7 @@ int main(int argc, char **argv) {
   /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
   /* a wrong EXPOUND_MODE stops the run here (shared/mode.c) */
+  if (!rl_stages() && getenv("EXPOUND_MODE") && getenv("MLCHECK_RELEVEL")) { fprintf(stderr, "EXPOUND_MODE=%s: MLCHECK_RELEVEL is for no-universes only; without its rule the solver has an older one, whose levels are not Lean's\n", getenv("EXPOUND_MODE")); return 2; }
   if (rl_stages() && getenv("EXPOUND_MODE") && getenv("MLCHECK_RL_NOINDRULE")) { fprintf(stderr, "MLCHECK_RL_NOINDRULE leaves out a part of the rule of EXPOUND_MODE=%s\n", getenv("EXPOUND_MODE")); return 2; }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);

@@ -82,6 +82,9 @@ record of each derivation names it, `(m "RULE" VERSION)`:
 - The `.bnd` files beside the derivations for `size-bounds` have the same record as their first line, as long as there are such files: the
   bounds are to become a part of the derivation. `tools/bounds.c` copies it from the derivation.
 
+- A level file has the same name and version in its first line, `"rule":{"name":"limit-stages","version":1}` (`shared/ndjson.h`). Programs from
+  before that pass over it.
+
 `src/scan.c` gives the rule in the last column of `PREFIX.mod.tsv`, as `limit-stages 1`, or `-`. `sem_derivs.py` compares all derivations of a set
 with it before any session starts. The tests are in `tests/modes.sh`; `tests/rule.sh` checks a type for
 each line of the three rules (`tests/rule/expected.tsv`).

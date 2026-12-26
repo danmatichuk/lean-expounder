@@ -1121,7 +1121,7 @@ static void levelsOpen(void) {
   levN = (long)levNd->nnames - 1; levL = (long)levNd->nlevels - 1; levE = (long)levNd->nexprs - 1;
   levPart = xmalloc(strlen(out) + 6); strcpy(levPart, out); strcat(levPart, ".part");
   levOut = fopen(levPart, "wb"); if (!levOut) raise_fail("cannot write EXPOUND_LEVELS_OUT");
-  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld%s}}\n", levNd->sha, levN, levL, levE, levImpl ? ",\"implementations\":true" : "");
+  fprintf(levOut, "{\"levels\":{\"format\":2,\"export\":\"sha256:%s\",\"in\":%ld,\"il\":%ld,\"ie\":%ld%s,\"rule\":{\"name\":\"%s\",\"version\":%d}}}\n", levNd->sha, levN, levL, levE, levImpl ? ",\"implementations\":true" : "", mode_get()->rule, mode_get()->version);
   nd_shareInit(levNd, levImpl);
 }
 static void levelsModule(Sx **decls, int n, const char *modName) {

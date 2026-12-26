@@ -37,11 +37,15 @@ const Mode *mode_of(const char *stageSwitch, bool stages, const char *strictSwit
   if (e) { agree(r, stageSwitch, stages, r->stages); agree(r, strictSwitch, strict, r->strict); }
   return r;
 }
+static const Mode *used = NULL;
+void mode_use(const Mode *m) { used = m; }
 const Mode *mode_get(void) {
-  static const Mode *m = NULL; if (m) return m;
+  if (used) return used;
   const char *s = getenv("EXPOUND_STAGES"), *t = getenv("EXPOUND_STRICT");
-  return m = mode_of("EXPOUND_STAGES", s && strcmp(s, "0") != 0, "EXPOUND_STRICT", t && strcmp(t, "0") != 0);
+  return used = mode_of("EXPOUND_STAGES", s && strcmp(s, "0") != 0, "EXPOUND_STRICT", t && strcmp(t, "0") != 0);
 }
+bool mode_named(void) { return getenv("EXPOUND_MODE") != NULL; }
+const Mode *mode_lean(void) { return &modes[0]; }
 bool mode_isEntry(const char *s, size_t n) { return n >= 3 && memcmp(s, "(m ", 3) == 0; }
 static void entryOf(const Mode *m, char *b, size_t cap) { snprintf(b, cap, "(m \"%s\" %d)", m->rule, m->version); }
 const char *mode_entry(void) { static char b[128]; entryOf(mode_get(), b, sizeof b); return b; }
