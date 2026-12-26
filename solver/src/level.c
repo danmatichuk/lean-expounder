@@ -1542,3 +1542,22 @@ bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred) {
   im_clear(&applyMemo);
   return false;
 }
+/* the same for several unknowns together, none of the others kept */
+bool rl_try_raise_set(const int *xs, int n, Level *c) {
+  NF cn = {0}; nf_forget(); nf_eval(c, 0, &cn);
+  NF *save = xmalloc((nunk ? nunk : 1) * sizeof(NF));
+  for (int u = 0; u < nunk; u++) {
+    save[u].n = save[u].cap = sol[u].n; save[u].v = NULL;
+    if (sol[u].n) { save[u].v = xmalloc(sol[u].n * sizeof(LTerm)); memcpy(save[u].v, sol[u].v, sol[u].n * sizeof(LTerm)); }
+  }
+  for (int k = 0; k < n; k++) for (int i = 0; i < cn.n; i++) if (cn.v[i].p != -1 || cn.v[i].k > 0) nf_add(&sol[xs[k]], cn.v[i].p, cn.v[i].k);
+  free(cn.v);
+  int fits = 1; bool ok = inTime(job_fits, NULL, &fits) && fits == 0;
+  if (ok) { for (int u = 0; u < nunk; u++) free(save[u].v); free(save); return true; }
+  for (int u = 0; u < nunk; u++) { free(sol[u].v); sol[u] = save[u]; }
+  free(save);
+  free(solLevel); solLevel = xmalloc((nunk ? nunk : 1) * sizeof(Level *));
+  for (int u = 0; u < nunk; u++) solLevel[u] = nf_level(&sol[u]);
+  im_clear(&applyMemo);
+  return false;
+}

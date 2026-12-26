@@ -1223,6 +1223,36 @@ static void rl_wideFields(CDecl *d) {
   else { int bi = 0; for (Term *t = d->ty; t->kind == K_PI; t = t->u.c.b, bi++) if (bi >= d->np && !typeBinder(t->u.c.a)) { Term *a = t->u.c.a; wideDeep(a->kind == K_VAR ? varTy(a) : a, mark, &seen); } }
   srelease(m);
 }
+/* MLCHECK_RL_USUAL=<k>: the level of a type bound inside a definition (POLYBOUND), where it is not a free level of the
+   declaration that uses the definition, is k where that fits, not the least one: so that those who use it agree */
+static bool isStored(int p);
+static int *usX = NULL; static int nusX = 0, capusX = 0;
+static void usNote(int u) { if (rl_seeded(u)) return; for (int i = 0; i < nusX; i++) if (usX[i] == u) return; if (nusX == capusX) { capusX = capusX ? 2 * capusX : 64; usX = xrealloc(usX, capusX * sizeof(int)); } usX[nusX++] = u; }
+static void usTerm(Term *t, IMap *seen) {
+  uint64_t v; if (!t || !t->pad || im_find(seen, t->id, &v)) return;
+  im_insert(seen, t->id, 1);
+  if (t->kind == K_CONST) {
+    CDecl *d = lookup(t->x);
+    if (d && d->nseeds > 0 && t->u.ls->n == d->nlps) for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k])) lv_unknowns(t->u.ls->l[k], usNote);
+    return;
+  }
+  if (t->kind == K_VAR) { usTerm(varTy(t), seen); return; }
+  if (t->kind == K_PROJ) { usTerm(t->u.pj.e, seen); return; }
+  if (t->kind == K_APP || t->kind == K_LAM || t->kind == K_PI || t->kind == K_LET) { usTerm(t->u.c.a, seen); usTerm(t->u.c.b, seen); }
+}
+static bool rl_usualTry(int lo, int hi, Level *c, double t1) {   /* all, or by halves */
+  if (hi <= lo || rl_late || now_sec() > t1) return false;
+  if (rl_try_raise_set(usX + lo, hi - lo, c)) return true;
+  if (hi - lo == 1) return false;
+  int mi = (lo + hi) / 2; bool a = rl_usualTry(lo, mi, c, t1), b = rl_usualTry(mi, hi, c, t1); return a || b;
+}
+static void rl_usual(void) {
+  const char *e = getenv("MLCHECK_RL_USUAL"); if (!e || rl_nunknowns() == 0) return;
+  nusX = 0; IMap seen; im_init(&seen, 256);
+  for (int i = 0; i < nrlAdded; i++) { usTerm(rlAdded[i]->ty, &seen); if (rlAdded[i]->kind == C_DEF) usTerm(rlAdded[i]->value, &seen); }
+  im_free(&seen);
+  if (nusX) rl_usualTry(0, nusX, lv_up(lv_zero, atoi(e)), now_sec() + 4);
+}
 static File *rlFile = NULL;
 static void forgetTemp(File *f);
 static void rl_drop(void) {
@@ -1425,7 +1455,7 @@ static void rl_close(void) {
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
-      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds, storeOn ? seedKey : NULL, storeOn ? seedSt : NULL);
+      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds, storeOn && !getenv("MLCHECK_RL_BOUNDEACH") ? seedKey : NULL, storeOn ? seedSt : NULL);
       if (rl_seedCut) { printf("    [free levels cut off] %s: %d are free, %d over the limit are not\n", rlFirst, ns, rl_seedCut); fflush(stdout); }
     }
   }
@@ -1463,7 +1493,10 @@ static void rl_close(void) {
     /* the statement alone: if it has a solution, the proof is what fails (to be proved again) */
     Str rep2; str_init(&rep2);
     int bad2 = rl_solve_timed(NULL, rlStmtMark, &rep2);
-    if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; certBad = true; }
+    if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; certBad = true;
+      /* MLCHECK_RL_STMTFREE=1: the statement gets free levels of its own, so that what uses it is not held to the ones it
+         would have without any. The proof is still counted as failing, and is to be proved at these levels */
+      if (thmFor && getenv("MLCHECK_RL_STMTFREE")) { str_free(&rep2); str_free(&rep); str_init(&rep); storeTry = polyAny(); goto seedAgain; } }
     else { rlBadUnits++; printf("    %s: HEIGHTS (statement) %d constraints fail:%s\n", rlFirst, bad2, rep2.s ? rep2.s : ""); fflush(stdout); }
     str_free(&rep2);
   }
@@ -1513,6 +1546,7 @@ static void rl_close(void) {
   if (!bad && ns == 0 && !getenv("MLCHECK_RL_NOWIDEN")) for (int i = 0; i < nrlAdded; i++) if (!rlGroup || rlAdded[i]->kind == C_CTOR) rl_widen(rlAdded[i], rlAdded[i]->ty);
   if (!bad && ns == 0 && !rlGroup) for (int i = 0; i < nrlAdded; i++) rl_wideType(rlAdded[i]);
   if (!bad) for (int i = 0; i < nrlAdded; i++) rl_wideFields(rlAdded[i]);
+  if (!bad) rl_usual();
   bool show = false; { const char *dn = getenv("MLCHECK_RL_SHOW"); show = false; if (dn) { size_t fl = strlen(rlFirst); for (const char *q = dn; *q; ) { size_t l = strcspn(q, ","); if (l == fl && strncmp(q, rlFirst, l) == 0) show = true; q += l; if (*q == ',') q++; } } }
   for (int i = 0; i < nrlAdded; i++) {
     CDecl *d = rlAdded[i];

@@ -200,6 +200,7 @@ Level *rl_solved(Level *l);
 Level *lv_simp(Level *l);
 int rl_arg_unknown(Level *l);
 bool rl_try_raise(int x, Level *c, const uint8_t *keep, bool pred);   /* pred: to one below c */
+bool rl_try_raise_set(const int *xs, int n, Level *c);
 bool rl_seeded(int u);
 long rl_nconstraints(void);
 static inline Level *lv_param(int p) { return lv_mk(L_PARAM, NULL, NULL, p); }
