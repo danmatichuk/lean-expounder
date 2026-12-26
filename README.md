@@ -21,7 +21,7 @@ Lean: it has no parser, elaborator or tactics.
 | `src/` | the program; apart from it `scan.c`, which looks through finished derivations, and `sample.c`, a development tool |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
-| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/theorems.sh` tests `EXPOUND_THEOREMS`; `tests/levels.sh`: level files; `tests/structures.sh`: what a derivation says of inductive types; `tests/circular.sh`, `tests/variables.sh`, `tests/scan.sh`: faults that `src/scan.c` must find; `tests/added.sh`: derivations of the small proof that the solver's `test_small.sh` leaves |
+| `tests/` | small declarations that must pass and that must fail (`tests/sanity.sh`); `tests/arena.sh` runs the Lean Kernel Arena's, or our own small exports of the same form (`tests/arena.sh tests/small`, written by `make_small.py`); `tests/theorems.sh` tests `EXPOUND_THEOREMS`; `tests/levels.sh`: level files; `tests/structures.sh`: what a derivation says of inductive types; `tests/circular.sh`, `tests/variables.sh`, `tests/scan.sh`: faults that `src/scan.c` must find; `tests/added.sh`: derivations of the small proof that the solver's `test_small.sh` leaves; `tests/modes.sh`: the rule that a derivation names; `tests/rule.sh`: what each mode takes and refuses, a type for each line of the rules (`tests/rule/`, by `make_small.py` too) |
 | `tools/`, `lean/` | scripts around it, some with paths of the machines they were used on |
 
 ## Build
@@ -88,6 +88,7 @@ module of their own right before it; the list then has a line for each (`PROOF.n
 
 `tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
 levels; `--strict` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
+`tools/slice.py` cuts what some declarations need out of solved modules, for a quick check of a few.
 
 ### Level files
 
@@ -123,9 +124,9 @@ Without `EXPOUND_STAGE_NEED`, constants are compared at different levels only if
 a round's own output has none, and most of it fails. (`src/stages.c` says more.) With it, places are taken as equal that a derivation has
 to prove, so a run with both stops.
 
-`EXPOUND_STRICT=1`, with `EXPOUND_STAGES`, is the level rule of the plain HOL model: every function type `A -> B` is a stage
-above `A`, whether or not `B` depends on the argument, and a structure is in the maximum of its fields' sorts. The settings
-`EXPOUND_CUM_...` are then left out. The typing of an abstraction states its domain's sort, which that model's rule asks for.
+`EXPOUND_MODE=zfc` is the level rule of the plain HOL model: every function type `A -> B` is a stage
+above `A`, whether or not `B` depends on the argument, and a structure is in the maximum of its fields' sorts.
+The typing of an abstraction states its domain's sort, which that model's rule asks for.
 The model has 32 sorts, so its checkers also need the bounds of each declaration's levels, `X.bnd` beside `X.deriv`, written by
 `tools/bounds.c` from the derivations as text.
 
@@ -136,10 +137,14 @@ A setting under its old name (`MLCHECK_...`) stops the run with a message that g
 `EXPOUND_MODE` chooses the rule for the universe levels, for the expounder and the level solver (`shared/mode.c`; `expounder --modes` lists them):
 
 - `lean` (the default): Lean's own levels.
-- `no-universes`: the stage model, whose sorts are sets of ZFC, without universe axioms. It also sets `EXPOUND_CTOR_STUCK=0`,
-  `EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set.
+- `no-universes`: the stage model, whose sorts are sets of ZFC, without universe axioms.
+- `zfc`: the strict rule, for the model in plain HOL. Each sort bounds the size of its types. The level solver does not have it yet, and stops.
 
-The older switches `EXPOUND_STAGES=1` and, for the solver, `MLCHECK_RL_STAGES=1` still choose `no-universes`, without setting anything else. One that
+The last two also set `EXPOUND_CTOR_STUCK=0`,
+`EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set.
+
+The older switches `EXPOUND_STAGES=1` and, for the solver, `MLCHECK_RL_STAGES=1` still choose `no-universes`, and `EXPOUND_STAGES=1` with
+`EXPOUND_STRICT=1` chooses `zfc`, without setting anything else. One that
 contradicts `EXPOUND_MODE` stops the run. A derivation names its rule in its first record (`docs/format.md`).
 
 Same meaning as in the Standard ML version (`docs/design.md` describes them under their old names):
@@ -148,6 +153,8 @@ Same meaning as in the Standard ML version (`docs/design.md` describes them unde
 `EXPOUND_ERR_DEPTH`, `EXPOUND_ABBREV_ARGS`, `EXPOUND_INHERIT_TYPES`, `EXPOUND_ARGS_RULE`,
 `EXPOUND_CLASSES`, `EXPOUND_DERIVATION`, `EXPOUND_DERIVATION_BASE`, `EXPOUND_DERIVATION_REUSE` (in run.sh),
 `EXPOUND_BUDGET`, `EXPOUND_PROGRESS`.
+
+`EXPOUND_REC_DEPTH` (64): how many constructors a type may have for a comparison theorem of a recursor over it, about.
 
 `EXPOUND_STOP_UNREAD=1` ends the run, with exit code 2, at the first module that cannot be read, is empty or is cut off.
 Without it such a module is reported, counts as having no declarations, and the run goes on.

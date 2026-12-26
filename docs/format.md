@@ -63,8 +63,9 @@ record of each derivation names it, `(m "RULE" VERSION)`:
 |---|---|---|---|
 | `lean-universes` | 1 | `lean` | Lean's own levels |
 | `limit-stages` | 1 | `no-universes` | sorts are limit stages of the sets, a larger one contains the smaller, and a dependent function type lies above its domain |
+| `size-bounds` | 1 | `zfc` | a sort bounds the size of its types, a larger one contains the smaller, and every function type lies above its domain; the typing of `fun x : A => t` has the premises that `A` is in a sort, too |
 
-`size-bounds` is kept for the rule of the strict checker, which is not in this program yet. `expounder --modes` prints the table (`shared/mode.c`).
+`expounder --modes` prints the table (`shared/mode.c`).
 
 - The record is there exactly once, in every derivation, those without declarations too, and has exactly these two fields. In a text file
   it is the first line; in a binary one it comes right after the marker, as a text record: the byte `02`, the length, the text. So a binary
@@ -78,11 +79,12 @@ record of each derivation names it, `(m "RULE" VERSION)`:
   rule. It also goes up when the expounder accepts something new under the rule that an older checker may not know.
 - Derivations from before December 2026 have no such record. A reader takes one only if it is told which rule to assume
   (`sem_derivs.py --assume-rule`, `sem_assume_rule`), and never if the derivation names a rule itself.
-- The `.bnd` files beside the derivations of the strict checker have the same record as their first line, as long as there are such files: the
-  bounds are to become a part of the derivation.
+- The `.bnd` files beside the derivations for `size-bounds` have the same record as their first line, as long as there are such files: the
+  bounds are to become a part of the derivation. `tools/bounds.c` copies it from the derivation.
 
 `src/scan.c` gives the rule in the last column of `PREFIX.mod.tsv`, as `limit-stages 1`, or `-`. `sem_derivs.py` compares all derivations of a set
-with it before any session starts. The tests are in `tests/modes.sh`.
+with it before any session starts. The tests are in `tests/modes.sh`; `tests/rule.sh` checks a type for
+each line of the three rules (`tests/rule/expected.tsv`).
 
 ## Binary
 

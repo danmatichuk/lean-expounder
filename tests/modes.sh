@@ -11,7 +11,7 @@ unset ${!EXPOUND_@} ${!MLCHECK_@}; export EXPOUND_OUT=r.tsv
 fail() { echo "FAILED: $1"; [ -f "$2" ] && tail -15 "$2"; exit 1; }
 no() {   # no TEXT COMMAND...: it stops, and says TEXT
   local t=$1; shift; env "$@" > no.log 2>&1 && fail "taken: $*" no.log; grep -q -- "$t" no.log || fail "another reason: $*" no.log; }
-L='(m "lean-universes" 1)'; S='(m "limit-stages" 1)'
+L='(m "lean-universes" 1)'; S='(m "limit-stages" 1)'; Z='(m "size-bounds" 1)'
 module() { cat <<Y
 (
 (L 0 zero)
@@ -46,8 +46,9 @@ for f in sys.argv[2:]:
     if not b.startswith(b'\xffMLCB3\x02' + bytes([len(e)]) + e) or b.count(b'(m "') != 1: sys.exit('FAILED: %s: the entry %s' % (f, sys.argv[1]))
 P
 }
-"$exe" --modes | tr -d '\r' | cut -f1 | tr '\n' ' ' | grep -qx 'lean no-universes ' || fail "--modes"
+"$exe" --modes | tr -d '\r' | cut -f1 | tr '\n' ' ' | grep -qx 'lean no-universes zfc ' || fail "--modes"
 run none; run lean EXPOUND_MODE=lean; run off EXPOUND_STAGES=0; run stages EXPOUND_STAGES=1; run nou EXPOUND_MODE=no-universes; run both EXPOUND_MODE=no-universes EXPOUND_STAGES=1
+run zfc EXPOUND_MODE=zfc; run strict EXPOUND_STAGES=1 EXPOUND_STRICT=1; first "$Z" zfc/*.deriv strict/*.deriv; for f in A B E; do cmp zfc/$f.deriv strict/$f.deriv || exit 1; done
 first "$L" none/*.deriv lean/*.deriv off/*.deriv; first "$S" stages/*.deriv nou/*.deriv both/*.deriv
 for f in A B E; do for x in none off; do cmp $x/$f.deriv lean/$f.deriv || exit 1; done; for x in stages both; do cmp $x/$f.deriv nou/$f.deriv || exit 1; done; done
 [ "$(wc -c < lean/E.deriv)" = 30 ] || fail "a module without declarations"
@@ -55,11 +56,13 @@ run text EXPOUND_MODE=no-universes EXPOUND_DERIVATION_FORMAT=text
 for f in A B E; do [ "$(head -1 text/$f.deriv | tr -d '\r')" = "$S" ] && [ "$(grep -c '^(m ' text/$f.deriv)" = 1 ] || fail "text: $f"; "$exe" --text nou/$f.deriv | cmp - text/$f.deriv || fail "--text $f"; done
 echo "every file: the entry first, once"
 no 'no such mode' EXPOUND_MODE=zfg "$exe" all.list; no 'EXPOUND_STAGES=1 says another' EXPOUND_MODE=lean EXPOUND_STAGES=1 "$exe" all.list
-no 'EXPOUND_STAGES=0 says another' EXPOUND_MODE=no-universes EXPOUND_STAGES=0 "$exe" all.list
+no 'EXPOUND_STAGES=0 says another' EXPOUND_MODE=no-universes EXPOUND_STAGES=0 "$exe" all.list; no 'EXPOUND_STRICT=1 says another' EXPOUND_MODE=no-universes EXPOUND_STRICT=1 "$exe" all.list
+no 'EXPOUND_STRICT=0 says another' EXPOUND_MODE=zfc EXPOUND_STRICT=0 "$exe" all.list; no 'EXPOUND_STRICT without EXPOUND_STAGES' EXPOUND_STRICT=1 "$exe" all.list
 mkdir n; for v in EXPOUND_DERIVATION=n/x EXPOUND_DERIVATION_DIR=n; do no 'EXPOUND_STAGE_NEED: no derivations' EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need $v "$exe" all.list; done
 EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need "$exe" all.list > need.log || fail "EXPOUND_STAGE_NEED without derivations" need.log
 if [ -n "$SOLVER" ]; then
   no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; no 'MLCHECK_RL_STAGES=1 says another' EXPOUND_MODE=lean MLCHECK_RL_STAGES=1 "$SOLVER" all.list
+  no 'does not have the rule size-bounds' EXPOUND_MODE=zfc "$SOLVER" all.list
   no 'MLCHECK_RL_NOINDRULE' EXPOUND_MODE=no-universes MLCHECK_RL_NOINDRULE=1 "$SOLVER" all.list
   EXPOUND_MODE=no-universes MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log
 fi
@@ -70,6 +73,7 @@ for f in binary text; do
   export EXPOUND_DERIVATION_FORMAT=$f; rm -f x x.part
   EXPOUND_MODE=no-universes EXPOUND_DERIVATION=x "$exe" a.list > x.log || fail "the base" x.log
   no 'and this run (m "lean-universes" 1)' EXPOUND_MODE=lean EXPOUND_DERIVATION_BASE=x EXPOUND_DERIVATION=x.part "$exe" ab.list
+  no 'and this run (m "size-bounds" 1)' EXPOUND_MODE=zfc EXPOUND_DERIVATION_BASE=x EXPOUND_DERIVATION=x.part "$exe" ab.list
   EXPOUND_MODE=no-universes EXPOUND_DERIVATION_BASE=x EXPOUND_DERIVATION=x.part "$exe" ab.list > x.log || fail "extending" x.log
   grep -q '(m "' x.part && fail "the part has an entry"; cat x.part >> x
   if [ $f = binary ]; then first "$S" x; "$exe" --text x > xt.txt || fail "extended" xt.txt; else cp x xt.txt; fi
@@ -86,8 +90,8 @@ echo "a derivation extended: one entry; another rule, or none: refused"
 
 # blocks: made by --post and by a run; taken apart and joined again; a file from before the entry stays without one
 post() { mkdir -p $1; ls $2/*.deriv > $1.l; "$exe" --post $1 $1.l $3 $4 > $1.log 2>&1 || fail "--post $1" $1.log; }
-for m in lean nou; do
-  e=$L; [ $m = nou ] && e=$S
+for m in lean nou zfc; do
+  e=$L; [ $m = nou ] && e=$S; [ $m = zfc ] && e=$Z
   post p.$m $m -blocks; first "$e" p.$m/*.deriv; "$exe" --text p.$m/A.deriv | grep -q '^(so "b")' || fail "no block"
   post p2.$m p.$m; post p3.$m p.$m -unused; for f in A B E; do cmp p.$m/$f.deriv p2.$m/$f.deriv && cmp p.$m/$f.deriv p3.$m/$f.deriv || fail "--post of blocks"; done
 done

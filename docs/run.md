@@ -12,7 +12,7 @@ goes on from the derivations: `Semantic/README.md` of Leanabelle.
 | 5. a look at the set | `src/scan.c` | tables of what is in it, and what makes it useless |
 
 The levels are checked by one rule in all steps, chosen with `EXPOUND_MODE` for the expounder and the level solver: `no-universes` for a proof
-that goes to the model without universe axioms, `lean` for Lean's own levels. The scripts here still set the older switches,
+that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL (the expounder only, so far), `lean` for Lean's own levels. The scripts here still set the older switches,
 `EXPOUND_STAGES=1` and `MLCHECK_RL_STAGES=1`, which say the same as `no-universes`. If both are set and differ, the program stops. Each
 derivation names its rule (`docs/format.md`).
 

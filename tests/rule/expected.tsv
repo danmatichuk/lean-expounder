@@ -1,0 +1,34 @@
+case	lean	no-universes	zfc	what
+sort	y	y	y	Type : Type 1
+sort-in-itself	n	n	n	Type : Type
+larger-sort	n	y	y	A : Type (a+1), for A : Type a
+smaller-sort	n	n	n	A : Type a, for A : Type (a+1)
+all-prop	y	y	y	(x : A) -> p x : Prop, for A : Type a
+arrow-max	y	y	n	A -> B : Type (max a b)
+arrow-succ	n	y	y	A -> B : Type (max (a+1) b)
+arrow-below	y	y	y	A -> Type a : Type (a+1), the domain below the codomain
+pi-max	y	n	n	(x : A) -> F x : Type (max a b)
+pi-succ	n	y	y	(x : A) -> F x : Type (max (a+1) b)
+predicates	y	y	n	A -> Prop : Type a
+predicates-succ	n	y	y	A -> Prop : Type (a+1)
+prop-domain	y	y	y	p -> A : Type a, for p : Prop
+sub-codomain	n	y	y	F : A -> Type 1, for F : A -> Type
+sub-domain	n	n	n	F : Type -> A, for F : Type 1 -> A
+fun	y	y	y	fun x : A => x
+fun-domain	n	n	n	fun x : p => q with p a proof, no type
+structure-function	y	y	n	structure (A : Type a) : Type a, field A -> A
+structure-function-succ	y	y	y	the same in Type (a+1)
+structure-family	y	n	y	structure : Type (a+1), fields X : Type a, F X, for F : Type a -> Type (a+1)
+structure-carrier	y	y	y	structure : Type (a+1), fields X : Type a, F X, for F : Type a -> Type a
+structure-small	n	n	n	structure : Type a, field X : Type a
+pairs	y	n	y	structure : Type (max a b), fields x : A, F x
+pairs-plain	y	y	y	structure : Type (max a b), fields A, B
+subtype	y	y	y	structure : Type a, fields x : A, p x
+trees-max	y	n	n	trees in Type (max a b), labels x : A, branching F x
+trees-succ	y	y	y	trees in Type (max a (b+1))
+nat	y	y	y	Nat : Type
+list	y	y	y	List A : Type a
+index	y	y	y	a family in Type, indexed by Type 1
+acc	y	y	y	Acc r x : Prop, for r on A : Type a
+quot	y	y	y	Quot r : Type a, for r on A : Type a
+quot-succ	n	y	y	Quot r : Type (a+1), for r on A : Type a
