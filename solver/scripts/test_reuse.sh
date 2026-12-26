@@ -70,6 +70,10 @@ mv x.ndjson y; D=new try x3 'A B New.impl Extra.impl C' 'a new export, the earli
 edit in/C.impl.sexp useX same; round a1 && { grep -q 'REUSED: 5 of 5 modules, from round m1' a1.txt || no "a1: $(grep REUSED a1.txt)"; }; back
 # results that are not as the earlier round left them, a round that has not ended, PASS: everything is solved
 cp t0.levels.ndjson keep; echo >> t0.levels.ndjson; try d1 'A B New.impl Extra.impl C' 'a damaged level file'; mv keep t0.levels.ndjson
+# levels of another rule, or that do not say theirs, are not taken, though all else is as before: also where the round's record fits them
+for q in 's/limit-stages/size-bounds/' 's/,"rule":{[^}]*}//'; do cp t0.levels.ndjson keep; cp t0.reuse.json keep.json; sed -i "1$q" t0.levels.ndjson; cmp -s keep t0.levels.ndjson && no "the rule is as it was"
+  python -c "import hashlib,json; j=json.load(open('t0.reuse.json')); j['results']['.levels.ndjson']=hashlib.sha256(open('t0.levels.ndjson','rb').read()).hexdigest(); json.dump(j,open('t0.reuse.json','w'))"
+  k=$((k+1)); try r$k 'A B New.impl Extra.impl C' 'the level file for another rule'; grep -q 'its levels are for another rule: .*, now limit-stages 1' r$k.txt || no "r$k: another reason"; mv keep t0.levels.ndjson; mv keep.json t0.reuse.json; done
 mv t0.reuse.json keep; try d2 'A B New.impl Extra.impl C' 'no record'; mv keep t0.reuse.json
 echo 'cp $1 $2' > pass.sh; PASS="bash pass.sh" EARLIER=t0.levels.ndjson round d3; [ "$(wc -l < d3.mods)" = 5 ] && [ ! -e d3.reuse.json ] || no "d3: reuse with PASS"
 [ $bad = 0 ] && echo ok; [ -z "$KEEP" ] || cp -r . "$KEEP"; exit $bad

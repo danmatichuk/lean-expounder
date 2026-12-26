@@ -12,9 +12,9 @@ goes on from the derivations: `Semantic/README.md` of Leanabelle.
 | 5. a look at the set | `src/scan.c` | tables of what is in it, and what makes it useless |
 
 The levels are checked by one rule in all steps, chosen with `EXPOUND_MODE` for the expounder and the level solver: `no-universes` for a proof
-that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL (the expounder only, so far), `lean` for Lean's own levels. The scripts here still set the older switches,
-`EXPOUND_STAGES=1` and `MLCHECK_RL_STAGES=1`, which say the same as `no-universes`. If both are set and differ, the program stops. Each
-derivation names its rule (`docs/format.md`).
+that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL (the expounder only, so far), `lean` for Lean's own levels. The scripts here
+take it as `--mode MODE`, or from `EXPOUND_MODE`, and are for `no-universes` without either; `level_round.sh` has only that one so far. A level
+file and each derivation name their rule (`docs/format.md`). A level file from before December 2026 does not: with one, `--mode` must be given.
 
 Nothing after step 5 trusts any of this: a derivation is replayed, and what the theorems say is seen in Isabelle.
 
@@ -52,6 +52,7 @@ two levels (`x._stage`). `pass.py` adds them to the round's modules, and `levels
 
     sed 's/\r$//; s/^trusted //' g1.levels.list > round.list
     export HASHES=proof.hash SAME=same.txt        # proof.hash is from step 2
+    # with another mode: levels.sh --mode MODE, which pass.py takes over
     PASS="python $X/tools/pass.py --exe $EXPOUNDER --needed r_g1/need.txt --out pass --skip $X/tools/wrap_skip.txt --same same.txt" \
       bash $X/solver/scripts/levels.sh round.list proof.ndjson final.levels.ndjson
 

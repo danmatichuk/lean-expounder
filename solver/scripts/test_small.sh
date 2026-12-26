@@ -37,4 +37,14 @@ for x in 't9 Lost' 'ta Wrong'; do set -- $x; sed "s|\(.*\)Extra.impl.sexp|&\n\1$
   if [ $2 = Lost ]; then [ $r = 0 ] && grep -q '^Lost.impl$' $1.left.txt && cmp -s $1.left.txt $1c.left.txt && cmp -s $1.solved.hash $1c.solved.hash && cmp -s $1.unsolved.txt $1c.unsolved.txt || { no "$1c: a round of one module beside Lost.impl"; tail -3 $1c.txt; }
   else [ $r != 0 ] && grep -q '^1 added modules are neither.*: Wrong.impl$' $1c.txt || { no "$1c: Wrong.impl is missing and the round went on"; tail -3 $1c.txt; }; fi
 done
+# --mode, and level files of another rule. r_m is t2's: one module to solve
+stops() { local t=$1; shift; cp -r r_t2 r_m; bash "$here/level_round.sh" "$@" > m.txt 2>&1 && no "the round went on: $*"; grep -q -- "$t" m.txt || { no "another reason: $*"; tail -3 m.txt; }; rm -rf r_m exp_m states_m m.*; }
+I=$W/t1.input.levels.ndjson; for x in t1.levels t1.input.levels; do sed '1s/,"rule":{[^}]*}//' $x.ndjson > old.$x.ndjson; done; sed '1s/limit-stages/size-bounds/' t1.levels.ndjson > strict.levels.ndjson
+for x in old strict; do cp t1.left.txt $x.left.txt; cp t1.unsolved.txt $x.unsolved.txt; done; mv old.t1.levels.ndjson old.levels.ndjson
+stops 'mode zfc: the level solver does not have its rule' --mode zfc m x.ndjson; stops 'no such mode: zfg' --mode zfg m x.ndjson; stops 'mode lean: nothing to solve' --mode lean m x.ndjson
+bash "$here/levels.sh" --mode zfc t1.out.list x.ndjson m.levels.ndjson > m.txt && no "levels.sh --mode zfc"; grep -q 'mode zfc: the level solver' m.txt || no "levels.sh --mode zfc: another reason"
+EXPOUND_MODE=lean stops '--mode no-universes, and EXPOUND_MODE=lean' --mode no-universes m x.ndjson
+INPUT=$I stops 'old.levels.ndjson does not say which rule' m x.ndjson c.mods $W/old.levels.ndjson; INPUT=$W/old.t1.input.levels.ndjson stops 'input.levels.ndjson does not say which rule' m x.ndjson c.mods $W/t1.levels.ndjson
+INPUT=$I stops 'for the rule size-bounds 1, and this run has limit-stages 1' --mode no-universes m x.ndjson c.mods $W/strict.levels.ndjson; INPUT=$W/t1.levels.ndjson stops 'for the rule limit-stages 1, and this run has lean-universes 1' m x.ndjson c.mods $W/t1.levels.ndjson
+cp -r r_t2 r_o; INPUT=$W/old.t1.input.levels.ndjson bash "$here/level_round.sh" --mode no-universes o x.ndjson c.mods $W/old.levels.ndjson > o.txt 2>&1 || { tail -5 o.txt; no "a round from files without a rule"; }; cmp t2.levels.ndjson o.levels.ndjson || no "o: another level file than t2's"
 [ $bad = 0 ] && echo ok; [ -z "$KEEP" ] || cp -r . "$KEEP"; exit $bad

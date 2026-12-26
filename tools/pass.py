@@ -1,4 +1,4 @@
-"""pass.py --exe EXPOUNDER --needed NEEDED --out DIR [--skip FILE] [--heap MB] [--rounds 2] [--same FILE] [--strict] LIST NEWLIST
+"""pass.py --exe EXPOUNDER --needed NEEDED --out DIR [--mode MODE] [--skip FILE] [--heap MB] [--rounds 2] [--same FILE] LIST NEWLIST
 
 What a round of the level solver does not give, and derivations need: put between its modules and the level file (PASS of levels.sh).
 LIST: the solved modules, <module>.sexp, in checking order. NEEDED: the names that the round solved for.
@@ -8,22 +8,24 @@ LIST: the solved modules, <module>.sexp, in checking order. NEEDED: the names th
 3. A run without EXPOUND_STAGE_NEED: every comparison has its theorem now. Its failures are in DIR/check.tsv.
 DIR gets exports/ (every module), needed.txt (NEEDED and the new names), and work/ with lists, logs and patches. NEWLIST: the modules of DIR.
 A program that reaches its heap limit is followed by another one that takes the modules before as they are. No setting but those given
-here is used: EXPOUND_... in the environment is taken away. --strict: the strict level rule (EXPOUND_STRICT, the plain HOL model)."""
+here is used: EXPOUND_... in the environment is taken away, but for EXPOUND_MODE. --mode: what the levels are for, no-universes or zfc
+(EXPOUND_MODE, which levels.sh sets; no-universes without either)."""
 import argparse, os, re, shutil, subprocess, sys, time
 A = argparse.ArgumentParser()
 for x in "exe needed out".split(): A.add_argument("--" + x, required=True)
 A.add_argument("--skip"); A.add_argument("--same", default="same.txt"); A.add_argument("--rounds", type=int, default=2); A.add_argument("--heap", type=int, default=9000)
-A.add_argument("--strict", action="store_true"); A.add_argument("list"); A.add_argument("newlist"); a = A.parse_args()
+A.add_argument("--mode"); A.add_argument("list"); A.add_argument("newlist"); a = A.parse_args()
+MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
+if a.mode and os.environ.get("EXPOUND_MODE") not in (None, "", a.mode): sys.exit("--mode %s, and EXPOUND_MODE=%s" % (a.mode, os.environ["EXPOUND_MODE"]))
+if MODE not in ("no-universes", "zfc"): sys.exit("mode %s: pass.py is for no-universes and zfc; Lean's own levels need no theorems between levels" % MODE)
 here = os.path.dirname(os.path.abspath(__file__)); O = os.path.abspath(a.out).replace("\\", "/"); W = O + "/work"
 if os.path.exists(O): sys.exit(O + " is there already")
 os.makedirs(W); rd = lambda f: [l.strip() for l in open(f, encoding="utf-8-sig") if l.strip()]
 def wr(f, ls):
     with open(f, "w", encoding="utf-8", newline="\n") as o: o.writelines(l + "\n" for l in ls)
 E0 = {k: v for k, v in os.environ.items() if not k.startswith(("EXPOUND_", "MLCHECK_"))}
-S = {"STAGES": "1", "CTOR_STUCK": "0", "CUM_STAGETY": "Cardinal,Ordinal", "CUM_STAGEVAL": "Cardinal,Ordinal", "CUM_NOT": "Cardinal.univ,Ordinal.univ",
-     "CUM_SAME": "@" + os.path.abspath(a.same), "NODE_LIMIT": "40000000", "TEMP_LIMIT": "20000000", "STACK_MB": "1500", "THREADS": "1", "STOP_UNREAD": "1",
+S = {"MODE": MODE, "CUM_SAME": "@" + os.path.abspath(a.same), "NODE_LIMIT": "40000000", "TEMP_LIMIT": "20000000", "STACK_MB": "1500", "THREADS": "1", "STOP_UNREAD": "1",
      "HEAP_MB": str(a.heap), "HEAP_STOP_MB": str(a.heap // 2), "HEAP_GATE_PCT": "85", "NEEDED": O + "/needed.txt", "THREAD_DIR": W}
-if a.strict: S["STRICT"] = "1"
 if not os.path.exists(a.same): sys.exit("no " + a.same)
 order = [re.sub(r"^trusted ", "", l) for l in rd(a.list)]; names = []; wr(O + "/needed.txt", rd(a.needed))
 def add(ns): names.extend(ns); wr(O + "/needed.txt", dict.fromkeys(rd(a.needed) + names))

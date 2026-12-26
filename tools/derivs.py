@@ -1,6 +1,8 @@
-"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT]
+"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT]
 
 The derivations of a whole proof, in parts, with the settings of the merged proof's.
+--mode: what the levels are for, lean, no-universes or zfc (EXPOUND_MODE; no-universes without either). The level file must be of its rule; one
+that does not say its rule needs --mode. The modules of a .sexp list say none. DIR is for one mode only.
 LIST: PROOF.ndjson#MODULE (with --levels PROOF.levels.ndjson) or MODULE.sexp, one a line, in checking order. The level file must have the
 ._stage theorems (tools/pass.py): no comparison of levels is taken without its theorem here.
 --theorems: only what these need is read (EXPOUND_THEOREMS=@FILE); --needed: the names of the list (EXPOUND_NEEDED).
@@ -12,13 +14,22 @@ complete are not made again: start the same command again after a stop."""
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
 A = argparse.ArgumentParser()
 for x in "exe list out".split(): A.add_argument("--" + x, required=True)
-for x in "levels theorems needed facts".split(): A.add_argument("--" + x)
+for x in "mode levels theorems needed facts".split(): A.add_argument("--" + x)
 A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
 A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args()
 if a.theorems and a.needed: sys.exit("--theorems or --needed, not both")
+MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
+if a.mode and os.environ.get("EXPOUND_MODE") not in (None, "", a.mode): sys.exit("--mode %s, and EXPOUND_MODE=%s" % (a.mode, os.environ["EXPOUND_MODE"]))
+if MODE not in ("lean", "no-universes", "zfc"): sys.exit("no such mode: " + MODE)
 ab = lambda p: os.path.abspath(p).replace("\\", "/"); O = ab(a.out); W = O + "/work"; os.makedirs(W, exist_ok=True); os.makedirs(O + "/derivs", exist_ok=True)
 for f in (a.same, a.levels, a.theorems, a.needed, a.facts):
     if f and not os.path.exists(f): sys.exit("no " + f)
+if a.levels and MODE != a.mode and not os.environ.get("EXPOUND_MODE"):
+    with open(a.levels, encoding="utf-8") as i:
+        if '"rule":{' not in i.readline(): sys.exit(a.levels + " does not say which rule its levels are for: name the mode with --mode")
+was = open(W + "/mode").read() if os.path.exists(W + "/mode") else "none that it says" if any(x.endswith(".done") for x in os.listdir(W)) else MODE
+if was != MODE: sys.exit("%s has derivations of another mode: %s, not %s" % (O, was, MODE))
+with open(W + "/mode", "w") as o: o.write(MODE)
 order = [l.strip() for l in open(a.list, encoding="utf-8-sig") if l.strip()]
 if a.split:
     new, old = re.split("[=:]", a.split)[:2]; at = [i for i, l in enumerate(order) if l.endswith("#" + old)]
@@ -28,8 +39,7 @@ open(O + "/list", "w", encoding="utf-8", newline="\n").writelines(l + "\n" for l
 name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"\.sexp$", "", os.path.basename(p))   # as the expounder names the derivation
 plain = lambda m: re.sub(r"\.impl$", "", m); raw = [name(p) for p in order]; mods = [plain(m) for m in raw]
 if len(set(mods)) != len(mods): sys.exit("a module is twice in the list")
-S = {"STAGES": "1", "CTOR_STUCK": "0", "CUM_STAGETY": "Cardinal,Ordinal", "CUM_STAGEVAL": "Cardinal,Ordinal", "CUM_NOT": "Cardinal.univ,Ordinal.univ",
-     "CUM_SAME": "@" + ab(a.same), "DERIVATION_FORGET": "1", "DERIVATION_INFER": "1", "LAZY_TY": "1", "STACK_MB": "1500", "NODE_LIMIT": "40000000",
+S = {"MODE": MODE, "CUM_SAME": "@" + ab(a.same), "DERIVATION_FORGET": "1", "DERIVATION_INFER": "1", "LAZY_TY": "1", "STACK_MB": "1500", "NODE_LIMIT": "40000000",
      "TEMP_LIMIT": "20000000", "DECL_SECONDS": str(a.seconds), "THREADS": "1", "OVERLAP": "0", "HEAP_MB": str(a.heap), "HEAP_STOP_MB": str(a.stop),
      "HEAP_GATE_PCT": "85", "STOP_UNREAD": "1", "THREAD_DIR": W}
 if a.split: S["SPLIT"] = a.split
@@ -63,7 +73,7 @@ def part(k):
             log = open(f + ".log", encoding="utf-8", errors="replace").read(); m = re.search(r"^stopping before (.*): heap", log, re.M); q = re.search(r"^TOTAL: .*", log, re.M)
             nxt = order.index(m[1].strip()) if m else end
             if rc or not q or nxt <= at:
-                stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*", log, re.M))))); return
+                stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*|^  module .*: reader failure .*", log, re.M))))); return
             lack = [x for x in raw[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
             if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
             open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))

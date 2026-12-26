@@ -27,23 +27,32 @@ def settings():
         f=v[1:] if v.startswith('@') else v
         s['setting '+k]='file '+sha(f) if f and os.path.isfile(f) else v
     same=E.get('SAME') or 'same.txt'; s['the list SAME']=sha(same) if os.path.isfile(same) else 'none'
-    s['levels.sh']=sha(here+'/levels.sh'); s['the solver']=program(E['SOLVER']); s['the expounder']=program(E['EXPOUNDER'])
+    s['levels.sh']=sha(here+'/levels.sh'); s['mode.sh']=sha(here+'/mode.sh'); s['the solver']=program(E['SOLVER']); s['the expounder']=program(E['EXPOUNDER'])
     return s
 stat=lambda:[[os.stat(f).st_size,os.stat(f).st_mtime_ns] if f and os.path.exists(f) else None for f in (P,INPUT,NEED)]
 def leftout(T): return {m for m in rd(T+'.left.txt') if m}   # added modules that T's level file does not have, as nothing in them is needed
+def rule():
+    """the rule and version of this round's mode, as the level file's first line has it"""
+    for l in subprocess.run([E['EXPOUNDER'],'--modes'],env={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_'))},stdout=subprocess.PIPE,check=True).stdout.decode().splitlines():
+        m,r,v=l.split('\t')
+        if m==E['EXPOUND_MODE']: return {'name':r,'version':int(v)}
+    sys.exit('the expounder has no mode '+E['EXPOUND_MODE'])
+def rule_of(f):
+    with open(f,encoding='utf-8') as i: return json.loads(i.readline())['levels'].get('rule')
+said=lambda r:'%s %s'%(r['name'],r['version']) if r else 'none that it says'
 def moved(T,old,order,mods):
     """T's level file, for the modules to reuse, against the export of now; None: it could not be made"""
     O=N+'.moved.levels.ndjson'; gone=leftout(T); wr(N+'.moved.left.txt',sorted(gone)); wr(N+'.moved.from',[old['proof']+'#'+m for m in order if m not in mods and m not in gone])
-    e={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_')) and k not in ('PASS','PLAIN')}; e.update(EXPOUND_LEVELS=os.path.abspath(T+'.levels.ndjson'),EXPOUND_LEVELS_MOVE='1')
-    r=subprocess.run([E.get('BASHEXE') or 'bash',here+'/levels.sh',N+'.moved.from',P,O],env=e,stdout=open(N+'.moved.log','wb'),stderr=subprocess.STDOUT)
+    e={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_')) and k!='PASS'}; e.update(EXPOUND_LEVELS=os.path.abspath(T+'.levels.ndjson'),EXPOUND_LEVELS_MOVE='1')
+    r=subprocess.run([E.get('BASHEXE') or 'bash',here+'/levels.sh','--mode',E['EXPOUND_MODE'],N+'.moved.from',P,O],env=e,stdout=open(N+'.moved.log','wb'),stderr=subprocess.STDOUT)
     return os.path.abspath(O).replace('\\','/') if r.returncode==0 and os.path.isfile(O) else None
 def keys():
     """each module's key, None for one that uses a later module, and what it uses"""
-    e={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_'))}; e['EXPOUND_IMPLEMENTATIONS']='1'
+    e={k:v for k,v in E.items() if not k.startswith(('MLCHECK_','EXPOUND_'))}; e.update(EXPOUND_IMPLEMENTATIONS='1',EXPOUND_MODE='lean')   # the input has Lean's levels
     if INPUT: e['EXPOUND_LEVELS']=INPUT
     if os.path.exists(NEED): e['EXPOUND_NEEDED']=NEED
     r=subprocess.run([E['EXPOUNDER'],'--modules',P,N+'.keys.tsv'],env=e,stdout=open(N+'.keys.log','wb'),stderr=subprocess.STDOUT)
-    if r.returncode: sys.exit('the modules of the export could not be read, see %s.keys.log'%N)
+    if r.returncode: sys.exit('the modules of the export could not be read, see %s.keys.log\n%s'%(N,'\n'.join(l for l in rd(N+'.keys.log') if l.startswith('uncaught'))))
     own={}; export=None; uses,every,rules=read_keys(N+'.keys.tsv')
     for l in rd(N+'.keys.tsv'):
         t=l.split('\t')
@@ -68,7 +77,7 @@ def names(ls): return ', '.join(ls[:4])+(' and %d more'%(len(ls)-4) if len(ls)>4
 
 if what=='choose':
     now={'format':FORMAT,'proof':os.path.abspath(P).replace('\\','/'),'settings':settings(),'files':stat()}; now['export'],order,now['modules'],deps=keys(); key=now['modules']
-    now['pass']=E.get('PASS') or ''; now['check']=[]; mods=set(order); S=None; best=None; why=[]
+    now['rule']=rule(); now['pass']=E.get('PASS') or ''; now['check']=[]; mods=set(order); S=None; best=None; why=[]
     cand=[re.sub(r'(\.levels\.ndjson)?$','',E['EARLIER'])] if E.get('EARLIER') else [f[:-len('.reuse.json')] for f in sorted(glob.glob('*.reuse.json'),key=os.path.getmtime,reverse=True)]
     if E.get('ALL'): why=['ALL is set']; cand=[]
     elif now['pass']: why=['PASS is set, and may change any module after the solver']; cand=[]
@@ -77,6 +86,9 @@ if what=='choose':
         if T==N: continue
         try: old=json.load(open(T+'.reuse.json',encoding='utf-8')); assert old['format']==FORMAT
         except (OSError,ValueError,KeyError,AssertionError,TypeError): why.append('%s: no %s.reuse.json that can be read'%(T,T)); continue
+        try: r=rule_of(T+'.levels.ndjson')
+        except (OSError,ValueError,KeyError): why.append('%s: no level file that can be read'%T); continue
+        if r!=now['rule']: why.append('%s: its levels are for another rule: %s, now %s'%(T,said(r),said(now['rule']))); continue
         a,b=old['settings'],now['settings']; diff=sorted(k for k in set(a)|set(b) if a.get(k)!=b.get(k))
         if old['export']!=now['export'] and not os.path.isfile(old['proof']): diff.append('the export, and the earlier one is not there any more: '+old['proof'])
         if diff: why.append('%s: other than now: %s'%(T,names(diff))); continue

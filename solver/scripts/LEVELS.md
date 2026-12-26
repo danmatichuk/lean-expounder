@@ -33,6 +33,17 @@ there (two in h7u; no other module could use them in a round that solves all). `
 modules from that level file skips them and says how many. An added module that is missing for another reason stops it. For a round made
 before there was such a list, `left.py N proof.ndjson` in its folder makes it.
 
+## The rule for the levels
+
+`level_round.sh --mode no-universes N ...` says which rule the levels are solved for (`EXPOUND_MODE`, see the README); so far there is no other
+one, and it is what a round has without `--mode`. `levels.sh` takes `lean`, too, for Lean's levels, as in the input file. `mode.sh` has what both
+share. Without a mode `MLCHECK_RELEVEL` solves for an older rule, in which the universes are proper classes; `EXPOUND_MODE=lean` refuses it, as
+the result does not have Lean's levels.
+
+A level file says its rule. An earlier level file for another rule stops the round, the input file must have Lean's levels, and `reuse.py` takes
+nothing from a round whose level file is for another rule or does not say one. `--mode` must be given for an earlier file or an input file that
+does not say its rule.
+
 ## Modules solved at the same time
 
 `level_round.sh` solves 8 modules at a time; `WORKERS=<number>` sets another number, `WORKERS=1` is one process that takes one module after
@@ -75,7 +86,8 @@ others are solved; `N.reuse.txt` has the reason for each. If in doubt, a module 
 All modules are solved if one of these is different, and the output names it:
 - a setting (`MLCHECK_...`, `EXPOUND_...`, from `conf.sh`, the environment or `level_round.sh`, `HEAP` too). If it names a file, such as
   `same.txt`, `nothm.txt` or `lift.txt`, the file's content counts. A list counts as a whole: one line more, and all is solved again.
-- the solver, the expounder (their files) or `levels.sh`. The same sources built in the same place give the same file.
+- the solver, the expounder (their files), `levels.sh` or `mode.sh`. The same sources built in the same place give the same file.
+- the rule for the levels: the one that the earlier level file names.
 - the earlier results: level file, hashes and list of unsolved declarations must be as the round left them.
 - `PASS` is set: it may change modules after the solver.
 
