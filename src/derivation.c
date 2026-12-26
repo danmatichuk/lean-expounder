@@ -112,6 +112,9 @@ static bool sfFind(uint64_t k1, uint64_t k2, uint64_t *v) { return (W->scope && 
 static void sfIns(uint64_t k1, uint64_t k2, uint64_t v) { km_insert(W->scope ? &W->scSF : &W->structF, k1, k2, v); }
 static void textRec(Str *b) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = b->s; r.slen = b->n; cw_rec(&W->cw, &r); }
 
+/* the rule for the levels, a derivation's first record, once (docs/format.md) */
+static void ruleEntry(void) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = mode_entry(); r.slen = strlen(r.s); cw_rec(&W->cw, &r); }
+
 enum { F_EQ, F_TY, F_SUB };   /* F_SUB (EXPOUND_STAGES): lhs is a subset of rhs; written as an equation is, told by its rule */
 /* need: the last place in the environment's order (CDecl.seq) that a fact rests on, needBy: the fact that names it (noteNeed); in the gaps */
 typedef struct {
@@ -954,6 +957,7 @@ static long numAt(const char *l, size_t i) {
 }
 static void bump(long *r, long n) { if (n >= *r) *r = n + 1; }
 static void scanLine(const char *line);
+static char *baseEntry = NULL;   /* the base's rule */
 static void scan(const char *path) {
   if (derivation_is_binary(path)) {
     FILE *bf = fopen(path, "rb");
@@ -989,7 +993,8 @@ static void scan(const char *path) {
 static void scanLine(const char *cline) {
   char *line = (char *)cline;
   {
-    if (strncmp(line, "(l ", 3) == 0) bump(&W->lOff, numAt(line, 3));
+    if (mode_isEntry(line, strlen(line))) { free(baseEntry); baseEntry = xstrdup(line); baseEntry[strcspn(baseEntry, "\r\n")] = 0; }
+    else if (strncmp(line, "(l ", 3) == 0) bump(&W->lOff, numAt(line, 3));
     else if (strncmp(line, "(t ", 3) == 0) bump(&W->tOff, numAt(line, 3));
     else if (strncmp(line, "(e ", 3) == 0 || strncmp(line, "(y ", 3) == 0) bump(&W->fOff, numAt(line, 3));
     else if (strncmp(line, "(d \"", 4) == 0) {
@@ -1005,12 +1010,14 @@ static void scanLine(const char *cline) {
    are done and its numbers taken; this run's records go to EXPOUND_DERIVATION, which run.sh then
    appends to the base */
 void derivation_open(const char *path) {
+  /* places are taken as equal there that a derivation has to prove (stages.c) */
+  if (stage_need()) { fprintf(stderr, "EXPOUND_STAGE_NEED: no derivations in such a run\n"); exit(2); }
   im_init(&eqF, 4096); im_init(&tyF, 4096); im_init(&linkF, 4096); im_init(&reflF, 4096); im_init(&infF, 4096);
   im_init(&symF, 4096); im_init(&W->writtenT, 4096); im_init(&W->writtenL, 1024); im_init(&doneDecls, 1024);
   im_init(&pathM, 4096); im_init(&proofT, 4096); im_init(&originM, 4096); im_init(&markM, 4096);
   derivation_on = true;
   const char *base = getenv("EXPOUND_DERIVATION_BASE");
-  bool bin = derivationBin();
+  bool bin = derivationBin(), extends = false;
   setOut(NULL, bin);
   if (base) {
     FILE *probe = fopen(base, "rb");
@@ -1018,7 +1025,9 @@ void derivation_open(const char *path) {
       fclose(probe);
       /* the part appended is in the base's format */
       bin = derivation_is_binary(base); W->cw.bin = bin;
-      scan(base);
+      scan(base); extends = true;
+      if (!baseEntry || strcmp(baseEntry, mode_entry()) != 0)
+        fatal("derivation: %s has %s for the levels, and this run %s", base, baseEntry ? baseEntry : "no rule", mode_entry());
       printf("derivation: extending %s, %llu declarations done\n", base, (unsigned long long)im_count(&doneDecls));
     }
   }
@@ -1029,6 +1038,7 @@ void derivation_open(const char *path) {
   /* the numbers go on from the base's */
   W->rawIds = false; W->tCount = W->tOff > 0 ? W->tOff - 1 : 0; W->fCount = W->fOff > 0 ? W->fOff - 1 : 0;
   if (bin) cw_init_seq(&W->cw, W->out, W->tCount, W->fCount); else cw_init(&W->cw, W->out, false);
+  if (!extends) ruleEntry();   /* the base has it already */
 }
 /* EXPOUND_DERIVATION_DIR: the next module's derivation. Each derivation stands alone: the terms,
    levels and facts the module's records need are written again, though an earlier module of
@@ -1079,6 +1089,7 @@ void derivation_switch(const char *path) {
   setOut(W->out, derivationBin());
   W->rawIds = false; W->tCount = 0; W->fCount = 0;
   if (derivationBin()) cw_init_seq(&W->cw, W->out, 0, 0); else cw_init(&W->cw, W->out, false);
+  ruleEntry();
 }
 /* the node ids started again (term_idsAgain), once everything but the permanent nodes is gone.
    Between modules, with no proof under way. False if the facts are kept over modules */

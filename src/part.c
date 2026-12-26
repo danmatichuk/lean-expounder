@@ -138,7 +138,7 @@ int derivation_partition(const char *in, const char *path) {
   CR *cp = xcalloc(1, sizeof(CR));
   #define c (*cp)
   cr_init(&c, NULL); fseeko64(f, 0, SEEK_SET); cr_seek(&c, f, 0);
-  Rec r; long nt = 0, nf = 0; int bi = 0, unclaimed = -1;
+  Rec r; long nt = 0, nf = 0; int bi = 0, unclaimed = -1; char *entry = NULL;   /* the rule for the levels: first in the kept part, too */
   #define REF(id, fact, weak) (*(uint32_t *)vpush(&refs) = refEnc((id), (fact), (weak)))
   #define ENT(kind, id) do { if (refs.n >= 0xFFFFFFFFu) fatal("cpart: too many references"); \
       *(uint64_t *)vpush(&ent) = (uint64_t)(kind) << 40 | (uint64_t)(id); *(uint32_t *)vpush(&rstart) = (uint32_t)refs.n; } while (0)
@@ -150,6 +150,7 @@ int derivation_partition(const char *in, const char *path) {
     if (cur >= 0) unclaimed = -1;
     switch (r.k) {
       case 'x':
+        if (mode_isEntry(r.s, r.slen)) { entry = xstrdup(r.s); break; }
         if (r.slen > 3 && memcmp(r.s, "(l ", 3) == 0) { *(char **)vpush(&levels) = xstrdup(r.s); break; }
         if (r.slen > 3 && memcmp(r.s, "(d ", 3) == 0) {
           if (cur >= 0) fatal("cpart: a declaration within a block");
@@ -229,6 +230,7 @@ int derivation_partition(const char *in, const char *path) {
   if (!o || !ob) fatal("cpart: cannot write next to %s", path);
   setvbuf(o, NULL, _IOFBF, 1 << 20); setvbuf(ob, NULL, _IOFBF, 1 << 20);
   CW kw; memset(&kw, 0, sizeof kw); cw_init_seq(&kw, o, 0, 0);
+  if (entry) { Rec x; memset(&x, 0, sizeof x); x.k = 'x'; x.s = entry; x.slen = strlen(entry); cw_rec(&kw, &x); free(entry); }
   for (int k = 0; k < nrules; k++) cw_known_rule(&kw, k, rules[k]);
   cw_redefine(&kw, 0);
   for (size_t i = 0; i < levels.n; i++) {
@@ -270,6 +272,7 @@ int derivation_partition(const char *in, const char *path) {
     if (cur >= 0) { unclaimed = -1; flushTo(cur); }
     switch (r.k) {
       case 'x': {
+        if (mode_isEntry(r.s, r.slen)) break;
         if (r.slen > 3 && (memcmp(r.s, "(l ", 3) == 0 || memcmp(r.s, "(s ", 3) == 0 || memcmp(r.s, "(sx ", 4) == 0)) break;
         if (r.slen > 3 && memcmp(r.s, "(d ", 3) == 0) {
           Decl d; cpart_parseDecl(r.s, r.slen, &d);

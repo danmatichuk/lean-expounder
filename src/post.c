@@ -54,11 +54,17 @@ static bool isRec(const Rec *r, const char *tag) {
   size_t n = strlen(tag); return r->k == 'x' && r->slen >= n && memcmp(r->s, tag, n) == 0;
 }
 
-/* a writer of an ordered derivation, the rules' codes those of the one read, defined at its start */
-static void openOut(CW *w, FILE *o, CR *c) {
+/* a derivation's first record, the rule for its levels: copied, if this program knows it. NULL in a derivation from before there was one */
+static char *entryOf(const Rec *r) {
+  if (!mode_isKnown(r->s, r->slen)) fatal("post: %s: not a rule and version of this program", r->s);
+  return xstrdup(r->s);
+}
+/* a writer of an ordered derivation, the rules' codes those of the one read, defined at its start, after the entry */
+static void openOut(CW *w, FILE *o, CR *c, char *entry) {
   memset(w, 0, sizeof *w);
   setvbuf(o, NULL, _IOFBF, 1 << 20);
   cw_init_seq(w, o, 0, 0);
+  if (entry) { lineRec(w, entry, strlen(entry)); free(entry); }
   for (int k = 0; k < c->nrules; k++) if (c->rules[k]) cw_known_rule(w, k, c->rules[k]);
   cw_redefine(w, 0);
 }
@@ -202,11 +208,12 @@ static bool unpartition(const char *in, const char *out) {
   FILE *o = fopen(out, "wb"); if (!o) fatal("post: cannot write %s", out);
   long long *off0 = xcalloc((size_t)nb, 8), *off1 = xcalloc((size_t)nb, 8);
   CR *c = newCR(f, 0);
-  int next = 0; bool opened = false; long long end = bl[0].off0;
+  int next = 0; bool opened = false; char *entry = NULL; long long end = bl[0].off0;
   Rec r;
   while (cr_offset(c) < (uint64_t)end && cr_next(c, &r)) {
+    if (r.k == 'x' && mode_isEntry(r.s, r.slen)) { entry = entryOf(&r); continue; }
     /* the rules' codes come first */
-    if (!opened) { openOut(&u->w, o, c); opened = true; }
+    if (!opened) { openOut(&u->w, o, c, entry); opened = true; }
     if (!isRec(&r, "(d ")) { uPut(u, &r); continue; }
     Decl d; if (!cpart_parseDecl(r.s, r.slen, &d)) fatal("post: a declaration: %.80s", r.s);
     int own = -1;
@@ -227,7 +234,7 @@ static bool unpartition(const char *in, const char *out) {
     lineRec(&u->w, t.s, t.n);
     str_free(&t); str_free(&v);
   }
-  if (!opened) openOut(&u->w, o, c);
+  if (!opened) openOut(&u->w, o, c, entry);
   if (c->prevT != u->K || c->prevF != u->FK) fatal("post: %s: the kept part has %ld terms and %ld facts for %ld and %ld", in, c->prevT, c->prevF, u->K, u->FK);
   for (; next < nb; next++) {
     if (bl[next].owner) fatal("post: %s: the block of %s without its declaration", in, bl[next].owner);
@@ -332,7 +339,7 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
   Vec ts, fs, pool, roots; vinit(&ts, sizeof(T)); vinit(&fs, sizeof(F)); vinit(&pool, 4);
   vinit(&roots, 8);            /* id << 1 | fact */
   memset(vpush(&ts), 0, sizeof(T)); memset(vpush(&fs), 0, sizeof(F));
-  CR *c = newCR(f, 0); Rec r; int bi = 0;
+  CR *c = newCR(f, 0); Rec r; int bi = 0; char *entry = NULL;
   int cls[1024]; bool strc[1024]; const char *known[1024]; memset(known, 0, sizeof known);
   while (cr_offset(c) < (uint64_t)first && cr_next(c, &r)) {
     long long pos = (long long)c->recOff;
@@ -367,7 +374,8 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
         break;
       }
       case 'x':
-        if (isRec(&r, "(d ")) {
+        if (mode_isEntry(r.s, r.slen)) entry = entryOf(&r);
+        else if (isRec(&r, "(d ")) {
           Decl d; if (!cpart_parseDecl(r.s, r.slen, &d)) fatal("post: a declaration: %.80s", r.s);
           if (make && lastD > 0 && pos > lastD && d.kindLen == 3 && memcmp(d.kind, "thm", 3) == 0) {
             if (nb == capb) { capb = capb ? 2 * capb : 64; e0 = xrealloc(e0, (size_t)capb * 8); e1 = xrealloc(e1, (size_t)capb * 8); }
@@ -499,7 +507,7 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
   for (long i = 1; i <= nf; i++) if (rep[i]) nF[i] = nF[rep[i]];
   st->terms = nt; st->facts = nf; st->termsOut = kt; st->factsOut = kf;
   FILE *g = fopen(out, "wb"); if (!g) fatal("post: cannot write %s", out);
-  CW w; openOut(&w, g, c); freeCR(c);
+  CW w; openOut(&w, g, c, entry); freeCR(c);
   c = newCR(f, 0); bi = 0; bool open = false;
   long long *o0 = xcalloc((size_t)nb + 1, 8), *o1 = xcalloc((size_t)nb + 1, 8);
   long *ls = NULL, *aux = NULL; int lcap = 0, acap = 0;
@@ -533,6 +541,7 @@ static void reduce(const char *in, const char *out, Opts o, Stats *st) {
         cw_rec(&w, &m); break;
       }
       case 'x':
+        if (mode_isEntry(r.s, r.slen)) break;
         if (isRec(&r, "(d ")) {
           Decl d; cpart_parseDecl(r.s, r.slen, &d);
           Str b; str_init(&b); cpart_declHead(&b, &d, nT[d.ty]);

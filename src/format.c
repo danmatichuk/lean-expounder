@@ -1,7 +1,8 @@
 /* Derivation records in two formats (binary; EXPOUND_DERIVATION_FORMAT=text for text).
 
    text: one record a line, as the readers have read them so far:
-     (l id ...) (t id kind ...) (p id) (q id) (e|y id rule lhs rhs (prem..) (aux..) (nums..)) (d ...)
+     (m "rule" version) (l id ...) (t id kind ...) (p id) (q id) (e|y id rule lhs rhs (prem..) (aux..) (nums..)) (d ...)
+   (m ...), the rule for the levels, is the first record and nowhere else (docs/format.md; cr_next stops at another one).
 
    binary: the same records, smaller. v is a number in 7-bit groups, low first, the high bit set
    on all bytes but the last; z one with its sign in bit 0; s a string as v length, then bytes.
@@ -330,7 +331,11 @@ bool cr_next(CR *c, Rec *r) {
       if (c->wantRules) { r->k = 'r'; r->x = code; r->rule = c->rules[code]; return true; }
       continue;
     }
-    if (tag == 0x02) { r->k = 'x'; r->s = rs(c, &r->slen, 0); return true; }
+    if (tag == 0x02) {
+      r->k = 'x'; r->s = rs(c, &r->slen, 0);
+      if (mode_isEntry(r->s, r->slen) && c->recOff != 6) fatal("derivation: %s at %llu, which only a derivation's first record can say", r->s, (unsigned long long)c->recOff);
+      return true;
+    }
     if (c->seq) {
       if (tag == 0x20 || tag == 0x21) { r->k = tag == 0x20 ? 'p' : 'q'; r->id = c->prevT - (long)rv(c); return true; }
       if (tag == 0x30 || tag == 0x31) {
