@@ -2,7 +2,10 @@
    each): for each declaration the maximum of a number and of parameters with offsets that covers what the checkers ask
    of the levels: the sorts that typing its terms needs (T), those of its facts, and the bounds of the constants and
    facts of others that it uses, at the levels it uses them at. Written to DIR/M.bnd, a line (b "name" number ("p" k) ...)
-   for each. Untrusted: the check fails where one is too small. usage: bounds DIR < text */
+   for each. Untrusted: the check fails where one is too small. usage: bounds DIR < text
+   A constructor raises its type's bound, which declarations before it have used; and Cardinal has the bound of the
+   facts that sem_card.ML takes. Both are known at the end only: with PRIOR=1 the files of the run before are read
+   first. Run it again until nothing changes (exit 3: something did). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,26 +67,40 @@ static struct { const char *c; int o[4]; int k; } prim[] = {   /* the premises p
   {"Nat.rec", {2}, 3}, {"List.rec", {2, 3}, 3}, {"Acc.rec", {2, 3}, 3}, {"Eq", {2}, 2}, {"Eq.rec", {2, 2}, 2}, {"Bool.rec", {2}, 2},
   {"List", {3}, 3}, {"List.nil", {3}, 3}, {"List.cons", {3}, 3}, {"Acc", {2}, 2}, {"Quot", {2}, 2}, {"Quot.mk", {2}, 2},
   {"Quot.lift", {2, 2}, 2}, {"Classical.choice", {2}, 2}, {"PEmpty", {2}, 2}, {"PEmpty.rec", {2, 2}, 2},
-  {"WType", {3, 3}, 3}, {"WType.mk", {3, 3}, 3}, {"WType.rec", {2, 3, 4}, 4}, {0}};
+  {"WType", {3, 3}, 3}, {"WType.mk", {3, 3}, 3}, {"WType.rec", {2, 3, 4}, 4},
+  {"Cardinal", {4}, 4}, {0}};   /* the last: what Sem_Stage.card_facts asks for; every use of Cardinal has it, so the rule subStage too */
 static int *chunk, nch, cch; static int cb;
+static int *Pr, cPr, prior;   /* the bound (+1) of a type or Cardinal in the run before */
+static const char *cardFacts[] = {"Cardinal", "Cardinal._quot", "Cardinal.mk._quot", "Setoid.r", "Cardinal.isEquivalent", "Cardinal.isEquivalent._stage2",
+  "Cardinal.isEquivalent._symm", "Cardinal.isEquivalent._trans", 0}; static int cardK;
 static int through(int t, int top, int now) {
   if (t < 0 || t >= cT || (!top && St[t] == now)) return 0; if (!top) { St[t] = now; if (Own[t]) return F[Own[t] - 1]; }
   int b = 0; if (C1[t]) b = through(C1[t] - 1, 0, now); if (C2[t]) b = mx(b, through(C2[t] - 1, 0, now)); return b;
 }
 typedef struct { int s, b, n; int *ps; } Dec; static Dec *Q; static int nQ, cQ;
-static const char *dir;
+static const char *dir; static int changed;
 static void name_out(FILE *f, int s) { fprintf(f, "\"%s\"", S[s]); }
 static void module_out(const char *mod) {
   if (!*mod) return;
   char fn[1024]; snprintf(fn, 1024, "%s/%s.bnd", dir, mod); FILE *f = fopen(fn, "wb"); if (!f) { perror(fn); exit(2); }
+  for (int q = 0; q < nQ; q++) { int s = Q[q].s; if (E[s].b + 1 != (s < cPr ? Pr[s] : 0)) changed = 1; }
   for (int q = 0; q < nQ; q++) { Vec v = V[E[Q[q].s].b]; fputs("(b ", f); name_out(f, Q[q].s); fprintf(f, " %d", v.c);
     for (int j = 0; j < v.n; j++) { fputs(" (", f); name_out(f, v.a[j][0]); fprintf(f, " %d)", v.a[j][1]); } fputs(")\n", f); }
   if (fclose(f)) { perror(fn); exit(2); }
   nQ = 0;
 }
+static void read_prior(void) {
+  char list[1024], fn[1024]; static char ln[1 << 20]; snprintf(list, 1024, "%s/bounds.lst", dir); FILE *l = fopen(list, "rb"); if (!l) return;
+  while (fgets(fn, 1024, l)) { fn[strcspn(fn, "\r\n")] = 0; char g[2048]; snprintf(g, 2048, "%s/%s.bnd", dir, fn); FILE *f = fopen(g, "rb"); if (!f) { perror(g); exit(2); }
+    while (fgets(ln, sizeof ln, f)) { p = ln + 2; int s = name(), c = num(), b = mk(c, 0, NULL), m = c; sp();
+      while (*p == '(') { p++; int q = name(), k = num(); p++; sp(); int a[1][2] = {{ q, k }}; b = mx(b, mk(0, 1, a)); if (k > m) m = k; }
+      GROW(Pr, cPr, s); Pr[s] = b + 1; for (int i = 0; cardFacts[i]; i++) if (!strcmp(cardFacts[i], S[s]) && m > cardK) cardK = m; }
+    fclose(f); }
+  fclose(l);
+}
 int main(int argc, char **argv) {
   if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
-  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL);
+  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); if (getenv("PRIOR")) read_prior();
   size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
   long hist[64] = {0}; int maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
   for (;;) {
@@ -126,6 +143,8 @@ int main(int argc, char **argv) {
     else if (c == 'd') { int s = name(); word(w); int ps[256], n = 0; sp(); p++; for (sp(); *p != ')'; sp()) ps[n++] = name(); p++;
       int b = 0, ty = -1; for (sp(); *p >= '0' && *p <= '9'; sp()) { int x = num(); if (ty < 0) ty = x; b = mx(b, T[x]); } if (*p == '(') b = mx(b, prem());
       for (int k = 0; prim[k].c; k++) if (!strcmp(prim[k].c, S[s])) for (int j = 0; j < n && j < 4; j++) { int a[1][2] = {{ ps[j], prim[k].o[j] }}; b = mx(b, mk(prim[k].k, 1, a)); }
+      if (s < cPr && Pr[s]) b = mx(b, Pr[s] - 1);
+      if (cardK && !strcmp(S[s], "Cardinal") && n == 1) { int a[1][2] = {{ ps[0], cardK }}; b = mx(b, mk(cardK, 1, a)); }
       b = mx(b, cb); for (int q = 0; q < nch; q++) F[chunk[q]] = b;
       int isind = !strcmp(w, "ind");
       /* a structure as a sum of its fields: their types are in the constructor's */
@@ -139,5 +158,5 @@ int main(int argc, char **argv) {
   }
   printf("declarations %ld, constants without entry %ld, with parameters not their own %ld, highest offset %d (%s)\n", nd, miss, foreign, maxAll, S[top]);
   for (int i = 0; i < 64; i++) if (hist[i]) printf("highest offset %d: %ld declarations\n", i, hist[i]);
-  return miss != 0;
+  return miss ? 1 : changed ? 3 : 0;
 }
