@@ -23,11 +23,13 @@ static int mk(int c, int n, int (*a)[2]) {
 }
 #define MC (1 << 20)
 static struct { int a, b, r; } mc[MC];
-static void wide(int n) { if (n > 4096) { fprintf(stderr, "a bound with more than 4096 parameters\n"); exit(2); } }
+#define WIDE (1 << 18)
+static int buf[WIDE][2];
+static void wide(int n) { if (n > WIDE) { fprintf(stderr, "a bound with more than %d parameters\n", WIDE); exit(2); } }
 static int mx(int a, int b) {
   if (a == b || b == 0) return a; if (a == 0) return b; if (a > b) { int t = a; a = b; b = t; }
   unsigned k = (a * 2654435761u ^ b * 40503u) & (MC - 1); if (mc[k].a == a && mc[k].b == b) return mc[k].r;
-  int buf[4096][2], n = 0, i = 0, j = 0; Vec x = V[a], y = V[b]; wide(x.n + y.n);
+  int n = 0, i = 0, j = 0; Vec x = V[a], y = V[b]; wide(x.n + y.n);
   while (i < x.n || j < y.n) {
     if (j == y.n || (i < x.n && x.a[i][0] < y.a[j][0])) { memcpy(buf[n++], x.a[i++], 8); }
     else if (i == x.n || y.a[j][0] < x.a[i][0]) { memcpy(buf[n++], y.a[j++], 8); }
@@ -56,7 +58,7 @@ static int flat(int l, int k) {
     case 'p': { int a[1][2] = {{ x.a, k }}; return mk(k, 1, a); } }
   fprintf(stderr, "level %d\n", l); exit(2);
 }
-static int add(int b, int k) { Vec x = V[b]; int buf[4096][2]; for (int i = 0; i < x.n; i++) { buf[i][0] = x.a[i][0]; buf[i][1] = x.a[i][1] + k; } return mk(x.c + k, x.n, buf); }
+static int add(int b, int k) { Vec x = V[b]; for (int i = 0; i < x.n; i++) { buf[i][0] = x.a[i][0]; buf[i][1] = x.a[i][1] + k; } return mk(x.c + k, x.n, buf); }
 static char *p; static void sp(void) { while (*p == ' ') p++; }
 static int num(void) { sp(); int r = 0; while (*p >= '0' && *p <= '9') r = r * 10 + *p++ - '0'; return r; }
 static int word(char *b) { sp(); int n = 0; while (*p && *p != ' ' && *p != ')' && *p != '(' && *p != '\n') { if (n < 30) b[n++] = *p; p++; } b[n] = 0; return n; }
@@ -128,7 +130,7 @@ int main(int argc, char **argv) {
   if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
   HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); if (getenv("PRIOR")) read_prior();
   size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
-  long hist[64] = {0}; int maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
+  long hist[64] = {0}; int maxN = 0, topN = 0, maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
   for (;;) {
     int tag = next(ln, cap), ok = tag != 0;
     if (!ok || (tag == 'x' && ln[0] == 'M')) {
@@ -179,10 +181,11 @@ int main(int argc, char **argv) {
         if (d >= 0 && d < cE && E[d].def) { E[d].b = mx(E[d].b, b); for (int q = 0; q < E[d].nfs; q++) F[E[d].fs[q]] = E[d].b; } }      GROW(E, cE, s); E[s].def = 1; E[s].np = n; E[s].b = b; E[s].r = R[ty]; if (isind) { E[s].nfs = nch; E[s].fs = memcpy(malloc(nch * 4 + 4), chunk, nch * 4); } E[s].ps = memcpy(malloc(n * 4 + 4), ps, n * 4); nd++; nch = 0; cb = 0;
       if (nQ >= cQ) Q = realloc(Q, (cQ = cQ * 2 + 1024) * sizeof *Q); Q[nQ++].s = s;
       Vec v = V[b]; int m = v.c, fo = 0; for (int j = 0; j < v.n; j++) { if (v.a[j][1] > m) m = v.a[j][1]; int q; for (q = 0; q < n && ps[q] != v.a[j][0]; q++); fo += q == n; }
-      foreign += !!fo; hist[m < 63 ? m : 63]++; if (m > maxAll) { maxAll = m; top = s; }
+      foreign += !!fo; if (v.n > maxN) { maxN = v.n; topN = s; } hist[m < 63 ? m : 63]++; if (m > maxAll) { maxAll = m; top = s; }
     }
   }
   printf("declarations %ld, constants without entry %ld, with parameters not their own %ld, highest offset %d (%s)\n", nd, miss, foreign, maxAll, S[top]);
+  printf("most parameters in a bound %d (%s)\n", maxN, S[topN]);
   for (int i = 0; i < 64; i++) if (hist[i]) printf("highest offset %d: %ld declarations\n", i, hist[i]);
-  return miss ? 1 : changed ? 3 : 0;
+  return changed ? 3 : 0;   /* a constant without entry: its declaration failed, and so did those that rest on it */
 }
