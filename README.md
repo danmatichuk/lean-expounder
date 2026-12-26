@@ -84,7 +84,7 @@ list as it is, and keeps all inductive types.
 module of their own right before it; the list then has a line for each (`PROOF.ndjson#<new module>`, `PROOF.ndjson#<module>`).
 
 `tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
-levels), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
+levels; `--strict` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
 
 ### Level files
 
@@ -120,6 +120,12 @@ they are checked:
 
 Without `EXPOUND_STAGE_NEED`, constants are compared at different levels only if their `._stage` theorems are in the modules:
 a round's own output has none, and most of it fails. (`src/stages.c` says more.)
+
+`EXPOUND_STRICT=1`, with `EXPOUND_STAGES`, is the level rule of the plain HOL model: every function type `A -> B` is a stage
+above `A`, whether or not `B` depends on the argument, and a structure is in the maximum of its fields' sorts. The settings
+`EXPOUND_CUM_...` are then left out. The typing of an abstraction states its domain's sort, which that model's rule asks for.
+The model has 32 sorts, so its checkers also need the bounds of each declaration's levels, `X.bnd` beside `X.deriv`, written by
+`tools/bounds.c` from the derivations as text.
 
 ## Environment variables
 

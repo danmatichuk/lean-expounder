@@ -1,0 +1,143 @@
+/* The bounds of the declarations' levels, from the derivations as text (the modules in order, a line "M name" before
+   each): for each declaration the maximum of a number and of parameters with offsets that covers what the checkers ask
+   of the levels: the sorts that typing its terms needs (T), those of its facts, and the bounds of the constants and
+   facts of others that it uses, at the levels it uses them at. Written to DIR/M.bnd, a line (b "name" number ("p" k) ...)
+   for each. Untrusted: the check fails where one is too small. usage: bounds DIR < text */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef struct { int n, c; int (*a)[2]; unsigned h; } Vec;           /* c: the number; a: parameter, offset, sorted */
+static Vec *V; static int nV, cV; static int *HT; static unsigned hN = 1 << 22;
+static int mk(int c, int n, int (*a)[2]) {
+  unsigned h = c * 31 + n; for (int i = 0; i < n; i++) h = (h ^ a[i][0]) * 16777619u + a[i][1] * 7919;
+  h = (h ^ (h >> 15)) * 2654435761u; h ^= h >> 13;
+  unsigned k = h & (hN - 1);
+  for (; HT[k]; k = (k + 1) & (hN - 1)) { Vec *v = &V[HT[k] - 1]; if (v->h == h && v->n == n && v->c == c && (!n || !memcmp(v->a, a, n * sizeof *a))) return HT[k] - 1; }
+  if (nV == cV) V = realloc(V, (cV = cV * 2 + 1024) * sizeof *V);
+  if (nV * 2 > (int)hN) { fprintf(stderr, "table full\n"); exit(2); }
+  V[nV].c = c; V[nV].n = n; V[nV].h = h; V[nV].a = n ? memcpy(malloc(n * sizeof *a), a, n * sizeof *a) : NULL;
+  HT[k] = nV + 1; return nV++;
+}
+#define MC (1 << 20)
+static struct { int a, b, r; } mc[MC];
+static int mx(int a, int b) {
+  if (a == b || b == 0) return a; if (a == 0) return b; if (a > b) { int t = a; a = b; b = t; }
+  unsigned k = (a * 2654435761u ^ b * 40503u) & (MC - 1); if (mc[k].a == a && mc[k].b == b) return mc[k].r;
+  int buf[4096][2], n = 0, i = 0, j = 0; Vec x = V[a], y = V[b];
+  while (i < x.n || j < y.n) {
+    if (j == y.n || (i < x.n && x.a[i][0] < y.a[j][0])) { memcpy(buf[n++], x.a[i++], 8); }
+    else if (i == x.n || y.a[j][0] < x.a[i][0]) { memcpy(buf[n++], y.a[j++], 8); }
+    else { buf[n][0] = x.a[i][0]; buf[n++][1] = x.a[i][1] > y.a[j][1] ? x.a[i][1] : y.a[j][1]; i++; j++; }
+  }
+  int r = mk(x.c > y.c ? x.c : y.c, n, buf); mc[k].a = a; mc[k].b = b; mc[k].r = r; return r;
+}
+/* names */
+static char **S; static int nS, cS; static int *SH; static unsigned sN = 1 << 21;
+static int str(const char *s, int n) {
+  unsigned h = 2166136261u; for (int i = 0; i < n; i++) h = (h ^ (unsigned char)s[i]) * 16777619u;
+  unsigned k = h & (sN - 1); for (; SH[k]; k = (k + 1) & (sN - 1)) if (!strncmp(S[SH[k] - 1], s, n) && !S[SH[k] - 1][n]) return SH[k] - 1;
+  if (nS == cS) S = realloc(S, (cS = cS * 2 + 1024) * sizeof *S);
+  S[nS] = malloc(n + 1); memcpy(S[nS], s, n); S[nS][n] = 0; SH[k] = nS + 1; return nS++;
+}
+typedef struct { int def, np, b, r; int *ps; int *fs, nfs; } Ent;   /* fs: an inductive type's facts */
+ static Ent *E; static int cE;
+typedef struct { char k; int a, b; } Lv; static Lv *L; static int cL;
+static int *T, *F; static int cT, cF;
+static int *Own, *St, *C1, *C2;   /* a term's first typing fact that is its own (+1), the declaration that went through it last, its parts (+1) */
+static int *U, *R, *D;   /* U: above the level of a type's sort; R: the same of what a type's elements, applied, are; D: a variable's type */
+#define GROW(p, c, i) do { if ((i) >= c) { int o = c; c = (i) * 2 + 1024; p = realloc(p, c * sizeof *p); memset(p + o, 0, (c - o) * sizeof *p); } } while (0)
+static int flat(int l, int k) {
+  Lv x = L[l];
+  switch (x.k) { case 'z': return mk(k, 0, NULL); case 's': return flat(x.a, k + 1); case 'm': return mx(flat(x.a, k), flat(x.b, k));
+    case 'p': { int a[1][2] = {{ x.a, k }}; return mk(k, 1, a); } }
+  fprintf(stderr, "level %d\n", l); exit(2);
+}
+static int add(int b, int k) { Vec x = V[b]; int buf[4096][2]; for (int i = 0; i < x.n; i++) { buf[i][0] = x.a[i][0]; buf[i][1] = x.a[i][1] + k; } return mk(x.c + k, x.n, buf); }
+static char *p; static void sp(void) { while (*p == ' ') p++; }
+static int num(void) { sp(); int r = 0; while (*p >= '0' && *p <= '9') r = r * 10 + *p++ - '0'; return r; }
+static int word(char *b) { sp(); int n = 0; while (*p && *p != ' ' && *p != ')' && *p != '(' && *p != '\n') { if (n < 30) b[n++] = *p; p++; } b[n] = 0; return n; }
+static int name(void) { sp(); if (*p != '"') { /* (u bytes) */ char *q = p; if (*p == '(') { while (*p != ')') p++; p++; } else while (*p != ' ' && *p != ')') p++; return str(q, p - q); }
+  char *q = ++p; while (*p != '"') { if (*p == '\\') p++; p++; } int r = str(q, p - q); p++; return r; }
+static int prem(void) { int b = 0; sp(); p++; for (sp(); *p != ')'; sp()) { if (*p == '=') { p++; b = mx(b, T[num()]); } else { int i = num(); if (i < cF) b = mx(b, F[i]); } } p++; return b; }
+static int aux(void) { int b = 0; sp(); p++; for (sp(); *p != ')'; sp()) { if (*p == '=') p++; int i = num(); if (i < cT) b = mx(b, T[i]); } p++; return b; }
+static struct { const char *c; int o[4]; int k; } prim[] = {   /* the premises proved, or worked out by hand: offsets of the parameters, a number */
+  {"Nat.rec", {2}, 3}, {"List.rec", {2, 3}, 3}, {"Acc.rec", {2, 3}, 3}, {"Eq", {2}, 2}, {"Eq.rec", {2, 2}, 2}, {"Bool.rec", {2}, 2},
+  {"List", {3}, 3}, {"List.nil", {3}, 3}, {"List.cons", {3}, 3}, {"Acc", {2}, 2}, {"Quot", {2}, 2}, {"Quot.mk", {2}, 2},
+  {"Quot.lift", {2, 2}, 2}, {"Classical.choice", {2}, 2}, {"PEmpty", {2}, 2}, {"PEmpty.rec", {2, 2}, 2},
+  {"WType", {3, 3}, 3}, {"WType.mk", {3, 3}, 3}, {"WType.rec", {2, 3, 4}, 4}, {0}};
+static int *chunk, nch, cch; static int cb;
+static int through(int t, int top, int now) {
+  if (t < 0 || t >= cT || (!top && St[t] == now)) return 0; if (!top) { St[t] = now; if (Own[t]) return F[Own[t] - 1]; }
+  int b = 0; if (C1[t]) b = through(C1[t] - 1, 0, now); if (C2[t]) b = mx(b, through(C2[t] - 1, 0, now)); return b;
+}
+typedef struct { int s, b, n; int *ps; } Dec; static Dec *Q; static int nQ, cQ;
+static const char *dir;
+static void name_out(FILE *f, int s) { fprintf(f, "\"%s\"", S[s]); }
+static void module_out(const char *mod) {
+  if (!*mod) return;
+  char fn[1024]; snprintf(fn, 1024, "%s/%s.bnd", dir, mod); FILE *f = fopen(fn, "wb"); if (!f) { perror(fn); exit(2); }
+  for (int q = 0; q < nQ; q++) { Vec v = V[E[Q[q].s].b]; fputs("(b ", f); name_out(f, Q[q].s); fprintf(f, " %d", v.c);
+    for (int j = 0; j < v.n; j++) { fputs(" (", f); name_out(f, v.a[j][0]); fprintf(f, " %d)", v.a[j][1]); } fputs(")\n", f); }
+  if (fclose(f)) { perror(fn); exit(2); }
+  nQ = 0;
+}
+int main(int argc, char **argv) {
+  if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
+  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL);
+  size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
+  long hist[64] = {0}; int maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
+  for (;;) {
+    int ok = fgets(ln, cap, stdin) != NULL;
+    if (!ok || ln[0] == 'M') {
+      if (nch) { fprintf(stderr, "facts after the last declaration of %s\n", mod); }
+      module_out(mod); nch = 0; cb = 0; ind = -1; if (!ok) break;
+      if (cT) { size_t z = (maxT + 1) * 4L; memset(T, 0, z); memset(U, 0, z); memset(R, 0, z); memset(D, 0, z); memset(Own, 0, z); memset(St, 0, z); memset(C1, 0, z); memset(C2, 0, z); } if (cF) memset(F, 0, (maxF + 1) * 4L); maxT = maxF = 0;
+      strncpy(mod, ln + 2, 511); mod[strcspn(mod, "\r\n")] = 0; continue;
+    }
+    if (ln[0] != '(') continue;
+    char c = ln[1], w[32]; p = ln + 2;
+    if (c == 'l') { int i = num(); GROW(L, cL, i); word(w);
+      if (*w == 'z') L[i].k = 'z'; else if (*w == 's') { L[i].k = 's'; L[i].a = num(); } else if (*w == 'p') { L[i].k = 'p'; L[i].a = name(); }
+      else { L[i].k = 'm'; L[i].a = num(); L[i].b = num(); } }
+    else if (c == 't') { int i = num(), b = 0, u = -1, r = -1;
+      if (i >= cT) { int o = cT; cT = i * 2 + 1024; int **A[8] = { &T, &U, &R, &D, &Own, &St, &C1, &C2 }; for (int q = 0; q < 8; q++) { *A[q] = realloc(*A[q], cT * 4L); memset(*A[q] + o, 0, (cT - o) * 4L); } }
+      if (i > maxT) maxT = i; word(w);
+      if (!strcmp(w, "sort")) { int l = num(); b = u = flat(l, 2); r = flat(l, 1); }
+      else if (!strcmp(w, "const")) { int s = name(); int us[256], n = 0; sp(); p++; for (sp(); *p != ')'; sp()) us[n++] = num();
+        if (s >= cE || !E[s].def) { miss++; if (miss < 20) fprintf(stderr, "no entry: %s in %s\n", S[s], mod); }
+        else for (int e = 0; e < 2; e++) { Vec v = V[e ? E[s].r : E[s].b]; int x = mk(v.c, 0, NULL);
+          for (int j = 0; j < v.n; j++) { int q; for (q = 0; q < E[s].np && E[s].ps[q] != v.a[j][0]; q++);
+            if (q < n) x = mx(x, flat(us[q], v.a[j][1])); else x = mx(x, mk(v.a[j][1], 0, NULL)); }   /* not a parameter of it: 0 there (SC_Fact.linst) */
+          if (e) u = x; else b = x; } }
+      else if (!strcmp(w, "lit")) ;
+      else if (!strcmp(w, "proj")) { name(); num(); int e = num(); b = T[e]; C1[i] = e + 1; }
+      else if (!strcmp(w, "var")) { num(); int ty = num(); D[i] = ty; C1[i] = ty + 1; b = T[ty]; u = R[ty]; sp(); if (*p >= '0' && *p <= '9') { int e = num(); b = mx(b, T[e]); C2[i] = e + 1; } }
+      else if (!strcmp(w, "app")) { int f = num(), a = num(); b = mx(T[f], T[a]); u = U[f]; C1[i] = f + 1; C2[i] = a + 1; }
+      else { int v = num(), x = num(); b = mx(T[v], T[x]); C1[i] = v + 1; C2[i] = x + 1;
+        if (!strcmp(w, "pi")) { u = mx(add(U[D[v]], 1), U[x]); b = mx(b, u); r = R[x]; }
+        else if (!strcmp(w, "lam") || !strcmp(w, "let")) { u = U[x]; r = R[x]; }
+        else { fprintf(stderr, "node %s\n", w); return 2; } }
+      T[i] = b; U[i] = u < 0 ? b : u; R[i] = r < 0 ? b : r; }
+    else if (c == 'e' || c == 'y') { int i = num(); GROW(F, cF, i); if (i > maxF) maxF = i; word(w); int l = num(), r = num();
+      int b = mx(T[l], T[r]); b = mx(b, prem()); b = mx(b, aux());
+      if (c == 'y') { int inf = !strncmp(w, "infer", 5); if (inf || !strcmp(w, "lam") || !strcmp(w, "zlam")) b = mx(b, through(l, 1, nd + 1));
+        if (!inf && strcmp(w, "conv") && strcmp(w, "tyconv") && !Own[l]) Own[l] = i + 1; }
+      F[i] = b; cb = mx(cb, b); if (nch >= cch) chunk = realloc(chunk, (cch = cch * 2 + 1024) * 4L); chunk[nch++] = i; }
+    else if (c == 'd') { int s = name(); word(w); int ps[256], n = 0; sp(); p++; for (sp(); *p != ')'; sp()) ps[n++] = name(); p++;
+      int b = 0, ty = -1; for (sp(); *p >= '0' && *p <= '9'; sp()) { int x = num(); if (ty < 0) ty = x; b = mx(b, T[x]); } if (*p == '(') b = mx(b, prem());
+      for (int k = 0; prim[k].c; k++) if (!strcmp(prim[k].c, S[s])) for (int j = 0; j < n && j < 4; j++) { int a[1][2] = {{ ps[j], prim[k].o[j] }}; b = mx(b, mk(prim[k].k, 1, a)); }
+      b = mx(b, cb); for (int q = 0; q < nch; q++) F[chunk[q]] = b;
+      int isind = !strcmp(w, "ind");
+      /* a structure as a sum of its fields: their types are in the constructor's */
+      if (!strcmp(w, "ctor")) {   /* and those facts: others rest on them. The constructor is not always the next one */
+        int k = strlen(S[s]); while (k && S[s][k - 1] != '.') k--; int d = k > 1 ? str(S[s], k - 1) : -1;
+        if (d >= 0 && d < cE && E[d].def) { E[d].b = mx(E[d].b, b); for (int q = 0; q < E[d].nfs; q++) F[E[d].fs[q]] = E[d].b; } }      GROW(E, cE, s); E[s].def = 1; E[s].np = n; E[s].b = b; E[s].r = R[ty]; if (isind) { E[s].nfs = nch; E[s].fs = memcpy(malloc(nch * 4 + 4), chunk, nch * 4); } E[s].ps = memcpy(malloc(n * 4 + 4), ps, n * 4); nd++; nch = 0; cb = 0;
+      if (nQ >= cQ) Q = realloc(Q, (cQ = cQ * 2 + 1024) * sizeof *Q); Q[nQ++].s = s;
+      Vec v = V[b]; int m = v.c, fo = 0; for (int j = 0; j < v.n; j++) { if (v.a[j][1] > m) m = v.a[j][1]; int q; for (q = 0; q < n && ps[q] != v.a[j][0]; q++); fo += q == n; }
+      foreign += !!fo; hist[m < 63 ? m : 63]++; if (m > maxAll) { maxAll = m; top = s; }
+    }
+  }
+  printf("declarations %ld, constants without entry %ld, with parameters not their own %ld, highest offset %d (%s)\n", nd, miss, foreign, maxAll, S[top]);
+  for (int i = 0; i < 64; i++) if (hist[i]) printf("highest offset %d: %ld declarations\n", i, hist[i]);
+  return miss != 0;
+}
