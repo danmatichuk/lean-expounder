@@ -1309,9 +1309,15 @@ bool tc_monoTy(CDecl *d);
 static bool seedCanon = false;
 static bool seedConsts = false;   /* MLCHECK_RL_POLYFOR: the levels of the structures in the type that grow with the stage, not the sorts */
 static bool seedCarried = false;   /* only the levels of stored types that the constants carry, shared (storeGroup) */
+/* MLCHECK_RL_POLYCARRY=1, or a list of prefixes: what is stored or is the value of a definition that is a type or a proposition
+   carries all the free levels of its constants, not only those of stored types ($1000 on). Without this the others are fixed
+   there, at the least level, and with them what every user of the definition says about these constants */
+static bool polyCarry(void) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_RL_POLYCARRY"); if (e && !*e) e = NULL; } return e && (strcmp(e, "1") == 0 || inList(e, rlFirst, false)); }
+static bool carryOff = false, carried = false;   /* MLCHECK_RL_POLYCARRYMAX: tried, with too many levels; something was carried */
+static bool carryAll = false;   /* MLCHECK_RL_POLYCARRYDEF: the value of such a definition is read */
 static void seedStored(Term *t, CDecl *d, bool share) {
   seedCur = NULL; storeCur = true;
-  for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k])) { storeName = share ? t->x : -1; storeKey = d->lps[k]; lv_unknowns(t->u.ls->l[k], seedNote); }
+  for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k]) || (share && !carryOff && (carryAll || polyCarry()) && (carried = true))) { storeName = share ? t->x : -1; storeKey = d->lps[k]; lv_unknowns(t->u.ls->l[k], seedNote); }
   storeCur = false; storeName = -1;
 }
 static void seedTerm(Term *t, IMap *seen) {
@@ -1427,7 +1433,7 @@ static void rl_close(void) {
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
   int bad = 0; bool certBad = false, stmtFreed = false;
-  bool storeTry = polyAny() && thmFor;
+  bool storeTry = polyAny() && thmFor; carryOff = false;
  seedAgain:
   if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
     bool ok = true;
@@ -1436,7 +1442,7 @@ static void rl_close(void) {
        declaration never become unknowns in the type of another. */
     if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
     if (ok) {
-      nseedSeen = 0; seedConsts = named;
+      nseedSeen = 0; carried = false; seedConsts = named;
       { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : strncmp(e, "def:", 4) == 0 ? 3 : 2; }
         seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)) || (canon == 3 && (defFor || indFor) && inList(getenv("MLCHECK_RL_POLYCANON") + 4, rlFirst, false)); }   /* def[:<prefix>,..]: of definitions and types only; a theorem's parameters are chosen at each use */
       storeOn = storeTry;
@@ -1452,11 +1458,17 @@ static void rl_close(void) {
             if (typeBinder(t->u.c.a)) { if (storeOn && !polyStore() && !inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true)) continue; storeCur = storeOn; seedTerm(varTy(t->u.c.a), &seen); storeCur = false; }
             else if (storeOn) { seedCarried = true; seedTerm(varTy(t->u.c.a), &seen); seedCarried = false; if (polyBound()) { IMap s2; im_init(&s2, 256); seedBound(varTy(t->u.c.a), &s2); im_free(&s2); } }
           }
+        /* MLCHECK_RL_POLYCARRYDEF=<prefix>,...: these definitions, whose value is no type, carry the levels that only their value has */
+        if (storeOn && defFor && t->kind != K_SORT && !carryOff && getenv("MLCHECK_RL_POLYCARRYDEF") && inList(getenv("MLCHECK_RL_POLYCARRYDEF"), rlFirst, false)) {
+          IMap s2; im_init(&s2, 256); carryAll = seedCarried = true; seedTerm(rlAdded[i]->value, &s2); carryAll = seedCarried = false; im_free(&s2); }
         if (storeOn && defFor && t->kind == K_SORT) { IMap s2; im_init(&s2, 256); seedCarried = true; seedTerm(rlAdded[i]->value, &s2); seedCarried = false; im_free(&s2); if (polyBound()) { im_init(&s2, 256); Term *b = rlAdded[i]->value; while (b->kind == K_LAM) b = b->u.c.b; seedBound(b, &s2); im_free(&s2); } }
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
       ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds, storeOn && !getenv("MLCHECK_RL_BOUNDEACH") ? seedKey : NULL, storeOn ? seedSt : NULL);
+      /* MLCHECK_RL_POLYCARRYMAX=n: what would have more than n free levels with those it carries does not carry them */
+      { static int cm = -1; if (cm < 0) { const char *e = getenv("MLCHECK_RL_POLYCARRYMAX"); cm = e ? atoi(e) : 0; }
+        if (carried && cm > 0 && ns + rl_seedCut > cm) { if (ns > 0) rl_unseed(); ns = 0; carryOff = true; goto seedAgain; } }
       if (rl_seedCut) { printf("    [free levels cut off] %s: %d are free, %d over the limit are not\n", rlFirst, ns, rl_seedCut); fflush(stdout); }
     }
   }
