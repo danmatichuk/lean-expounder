@@ -642,16 +642,16 @@ static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b
 static Term *projTypeF(int s, int i, Term *e, IVec *steps);
 Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
 
-/* ---------------- the stage model (EXPOUND_MODE=no-universes, EXPOUND_STAGES=1) ----------------
+/* ---------------- the stage model (EXPOUND_MODE=no-universes and zfc, EXPOUND_STAGES=1) ----------------
    Sort l is a set of the stage l, and a larger one contains the smaller. A function type is in imax m n if its
    codomain does not depend on the variable (occurrences inside proofs, which are 0, do not count), else in
    imax (m+1) n. Where Lean asks for equal types (an argument, a value, a let) a subset is enough: subtypeT;
    each such use is a fact of the derivation (subFact: subSort, subPi, sub) in the place of the equation. The
    levels are those of the module read: a level solver has raised them where these rules need it. */
 bool stagesOn(void) { static int e = -1; if (e < 0) e = mode_get()->stages; return e; }
-/* EXPOUND_STRICT=1, with the stages: the plain HOL model. Every function type A -> B is in imax (m+1) n, whether B depends on the
+/* EXPOUND_MODE=zfc (EXPOUND_STAGES=1 and EXPOUND_STRICT=1): the plain HOL model. Every function type A -> B is in imax (m+1) n, whether B depends on the
    variable or not; a structure is in the largest sort of its fields, without the stage model's conditions on them */
-bool strictOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_STRICT"); e = stagesOn() && s && strcmp(s, "0") != 0; } return e; }
+bool strictOn(void) { static int e = -1; if (e < 0) e = mode_get()->strict; return e; }
 static bool occIn(IMap *seen, int32_t x, Term *t) {
   if (!fvs_member(x, t->fvs)) return false;
   if (t->kind == K_VAR) return true;
@@ -858,8 +858,8 @@ static bool otherTy(Term *t, Term *u) {
   Term *r = structTy(t);
   return r && r != u;
 }
-/* the plain HOL model's rule for an abstraction asks for its domain in a sort (premises D : X, X == Sort): with
-   EXPOUND_STRICT a typing states them, and an inferred one goes through the domain; not for a proof whose body
+/* the plain HOL model's rule for an abstraction asks for its domain in a sort (premises D : X, X == Sort): under
+   the strict rule a typing states them, and an inferred one goes through the domain; not for a proof whose body
    is read as 0 too */
 static bool domNeeded(Term *t) {
   if (!strictOn()) return false;

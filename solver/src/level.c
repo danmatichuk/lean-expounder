@@ -369,7 +369,12 @@ Level *lv_pi(Level *a, Level *b) {
 /* EXPOUND_MODE=no-universes, or MLCHECK_RL_STAGES: the universes are strong limit stages inside V, each of cofinality above the size of the
    one below. A function type that is not dependent stays at the higher of the two stages (so does a power
    set); only a dependent product goes above its domain's stage. */
-bool rl_stages(void) { static int stages = -1; if (stages < 0) stages = mode_of("MLCHECK_RL_STAGES", getenv("MLCHECK_RL_STAGES") != NULL)->stages; return stages; }
+bool rl_stages(void) {
+  static int stages = -1; if (stages >= 0) return stages;
+  const Mode *m = mode_of("MLCHECK_RL_STAGES", getenv("MLCHECK_RL_STAGES") != NULL, NULL, false);
+  if (m->strict) { fprintf(stderr, "EXPOUND_MODE=%s: this solver does not have the rule %s yet\n", m->name, m->rule); exit(2); }
+  return stages = m->stages;
+}
 Level *lv_pi2(Level *a, Level *b, bool dep) {
   if (rl_on && rl_stages() && !dep)
     return lv_dual(lv_mk(L_IMAX, lv_lean(a), lv_lean(b), 0), hmk(L_IMAX, lv_hgt(a), lv_hgt(b)));

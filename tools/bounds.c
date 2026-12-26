@@ -2,7 +2,8 @@
    each): for each declaration the maximum of a number and of parameters with offsets that covers what the checkers ask
    of the levels: the sorts that typing its terms needs (T), those of its facts, and the bounds of the constants and
    facts of others that it uses, at the levels it uses them at. Written to DIR/M.bnd, a line (b "name" number ("p" k) ...)
-   for each. Untrusted: the check fails where one is too small. usage: bounds DIR < text
+   for each. A derivation's first record, its rule for the levels (docs/format.md), is the first line there too. Untrusted: the check fails
+   where one is too small. usage: bounds DIR < text
    A constructor raises its type's bound, which declarations before it have used; and Cardinal has the bound of the
    facts that sem_card.ML takes. Both are known at the end only: with PRIOR=1 the files of the run before are read
    first. Run it again until nothing changes (exit 3: something did). */
@@ -78,11 +79,12 @@ static int through(int t, int top, int now) {
   int b = 0; if (C1[t]) b = through(C1[t] - 1, 0, now); if (C2[t]) b = mx(b, through(C2[t] - 1, 0, now)); return b;
 }
 typedef struct { int s, b, n; int *ps; } Dec; static Dec *Q; static int nQ, cQ;
-static const char *dir; static int changed;
+static const char *dir; static int changed; static char entry[256];   /* entry: the module's rule for the levels, or empty */
 static void name_out(FILE *f, int s) { fprintf(f, "\"%s\"", S[s]); }
 static void module_out(const char *mod) {
   if (!*mod) return;
   char fn[1024]; snprintf(fn, 1024, "%s/%s.bnd", dir, mod); FILE *f = fopen(fn, "wb"); if (!f) { perror(fn); exit(2); }
+  fputs(entry, f);
   for (int q = 0; q < nQ; q++) { int s = Q[q].s; if (E[s].b + 1 != (s < cPr ? Pr[s] : 0)) changed = 1; }
   for (int q = 0; q < nQ; q++) { Vec v = V[E[Q[q].s].b]; fputs("(b ", f); name_out(f, Q[q].s); fprintf(f, " %d", v.c);
     for (int j = 0; j < v.n; j++) { fputs(" (", f); name_out(f, v.a[j][0]); fprintf(f, " %d)", v.a[j][1]); } fputs(")\n", f); }
@@ -92,7 +94,7 @@ static void module_out(const char *mod) {
 static void read_prior(void) {
   char list[1024], fn[1024]; static char ln[1 << 20]; snprintf(list, 1024, "%s/bounds.lst", dir); FILE *l = fopen(list, "rb"); if (!l) return;
   while (fgets(fn, 1024, l)) { fn[strcspn(fn, "\r\n")] = 0; char g[2048]; snprintf(g, 2048, "%s/%s.bnd", dir, fn); FILE *f = fopen(g, "rb"); if (!f) { perror(g); exit(2); }
-    while (fgets(ln, sizeof ln, f)) { p = ln + 2; int s = name(), c = num(), b = mk(c, 0, NULL), m = c; sp();
+    while (fgets(ln, sizeof ln, f)) { if (ln[1] == 'm') continue; p = ln + 2; int s = name(), c = num(), b = mk(c, 0, NULL), m = c; sp();
       while (*p == '(') { p++; int q = name(), k = num(); p++; sp(); int a[1][2] = {{ q, k }}; b = mx(b, mk(0, 1, a)); if (k > m) m = k; }
       GROW(Pr, cPr, s); Pr[s] = b + 1; for (int i = 0; cardFacts[i]; i++) if (!strcmp(cardFacts[i], S[s]) && m > cardK) cardK = m; }
     fclose(f); }
@@ -109,8 +111,9 @@ int main(int argc, char **argv) {
       if (nch) { fprintf(stderr, "facts after the last declaration of %s\n", mod); }
       module_out(mod); nch = 0; cb = 0; ind = -1; if (!ok) break;
       if (cT) { size_t z = (maxT + 1) * 4L; memset(T, 0, z); memset(U, 0, z); memset(R, 0, z); memset(D, 0, z); memset(Own, 0, z); memset(St, 0, z); memset(C1, 0, z); memset(C2, 0, z); } if (cF) memset(F, 0, (maxF + 1) * 4L); maxT = maxF = 0;
-      strncpy(mod, ln + 2, 511); mod[strcspn(mod, "\r\n")] = 0; continue;
+      strncpy(mod, ln + 2, 511); mod[strcspn(mod, "\r\n")] = 0; *entry = 0; continue;
     }
+    if (!strncmp(ln, "(m ", 3)) { snprintf(entry, sizeof entry, "%.*s\n", (int)strcspn(ln, "\r\n"), ln); continue; }
     if (ln[0] != '(') continue;
     char c = ln[1], w[32]; p = ln + 2;
     if (c == 'l') { int i = num(); GROW(L, cL, i); word(w);

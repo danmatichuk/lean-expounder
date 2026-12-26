@@ -8,10 +8,12 @@ typedef struct {
   const char *rule;            /* the rule's own name, and its version: what a derivation says (docs/format.md) */
   int version;
   bool stages;                 /* the stage model: larger sorts contain the smaller, dependent function types above their domain */
+  bool strict;                 /* with stages: every function type above its domain, a structure in the largest sort of its fields */
 } Mode;
-/* the mode by EXPOUND_MODE, or by a switch from before it (on: how that is set); if both are set they must agree */
-const Mode *mode_of(const char *oldSwitch, bool on);
-const Mode *mode_get(void);                     /* the expounder's: mode_of EXPOUND_STAGES */
+/* the mode by EXPOUND_MODE, or by the switches from before it, for the stages and for the strict rule (on: how they are set; strictSwitch: NULL if
+   the program has none); those that are set must agree with EXPOUND_MODE */
+const Mode *mode_of(const char *stageSwitch, bool stages, const char *strictSwitch, bool strict);
+const Mode *mode_get(void);                     /* the expounder's: mode_of EXPOUND_STAGES and EXPOUND_STRICT */
 bool mode_isEntry(const char *s, size_t n);     /* is the record an entry of a rule: (m ...) */
 const char *mode_entry(void);                   /* the run's entry: (m "rule" version) */
 bool mode_isKnown(const char *s, size_t n);     /* an entry that this program can write in one of the modes */
