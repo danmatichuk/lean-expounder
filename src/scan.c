@@ -6,7 +6,8 @@
        'term' lines: by which declaration, in its type or value (proofs entered too), in how many nodes;
        'derivation' lines: a derivation's nodes naming the constant, and its facts typing it (rule const)
 
-   OUTPREFIX.mod.tsv   per module: terms, facts, counts of what the replay has no own rule for
+   OUTPREFIX.mod.tsv   per module: terms, facts, counts of what the replay has no own rule for; last the rule for the universe
+                       levels that the derivation names (docs/format.md), - if it names none
    OUTPREFIX.decl.tsv  per declaration: the size of its type and value as HOL terms (trees, as
                        Sem_Cert.tsize counts them, proofs 0) and as graphs
    OUTPREFIX.rule.tsv  per module and rule: how many facts
@@ -464,7 +465,7 @@ int main(int argc, char **argv) {
   bool all = !uo && !getenv("CONSTS"); for (int k = 0; k < 5; k++) o[k] = stderr;
   if (all) for (int k = 0; k < 5; k++) { snprintf(fn, sizeof fn, "%s.%s.tsv", argv[1], sfx[k]); o[k] = fopen(fn, "wb"); if (!o[k]) { perror(fn); return 1; } }
   if (all) {
-  fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\n");
+  fprintf(o[0], "module\tbytes\tterms\tfacts\tdecls\tmaxtree\tinfer_gap\tiota_fallback\tnat_fallback\tno_rule\tmissing\tlet_facts\trule\n");
   fprintf(o[1], "module\tdecl\tkind\tprop\ttype_tree\ttype_graph\tvalue_tree\tvalue_graph\tlocal_defs\tshared_size\n");
   fprintf(o[2], "module\tkind\trule\tcount\n");
   fprintf(o[3], "module\twhat\tfact\tterm\tdetail\n");
@@ -481,13 +482,20 @@ int main(int argc, char **argv) {
     char *x = strstr(mod, ".deriv"); if (x) *x = 0; x = strstr(mod, ".impl"); if (x && !x[5]) *x = 0;
     if (N < 6 || memcmp(B, "\xFFMLCB3", 6)) { fprintf(stderr, "not MLCB3: %s\n", path); fprintf(o[0], "%s\tnot MLCB3\n", mod); continue; }
     nt = nf = npool = 0; for (size_t k = 0; k < ncname; k++) free(cname[k]); ncname = 0; nrules = 0; memset(rules, 0, sizeof rules); rinfer = rinferu = rconv = rtyconv = -1;
-    Line *dl = NULL, *il = NULL; size_t nd = 0, cd = 0, ni = 0, ci = 0; int bad = 0;
+    Line *dl = NULL, *il = NULL; size_t nd = 0, cd = 0, ni = 0, ci = 0; int bad = 0; char rule[128] = "-";
     size_t p = 0;
     while (p < N) {
       unsigned char t = B[p++];
       if (t == 0xFF) p += 5;
       else if (t == 1) { u64 c = rv(&p), n = rv(&p); if (c >= 1024) { bad = 1; break; } rules[c] = xr(NULL, n + 1); memcpy(rules[c], B + p, n); rules[c][n] = 0; p += n; if ((int)c >= nrules) nrules = c + 1; }
-      else if (t == 2) { u64 n = rv(&p); if (n > 3 && B[p] == '(' && B[p + 1] == 'd') { if (nd == cd) { cd = cd ? 2 * cd : 1024; dl = xr(dl, cd * sizeof *dl); } dl[nd].s = xr(NULL, n + 1); memcpy(dl[nd].s, B + p, n); dl[nd].s[n] = 0; dl[nd++].n = n; }
+      else if (t == 2) { u64 n = rv(&p);
+        /* (m "rule" version): the rule for the levels, only as the first record */
+        if (n > 3 && !memcmp(B + p, "(m ", 3)) {
+          char s[128], nm[64]; int v, e = 0; snprintf(s, sizeof s, "%.*s", (int)n, (char *)B + p);
+          if (B[6] != 2 || p > 16 || rule[0] != '-' || n >= sizeof s || sscanf(s, "(m \"%63[a-z0-9-]\" %d)%n", nm, &v, &e) != 2 || (u64)e != n || v < 1 || snprintf(rule, sizeof rule, "(m \"%s\" %d)", nm, v) < 0 || strcmp(rule, s)) { fprintf(stderr, "%s: a wrong or second entry of the rule for the levels, or not the first record\n", mod); bad = 2; break; }
+          snprintf(rule, sizeof rule, "%s %d", nm, v);
+        }
+        else if (n > 3 && B[p] == '(' && B[p + 1] == 'd') { if (nd == cd) { cd = cd ? 2 * cd : 1024; dl = xr(dl, cd * sizeof *dl); } dl[nd].s = xr(NULL, n + 1); memcpy(dl[nd].s, B + p, n); dl[nd].s[n] = 0; dl[nd++].n = n; }
         else if (all && n > 3 && B[p] == '(' && B[p + 1] == 'i') { if (ni == ci) { ci = ci ? 2 * ci : 256; il = xr(il, ci * sizeof *il); } il[ni].s = xr(NULL, n + 1); memcpy(il[ni].s, B + p, n); il[ni].s[n] = 0; il[ni++].n = n; }
         p += n; }
       else if (t == 0x20) { u64 d = rv(&p); tproof[nt - d] = 1; }
@@ -515,7 +523,7 @@ int main(int argc, char **argv) {
       }
       else { fprintf(stderr, "%s: unknown record %d at %zu\n", mod, t, p - 1); bad = 1; break; }
     }
-    if (bad) { fprintf(o[0], "%s\tbad\n", mod); continue; }
+    if (bad) { fprintf(o[0], "%s\t%s\n", mod, bad == 2 ? "the rule for the levels: a wrong or second entry, or not the first record" : "bad"); continue; }
     if (co) for (int k = 0; natop_table[k].op; k++) {
       bool used = false; for (u32 i = 1; i <= nf && !used; i++) used = rules[fr[i]] && !strcmp(rules[fr[i]], "nat") && !strcmp(constname(head(fl[i])), natop_table[k].op);
       if (used) for (const char **ts = natop_table[k].thms; *ts; ts++) fprintf(co, "%s\tImplAux.NatOp.%s\n", mod, *ts);
@@ -583,8 +591,8 @@ int main(int argc, char **argv) {
       free(dl[k].s);
     }
     free(dl);
-    fprintf(o[0], "%s\t%zu\t%zu\t%zu\t%zu\t%.0f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\n", mod, N, nt, nf, nd, mx,
-      (unsigned long long)g, (unsigned long long)gi, (unsigned long long)gn, (unsigned long long)gr, (unsigned long long)gm, (unsigned long long)gl);
+    fprintf(o[0], "%s\t%zu\t%zu\t%zu\t%zu\t%.0f\t%llu\t%llu\t%llu\t%llu\t%llu\t%llu\t%s\n", mod, N, nt, nf, nd, mx,
+      (unsigned long long)g, (unsigned long long)gi, (unsigned long long)gn, (unsigned long long)gr, (unsigned long long)gm, (unsigned long long)gl, rule);
     for (int k = 0; k < 2; k++) for (int c = 0; c < nrules; c++) if (cnt[k][c]) fprintf(o[2], "%s\t%s\t%s\t%llu\n", mod, k ? "e" : "y", rules[c], (unsigned long long)cnt[k][c]);
     for (int c = 0; c < nrules; c++) free(rules[c]);
     for (int k = 0; k < 5; k++) fflush(o[k]);
