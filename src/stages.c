@@ -368,13 +368,18 @@ Term *stage_theorem(int c, int **lps, int *nlps, Term **value) {
     v[i] = lv_max(u[i], lv_param(ps[k])); k++;
   }
   Term *l = mkConst(c, ll_intern(u, n)), *r = mkConst(c, ll_intern(v, n));
-  Term *t = d->ty; int a = d->cumArity; Term **xs = salloc((a ? a : 1) * sizeof(Term *));
+  /* T: r's type from c's own. The one noted at r can have come from a reduction and name constants that are not there yet
+     where the theorem goes (WithZero for Option) */
+  Term *t = d->ty, *T = constType(c, r->u.ls); int a = d->cumArity; Term **xs = salloc((a ? a : 1) * sizeof(Term *));
   for (int i = 0; i < a; i++) {
     if (t->kind != K_PI) t = whnf(t);
     if (t->kind != K_PI) return NULL;
     xs[i] = t->u.c.a; l = mkApp(l, xs[i]); r = mkApp(r, xs[i]); t = t->u.c.b;
+    if (T->kind != K_PI) T = whnf(T);
+    if (T->kind != K_PI) return NULL;
+    T = inst1(T->u.c.b, T->u.c.a, xs[i]);
   }
-  Term *T = tyOf(r); Level *w = sortOf(tyOf(T));
+  Level *w = sortOf(tyOf(T));
   LevelList *wl = ll_intern(&w, 1);
   Term *s = mkApp(mkApp(mkApp(mkConst(name_intern("Eq"), wl), T), l), r);
   Term *p = mkApp(mkApp(mkConst(name_intern("Eq.refl"), wl), T), r);
