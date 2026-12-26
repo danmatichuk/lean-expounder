@@ -2559,6 +2559,17 @@ static bool stageEta(Term *t, Term *s) {
   }
   srelease(m); return r;
 }
+/* the arguments are in c's domains: at levels chosen for it these can be too small */
+static bool argsFit(Term *c, Term **args, int n) {
+  Term *f = tyOf(c); SigmaE *sig = salloc((n ? n : 1) * sizeof(SigmaE));
+  for (int j = 0; j < n; j++, f = f->u.c.b) {
+    if (f->kind != K_PI) return false;
+    Term *v = f->u.c.a;
+    if (!subtypeT(tyOf(args[j]), substMany(sig + (n - j), j, varTy(v)))) return false;
+    sig[n - 1 - j].i = varId(v); sig[n - 1 - j].t = args[j];
+  }
+  return true;
+}
 /* C.{ls} xs == b, where only C at other levels unfolds to b: C.{ls} xs == C.{ls'} xs by C's theorem (_stage), and that
    one unfolds to b. The levels ls' are read off b's head: C's value has the same head, at levels p + k for parameters p of C */
 static bool stageVia1(Term *a, Term *b) {
@@ -2585,8 +2596,8 @@ static bool stageVia1(Term *a, Term *b) {
     for (int j = 0; j < d->nlps; j++) if (d->lps[j] == x->p && !lv_eq(ls[j], y)) ls[j] = y;   /* the same levels: the two unfolded, where the conversion itself was cut short */
   }
   {
-    Spine xs = spine(a); Term *a1 = mkApps(mkConst(h->x, ll_intern(ls, d->nlps)), xs.args, xs.n), *w1;
-    r = defeq(a, a1) && (defeq(w1 = whnf(a1), wb) || appEq(w1, wb));   /* by its parts too: the pair can be kept as unequal from a conversion cut short */
+    Spine xs = spine(a); Term *c1 = mkConst(h->x, ll_intern(ls, d->nlps)), *a1 = mkApps(c1, xs.args, xs.n), *w1;
+    r = (c1 == h || argsFit(c1, xs.args, xs.n)) && defeq(a, a1) && (defeq(w1 = whnf(a1), wb) || appEq(w1, wb));   /* by its parts too: the pair can be kept as unequal from a conversion cut short */
     if (r && derivation_on) { Term *ch[5] = {a, a1, w1, wb, b}; derivation_chain(ch, 5); }
   }
   srelease(m); return r;
