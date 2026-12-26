@@ -170,7 +170,7 @@ void rl_moreTime(double s);
 extern bool rl_wantBlame;                  /* print the cycle of a unit whose heights grow without bound */
 void lv_unknowns(Level *h, void (*f)(int u));
 int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *key, const uint8_t *stored);   /* height polymorphism: seeds for the unknowns of a unit's types */
-#define MAX_SEEDS 256                      /* the most free levels of a declaration; MLCHECK_RL_MAXSEEDS says how many are used */
+#define MAX_SEEDS 4096                     /* the most free levels of a declaration; MLCHECK_RL_MAXSEEDS says how many are used, MLCHECK_RL_SEEDSFOR for some declarations */
 typedef struct { uint64_t w[MAX_SEEDS / 64]; } SeedSet;
 static inline bool ss_has(const SeedSet *s, int k) { return (s->w[k / 64] >> (k % 64)) & 1; }
 static inline void ss_add(SeedSet *s, int k) { s->w[k / 64] |= (uint64_t)1 << (k % 64); }

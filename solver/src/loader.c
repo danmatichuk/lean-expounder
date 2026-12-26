@@ -1404,6 +1404,21 @@ static bool rlFits(void) {
   Str q; str_init(&q); rlQuiet = true; int b = rl_solve_timed(fitParts ? rlPartBad : NULL, -1, &q); rlQuiet = false; str_free(&q);
   return b == 0;
 }
+/* MLCHECK_RL_SEEDSFOR=<prefix>:<n>,...: the declarations with these prefixes (<name>=: this one only) have at most n free
+   levels, the others as many as MLCHECK_RL_MAXSEEDS says; the first entry that fits counts. An inductive type stands for its
+   constructors and recursors too */
+static int seedMax(int max) {
+  static const char *e; static int init = 0; if (!init) { init = 1; e = getenv("MLCHECK_RL_SEEDSFOR"); }
+  for (const char *q = e; q && *q; ) {
+    size_t l = strcspn(q, ","), c = l; while (c > 0 && q[c - 1] != ':') c--;
+    if (c > 1) {
+      size_t k = c - 1; bool whole = q[k - 1] == '='; if (whole) k--;
+      if (k > 0 && strncmp(q, rlFirst, k) == 0 && (!whole || rlFirst[k] == 0)) { int n = atoi(q + c); return n < 0 ? 0 : n > MAX_SEEDS ? MAX_SEEDS : n; }
+    }
+    q += l; if (*q == ',') q++;
+  }
+  return max;
+}
 static void rl_close(void) {
   if (!rl_on) return;
   if (nrlAdded == 0 && rl_nconstraints() == 0) { certFlush(true); expFlush(true); nrlAdded = 0; rl_drop(); return; }
@@ -1417,7 +1432,7 @@ static void rl_close(void) {
   static int poly = -1, maxSeeds = 24;
   static int polyThm = 0;
   if (poly < 0) { poly = getenv("MLCHECK_RL_POLY") ? 1 : 0; polyThm = poly && strcmp(getenv("MLCHECK_RL_POLY"), "thm") == 0; const char *e = getenv("MLCHECK_RL_MAXSEEDS"); if (e) maxSeeds = atoi(e); if (maxSeeds > MAX_SEEDS) { printf("    MLCHECK_RL_MAXSEEDS: %d is over the limit, %d is taken\n", maxSeeds, MAX_SEEDS); maxSeeds = MAX_SEEDS; } }
-  int seeds[MAX_SEEDS]; int ns = 0;
+  int seeds[MAX_SEEDS]; int ns = 0; int lim = seedMax(maxSeeds);
   /* MLCHECK_RL_POLYFOR=<prefix>,...: these declarations keep their free heights as level parameters of their own */
   static const char *pf; static int pfi = 0; if (!pfi) { pfi = 1; pf = getenv("MLCHECK_RL_POLYFOR"); }
   bool named = false;
@@ -1465,7 +1480,7 @@ static void rl_close(void) {
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
-      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, maxSeeds, storeOn && !getenv("MLCHECK_RL_BOUNDEACH") ? seedKey : NULL, storeOn ? seedSt : NULL);
+      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, lim, storeOn && !getenv("MLCHECK_RL_BOUNDEACH") ? seedKey : NULL, storeOn ? seedSt : NULL);
       /* MLCHECK_RL_POLYCARRYMAX=n: what would have more than n free levels with those it carries does not carry them */
       { static int cm = -1; if (cm < 0) { const char *e = getenv("MLCHECK_RL_POLYCARRYMAX"); cm = e ? atoi(e) : 0; }
         if (carried && cm > 0 && ns + rl_seedCut > cm) { if (ns > 0) rl_unseed(); ns = 0; carryOff = true; goto seedAgain; } }

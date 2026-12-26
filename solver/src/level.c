@@ -1043,7 +1043,8 @@ int rl_seed(const int *tu, Level **grp, int ntu, int *out, int max, const int *k
     }
     if (n >= max) { seedOf[c] = -3; rl_seedCut++; continue; }   /* over the limit: only counted */
     char nm[32]; bool st = false; if (stored) for (int j = 0; j < ntu && !st; j++) st = stored[j] && ufFind(tu[j]) == c;
-    snprintf(nm, sizeof nm, "$%d", st ? 1000 + n : n);
+    /* a number from 1000 on is a stored type's: the others have another name from there on */
+    if (!st && n >= 1000) snprintf(nm, sizeof nm, "$a%d", n); else snprintf(nm, sizeof nm, "$%d", st ? 1000 + n : n);
     seedOf[c] = name_intern(nm); out[n++] = seedOf[c];
     seedUp[c] = grp[k] && grp[k]->kind == L_SUCC;   /* Type: Sort (s+1), what takes it as Type s gets the level s */
   }
