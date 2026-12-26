@@ -11,8 +11,16 @@ by mk_congr Equiv.ulift. NEED's axioms are replaced by theorems with these proof
 uses. The terms mix stages as no term of Lean does; expounder checks them.
 
 Any other constant X with an equation X_def in the exports of LIST (Mathlib's irreducible definitions, opaque
-constants): both sides by it, the right sides then being equal by unfolding."""
+constants): both sides by it, the right sides then being equal by unfolding.
+
+stage_cardinal.py --uses: the names that these proofs speak of, "optional NAME" a line, for the roots of slice.py: a part of
+the proof must have them too."""
 import re, sys
+
+if sys.argv[1:] == ['--uses']:
+    src = open(__file__, encoding='utf-8').read()
+    print('\n'.join('optional ' + n for n in sorted(set(re.findall(r"'((?:[A-Z]\w*|funext|propext)(?:\.[A-Za-z_]\w*)*)'", src))) if n != 'L'))
+    sys.exit()
 
 need, out, lst = sys.argv[1:4]
 
@@ -299,13 +307,6 @@ def tele(r, m, f):
     return Lam(Type(r), lambda R: Lam(Type(m), lambda X: Lam(App(C('Semiring', r), R), lambda s: Lam(App(C('AddCommMonoid', m), X), lambda a:
         Lam(App(C('Module', r, m), R, X, s, a), lambda o: f(R, X, s, a, o))))))
 
-def toNat(w, c):
-    """Cardinal.toNat applied, as Module.finrank has it"""
-    N = C('Nat'); a = S(w); K = Card(w); one = S(Z); i2 = C('Nat.instMulZeroOneClass')
-    i1 = App(C('instMulZeroOneClassOfSemiring', a), K, App(C('CommSemiring.toSemiring', a), K, C('Cardinal.commSemiring', w)))
-    return App(C('DFunLike.coe', S(a), S(a), one), App(C('MonoidWithZeroHom', a, Z), K, N, i1, i2), K, Lam(K, lambda _: N),
-        App(C('MonoidWithZeroHom.funLike', a, Z), K, N, i1, i2), C('Cardinal.toNat', w), c)
-
 def finrank():
     r, m = P('u_1'), P('u_2'); ms = P('u_2_s'); m2 = M(m, ms); r2 = M(r, P('u_1_s')); N = C('Nat'); one = S(Z)
     fr = lambda a, b, x: App(C('Module.finrank', a, b), *x); rk = lambda a, b, x: App(C('Module.rank', a, b), *x)
@@ -313,7 +314,8 @@ def finrank():
         a = rk(r, m, x); la = lift(m2, m, a); b = rk(r2, m2, x)
         h = App(C('Cardinal.toNat_lift', m2, m), a)      # toNat (lift a) = toNat a
         T, l = Card(m2), cl(m2)
-        tn = Lam(T, lambda c: toNat(m2, c))
+        coe = eqn(inst('Cardinal.toNat_lift', (m2, m), (a,)))[2][1]   # Cardinal.toNat as a function, at the levels that the solver chose
+        tn = Lam(T, lambda c: App(coe, c))
         k = congr(l, T, one, N, tn, la, b, chain(l, T, la, (a, lself(m2, m, a)), (b, App(C('Module.rank._stage', r, m, P('u_1_s'), ms), *x))))
         return chain(one, N, fr(r, m, x), (App(tn, la), symm(one, N, App(tn, la), fr(r, m, x), h)), (fr(r2, m2, x), k))
     return tele(r, m, pf)
