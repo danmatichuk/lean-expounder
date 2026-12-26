@@ -266,6 +266,7 @@ int stage_thm(int c);
 int stage_arity(int c);
 bool stage_partial(int c, int n, LevelList *a, LevelList *b);
 bool stage_place(int c, int i);
+bool stageVia(Term *a, Term *b);
 int stage_levels(int c, int n, LevelList *a, LevelList *b);
 void stage_setThm(int c, int thm);
 Term *stage_theorem(int c, int **lps, int *nlps, Term **value);

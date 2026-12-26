@@ -352,6 +352,8 @@ int derivation_get(Term *a, Term *b) {
     else { getAgain--; rethrow(); }
     getAgain--;
     if (ok && derivation_find(a, b, &i)) return i;
+    getAgain++; bool via = stageVia(a, b); getAgain--;
+    if (via && derivation_find(a, b, &i)) return i;
   }
   return derivation_miss("equation", a, b);
 }
@@ -805,7 +807,7 @@ static void repair(const int *roots, int nroots) {
       int i = miss.v[k]; Fact *f = fact(i); Term *a = f->lhs, *b = f->rhs;
       if (f->kind != F_EQ) continue;
       int j;
-      if (!derivation_find(a, b, &j) && !(defeq(a, b) && derivation_find(a, b, &j))) continue;
+      if (!derivation_find(a, b, &j) && !((defeq(a, b) || stageVia(a, b)) && derivation_find(a, b, &j))) continue;
       if (fact(j)->rule == R_MISSING) continue;
       bool back = false;
       restsOn(&j, 1, i, &back, NULL);
