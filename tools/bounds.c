@@ -1,8 +1,8 @@
-/* The bounds of the declarations' levels, from the derivations as text (the modules in order, a line "M name" before
-   each): for each declaration the maximum of a number and of parameters with offsets that covers what the checkers ask
+/* The bounds of the declarations' levels, from the derivations DIR/M.deriv (binary, MLCB3), the modules M in the order of
+   DIR/bounds.lst: for each declaration the maximum of a number and of parameters with offsets that covers what the checkers ask
    of the levels: the sorts that typing its terms needs (T), those of its facts, and the bounds of the constants and
    facts of others that it uses, at the levels it uses them at. Written to DIR/M.bnd, a line (b "name" number ("p" k) ...)
-   for each. Untrusted: the check fails where one is too small. usage: bounds DIR < text
+   for each. Untrusted: the check fails where one is too small. usage: bounds DIR
    A constructor raises its type's bound, which declarations before it have used; and Cardinal has the bound of the
    facts that sem_card.ML takes. Both are known at the end only: with PRIOR=1 the files of the run before are read
    first. Run it again until nothing changes (exit 3: something did). */
@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 typedef struct { int n, c; int (*a)[2]; unsigned h; } Vec;           /* c: the number; a: parameter, offset, sorted */
-static Vec *V; static int nV, cV; static int *HT; static unsigned hN = 1 << 22;
+static Vec *V; static int nV, cV; static int *HT; static unsigned hN = 1 << 27;
 static int mk(int c, int n, int (*a)[2]) {
   unsigned h = c * 31 + n; for (int i = 0; i < n; i++) h = (h ^ a[i][0]) * 16777619u + a[i][1] * 7919;
   h = (h ^ (h >> 15)) * 2654435761u; h ^= h >> 13;
@@ -23,10 +23,11 @@ static int mk(int c, int n, int (*a)[2]) {
 }
 #define MC (1 << 20)
 static struct { int a, b, r; } mc[MC];
+static void wide(int n) { if (n > 4096) { fprintf(stderr, "a bound with more than 4096 parameters\n"); exit(2); } }
 static int mx(int a, int b) {
   if (a == b || b == 0) return a; if (a == 0) return b; if (a > b) { int t = a; a = b; b = t; }
   unsigned k = (a * 2654435761u ^ b * 40503u) & (MC - 1); if (mc[k].a == a && mc[k].b == b) return mc[k].r;
-  int buf[4096][2], n = 0, i = 0, j = 0; Vec x = V[a], y = V[b];
+  int buf[4096][2], n = 0, i = 0, j = 0; Vec x = V[a], y = V[b]; wide(x.n + y.n);
   while (i < x.n || j < y.n) {
     if (j == y.n || (i < x.n && x.a[i][0] < y.a[j][0])) { memcpy(buf[n++], x.a[i++], 8); }
     else if (i == x.n || y.a[j][0] < x.a[i][0]) { memcpy(buf[n++], y.a[j++], 8); }
@@ -62,7 +63,6 @@ static int word(char *b) { sp(); int n = 0; while (*p && *p != ' ' && *p != ')' 
 static int name(void) { sp(); if (*p != '"') { /* (u bytes) */ char *q = p; if (*p == '(') { while (*p != ')') p++; p++; } else while (*p != ' ' && *p != ')') p++; return str(q, p - q); }
   char *q = ++p; while (*p != '"') { if (*p == '\\') p++; p++; } int r = str(q, p - q); p++; return r; }
 static int prem(void) { int b = 0; sp(); p++; for (sp(); *p != ')'; sp()) { if (*p == '=') { p++; b = mx(b, T[num()]); } else { int i = num(); if (i < cF) b = mx(b, F[i]); } } p++; return b; }
-static int aux(void) { int b = 0; sp(); p++; for (sp(); *p != ')'; sp()) { if (*p == '=') p++; int i = num(); if (i < cT) b = mx(b, T[i]); } p++; return b; }
 static struct { const char *c; int o[4]; int k; } prim[] = {   /* the premises proved, or worked out by hand: offsets of the parameters, a number */
   {"Nat.rec", {2}, 3}, {"List.rec", {2, 3}, 3}, {"Acc.rec", {2, 3}, 3}, {"Eq", {2}, 2}, {"Eq.rec", {2, 2}, 2}, {"Bool.rec", {2}, 2},
   {"List", {3}, 3}, {"List.nil", {3}, 3}, {"List.cons", {3}, 3}, {"Acc", {2}, 2}, {"Quot", {2}, 2}, {"Quot.mk", {2}, 2},
@@ -98,46 +98,72 @@ static void read_prior(void) {
     fclose(f); }
   fclose(l);
 }
+/* the derivations' records: a module's start (M name), a text record (levels, declarations), a term or a fact by its tag */
+static unsigned char *B; static size_t N, P, capB; static FILE *lst; static int nt, nf; static char *rules[1024];
+static unsigned long long rv(void) { unsigned long long x = 0; int s = 0; for (;;) { if (P >= N) { fprintf(stderr, "cut short\n"); exit(2); } unsigned char b = B[P++]; x |= (unsigned long long)(b & 127) << s; if (b < 128) return x; s += 7; } }
+static long rz(void) { unsigned long long x = rv(); return x & 1 ? -(long)(x >> 1) : (long)(x >> 1); }
+static int bstr(void) { int n = rv(); char *q = (char *)B + P; P += n; int e = 0; for (int i = 0; i < n; i++) e += q[i] == '"' || q[i] == '\\';
+  if (!e) return str(q, n); char *t = malloc(n + e + 1); int m = 0; for (int i = 0; i < n; i++) { if (q[i] == '"' || q[i] == '\\') t[m++] = '\\'; t[m++] = q[i]; } int r = str(t, m); free(t); return r; }
+/* 0: the end; 'x': a line in ln; else the record's tag, P after it */
+static int next(char *ln, size_t cap) {
+  for (;;) {
+    if (P >= N) {
+      if (!lst) { char fn[2048]; snprintf(fn, 2048, "%s/bounds.lst", dir); lst = fopen(fn, "rb"); if (!lst) { perror(fn); exit(2); } }
+      char m[2048], fn[4096]; do { if (!fgets(m, 2048, lst)) return 0; m[strcspn(m, "\r\n")] = 0; } while (!*m);
+      snprintf(fn, 4096, "%s/%s.deriv", dir, m); FILE *f = fopen(fn, "rb"); if (!f) { perror(fn); exit(2); }
+      _fseeki64(f, 0, SEEK_END); N = _ftelli64(f); _fseeki64(f, 0, SEEK_SET); if (N > capB) { free(B); B = malloc(capB = N + N / 2); }
+      if (fread(B, 1, N, f) != N || N < 6 || memcmp(B, "\xFFMLCB3", 6)) { fprintf(stderr, "not read, or not MLCB3: %s\n", fn); exit(2); } fclose(f); P = 0; nt = nf = 0;
+      snprintf(ln, cap, "M %s\n", m); return 'x';
+    }
+    int t = B[P++];
+    if (t == 0xFF) P += 5;
+    else if (t == 1) { int c = rv(), n = rv(); if (c >= 1024) exit(2); free(rules[c]); rules[c] = malloc(n + 1); memcpy(rules[c], B + P, n); rules[c][n] = 0; P += n; }
+    else if (t == 2) { size_t n = rv(); if (n + 2 > cap) { fprintf(stderr, "a line too long\n"); exit(2); } memcpy(ln, B + P, n); ln[n] = '\n'; ln[n + 1] = 0; P += n; return 'x'; }
+    else if (t == 0x20 || t == 0x21) rv();
+    else if ((t >= 16 && t <= 25) || t == 0x30 || t == 0x31) return t;
+    else { fprintf(stderr, "unknown record %d\n", t); exit(2); }
+  }
+}
 int main(int argc, char **argv) {
   if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
   HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); if (getenv("PRIOR")) read_prior();
   size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
   long hist[64] = {0}; int maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
   for (;;) {
-    int ok = fgets(ln, cap, stdin) != NULL;
-    if (!ok || ln[0] == 'M') {
+    int tag = next(ln, cap), ok = tag != 0;
+    if (!ok || (tag == 'x' && ln[0] == 'M')) {
       if (nch) { fprintf(stderr, "facts after the last declaration of %s\n", mod); }
       module_out(mod); nch = 0; cb = 0; ind = -1; if (!ok) break;
       if (cT) { size_t z = (maxT + 1) * 4L; memset(T, 0, z); memset(U, 0, z); memset(R, 0, z); memset(D, 0, z); memset(Own, 0, z); memset(St, 0, z); memset(C1, 0, z); memset(C2, 0, z); } if (cF) memset(F, 0, (maxF + 1) * 4L); maxT = maxF = 0;
       strncpy(mod, ln + 2, 511); mod[strcspn(mod, "\r\n")] = 0; continue;
     }
-    if (ln[0] != '(') continue;
-    char c = ln[1], w[32]; p = ln + 2;
+    if (tag == 'x' && ln[0] != '(') continue;
+    char c = tag != 'x' ? 0 : ln[1], w[32]; p = ln + 2;
     if (c == 'l') { int i = num(); GROW(L, cL, i); word(w);
       if (*w == 'z') L[i].k = 'z'; else if (*w == 's') { L[i].k = 's'; L[i].a = num(); } else if (*w == 'p') { L[i].k = 'p'; L[i].a = name(); }
       else { L[i].k = 'm'; L[i].a = num(); L[i].b = num(); } }
-    else if (c == 't') { int i = num(), b = 0, u = -1, r = -1;
+    else if (tag >= 16 && tag <= 25) { int i = ++nt, b = 0, u = -1, r = -1;
       if (i >= cT) { int o = cT; cT = i * 2 + 1024; int **A[8] = { &T, &U, &R, &D, &Own, &St, &C1, &C2 }; for (int q = 0; q < 8; q++) { *A[q] = realloc(*A[q], cT * 4L); memset(*A[q] + o, 0, (cT - o) * 4L); } }
-      if (i > maxT) maxT = i; word(w);
-      if (!strcmp(w, "sort")) { int l = num(); b = u = flat(l, 2); r = flat(l, 1); }
-      else if (!strcmp(w, "const")) { int s = name(); int us[256], n = 0; sp(); p++; for (sp(); *p != ')'; sp()) us[n++] = num();
+      if (i > maxT) maxT = i;
+      if (tag == 16) { int l = rv(); b = u = flat(l, 2); r = flat(l, 1); }
+      else if (tag == 17) { int s = bstr(), us[4096], n = rv(); if (n > 4096) return 2; for (int k = 0; k < n; k++) us[k] = rv();
         if (s >= cE || !E[s].def) { miss++; if (miss < 20) fprintf(stderr, "no entry: %s in %s\n", S[s], mod); }
         else for (int e = 0; e < 2; e++) { Vec v = V[e ? E[s].r : E[s].b]; int x = mk(v.c, 0, NULL);
           for (int j = 0; j < v.n; j++) { int q; for (q = 0; q < E[s].np && E[s].ps[q] != v.a[j][0]; q++);
             if (q < n) x = mx(x, flat(us[q], v.a[j][1])); else x = mx(x, mk(v.a[j][1], 0, NULL)); }   /* not a parameter of it: 0 there (SC_Fact.linst) */
           if (e) u = x; else b = x; } }
-      else if (!strcmp(w, "lit")) ;
-      else if (!strcmp(w, "proj")) { name(); num(); int e = num(); b = T[e]; C1[i] = e + 1; }
-      else if (!strcmp(w, "var")) { num(); int ty = num(); D[i] = ty; C1[i] = ty + 1; b = T[ty]; u = R[ty]; sp(); if (*p >= '0' && *p <= '9') { int e = num(); b = mx(b, T[e]); C2[i] = e + 1; } }
-      else if (!strcmp(w, "app")) { int f = num(), a = num(); b = mx(T[f], T[a]); u = U[f]; C1[i] = f + 1; C2[i] = a + 1; }
-      else { int v = num(), x = num(); b = mx(T[v], T[x]); C1[i] = v + 1; C2[i] = x + 1;
-        if (!strcmp(w, "pi")) { u = mx(add(U[D[v]], 1), U[x]); b = mx(b, u); r = R[x]; }
-        else if (!strcmp(w, "lam") || !strcmp(w, "let")) { u = U[x]; r = R[x]; }
-        else { fprintf(stderr, "node %s\n", w); return 2; } }
+      else if (tag == 24) { int n = rv(); P += n; }
+      else if (tag == 25) { int n = rv(); P += n; rz(); int e = i - rv(); b = T[e]; C1[i] = e + 1; }
+      else if (tag <= 19) { rz(); int ty = i - rv(); D[i] = ty; C1[i] = ty + 1; b = T[ty]; u = R[ty]; if (tag == 19) { int e = i - rv(); b = mx(b, T[e]); C2[i] = e + 1; } }
+      else { int v = i - rv(), x = i - rv(); b = mx(T[v], T[x]); C1[i] = v + 1; C2[i] = x + 1;
+        if (tag == 20) u = U[v];
+        else if (tag == 22) { u = mx(add(U[D[v]], 1), U[x]); b = mx(b, u); r = R[x]; }
+        else { u = U[x]; r = R[x]; } }
       T[i] = b; U[i] = u < 0 ? b : u; R[i] = r < 0 ? b : r; }
-    else if (c == 'e' || c == 'y') { int i = num(); GROW(F, cF, i); if (i > maxF) maxF = i; word(w); int l = num(), r = num();
-      int b = mx(T[l], T[r]); b = mx(b, prem()); b = mx(b, aux());
-      if (c == 'y') { int inf = !strncmp(w, "infer", 5); if (inf || !strcmp(w, "lam") || !strcmp(w, "zlam")) b = mx(b, through(l, 1, nd + 1));
+    else if (tag == 0x30 || tag == 0x31) { int i = ++nf; GROW(F, cF, i); if (i > maxF) maxF = i; const char *w = rules[rv()]; int l = rv(), r = l + rz();
+      int b = mx(T[l], T[r]), n = rv(); while (n--) { int d = rv(); b = mx(b, d ? F[i - d] : T[l + rz()]); }
+      n = rv(); while (n--) { int t = l + rz(); if (t >= 0 && t < cT) b = mx(b, T[t]); } n = rv(); while (n--) rz();
+      if (tag == 0x31) { int inf = !strncmp(w, "infer", 5); if (inf || !strcmp(w, "lam") || !strcmp(w, "zlam")) b = mx(b, through(l, 1, nd + 1));
         if (!inf && strcmp(w, "conv") && strcmp(w, "tyconv") && !Own[l]) Own[l] = i + 1; }
       F[i] = b; cb = mx(cb, b); if (nch >= cch) chunk = realloc(chunk, (cch = cch * 2 + 1024) * 4L); chunk[nch++] = i; }
     else if (c == 'd') { int s = name(); word(w); int ps[256], n = 0; sp(); p++; for (sp(); *p != ')'; sp()) ps[n++] = name(); p++;
