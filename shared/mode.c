@@ -1,0 +1,52 @@
+/* The modes. EXPOUND_MODE=<name> chooses one, for the expounder and the level solver. Without it the switches from before say which:
+   EXPOUND_STAGES (1: no-universes, unset or 0: lean), for the solver MLCHECK_RL_STAGES (set: no-universes).
+   A rule's version goes up when a checker made for the version before could not check what is written now, or would check it by
+   another rule; also when something new is accepted under the rule (docs/format.md). */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "mode.h"
+
+static const Mode modes[] = {
+  {"lean",         "lean-universes", 1, false},   /* Lean's own levels */
+  {"no-universes", "limit-stages",   1, true},    /* sorts are limit stages, sets that ZFC has: no universe axioms */
+};
+#define NMODES (int)(sizeof modes / sizeof *modes)
+
+/* what EXPOUND_MODE sets for the stage model, unless the environment does. With EXPOUND_STAGES=1 instead these stay to be given */
+static const char *const stageSettings[][2] = {
+  {"EXPOUND_CTOR_STUCK", "0"}, {"EXPOUND_CUM_STAGETY", "Cardinal,Ordinal"}, {"EXPOUND_CUM_STAGEVAL", "Cardinal,Ordinal"},
+  {"EXPOUND_CUM_NOT", "Cardinal.univ,Ordinal.univ"},
+};
+
+static _Noreturn void stop(const char *what, const char *x) {
+  fprintf(stderr, "EXPOUND_MODE=%s: %s. The modes:", x, what);
+  for (int i = 0; i < NMODES; i++) fprintf(stderr, " %s", modes[i].name);
+  fputc('\n', stderr); exit(2);
+}
+const Mode *mode_of(const char *oldSwitch, bool on) {
+  const char *e = getenv("EXPOUND_MODE"); const Mode *r = NULL;
+  for (int i = 0; i < NMODES && !r; i++) if (e ? strcmp(e, modes[i].name) == 0 : modes[i].stages == on) r = &modes[i];
+  if (!r) stop("no such mode", e);
+  if (e && getenv(oldSwitch) && on != r->stages) {
+    char b[200]; snprintf(b, sizeof b, "%s=%s says another", oldSwitch, getenv(oldSwitch)); stop(b, e);
+  }
+  return r;
+}
+const Mode *mode_get(void) {
+  static const Mode *m = NULL; if (m) return m;
+  const char *s = getenv("EXPOUND_STAGES"); return m = mode_of("EXPOUND_STAGES", s && strcmp(s, "0") != 0);
+}
+bool mode_isEntry(const char *s, size_t n) { return n >= 3 && memcmp(s, "(m ", 3) == 0; }
+static void entryOf(const Mode *m, char *b, size_t cap) { snprintf(b, cap, "(m \"%s\" %d)", m->rule, m->version); }
+const char *mode_entry(void) { static char b[128]; entryOf(mode_get(), b, sizeof b); return b; }
+bool mode_isKnown(const char *s, size_t n) {
+  for (int i = 0; i < NMODES; i++) { char b[128]; entryOf(&modes[i], b, sizeof b); if (strlen(b) == n && memcmp(b, s, n) == 0) return true; }
+  return false;
+}
+const char *mode_env(const char *setting) {
+  const char *e = getenv(setting); if (e || !getenv("EXPOUND_MODE") || !mode_get()->stages) return e;
+  for (size_t i = 0; i < sizeof stageSettings / sizeof *stageSettings; i++) if (strcmp(setting, stageSettings[i][0]) == 0) return stageSettings[i][1];
+  return NULL;
+}
+void mode_list(void) { for (int i = 0; i < NMODES; i++) printf("%s\t%s\t%d\n", modes[i].name, modes[i].rule, modes[i].version); }

@@ -119,6 +119,8 @@ int main(int argc, char **argv) {
   char here; g_stack_base = &here;
   /* expounder --index x.deriv: the index of a finished derivation (index.c) */
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int derivation_index(const char *); return derivation_index(argv[2]); }
+  /* expounder --modes: the names for EXPOUND_MODE, with the rule and version that a derivation says (shared/mode.c) */
+  if (argc > 1 && strcmp(argv[1], "--modes") == 0) { mode_list(); return 0; }
   /* expounder --text x.deriv [out]: a binary derivation as text */
   if (argc > 2 && strcmp(argv[1], "--text") == 0) { extern int derivation_to_text(const char *, const char *); return derivation_to_text(argv[2], argc > 3 ? argv[3] : NULL); }
   /* expounder --post outdir list ...: finished derivations reorganized, without checking (post.c) */
@@ -127,6 +129,7 @@ int main(int argc, char **argv) {
      answer is not known (a limit, a file that is not read), as the Lean Kernel Arena asks */
   bool check = argc > 2 && strcmp(argv[1], "--check") == 0; if (check) argv++, argc--;
   bool keys = argc > 3 && strcmp(argv[1], "--modules") == 0; if (keys) argv++, argc--;
+  mode_get();   /* a wrong EXPOUND_MODE stops the run here */
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("EXPOUND_LIST", "files.txt");

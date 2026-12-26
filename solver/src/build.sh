@@ -6,5 +6,5 @@ export PATH=/c/msys64/ucrt64/bin:$PATH
 cd "$here"
 # PROF=1: mlcheck_prof.exe with the sampling profiler (prof.c)
 o=mlcheck.exe; [ -z "$PROF" ] || { o=mlcheck_prof.exe; set -- -DPROF prof.c -lwinmm "$@"; }
-gcc -std=c11 -O2 -g -Wall -Wno-unused-function -I. -I../../shared -o ${EXE:-$o} util.c level.c term.c cert.c certidx.c tc.c ind.c state.c loader.c ../../shared/ndjson.c main.c \
+gcc -std=c11 -O2 -g -Wall -Wno-unused-function -I. -I../../shared -o ${EXE:-$o} util.c level.c term.c cert.c certidx.c tc.c ind.c state.c loader.c ../../shared/ndjson.c ../../shared/mode.c main.c \
   -static -lgmp -Wl,--stack,2147483648 -Wl,--no-insert-timestamp "$@"

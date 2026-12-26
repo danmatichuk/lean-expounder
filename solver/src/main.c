@@ -28,6 +28,8 @@ int main(int argc, char **argv) {
   char here; g_stack_base = &here;
   /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
+  /* a wrong EXPOUND_MODE stops the run here (shared/mode.c) */
+  if (rl_stages() && getenv("EXPOUND_MODE") && getenv("MLCHECK_RL_NOINDRULE")) { fprintf(stderr, "MLCHECK_RL_NOINDRULE leaves out a part of the rule of EXPOUND_MODE=%s\n", getenv("EXPOUND_MODE")); return 2; }
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);
   const char *list = argc > 1 ? argv[1] : envs("MLCHECK_LIST", "files.txt");

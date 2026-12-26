@@ -335,7 +335,7 @@ LSubst *levelSubst(const int *lps, int nlps, LevelList *ls) {
 static IMap implCtors; static bool implCtorsInit = false;
 TLS bool tc_implDecl = false;
 static bool implStuck(Term *h) {
-  static int on = -1; if (on < 0) { const char *e = getenv("EXPOUND_CTOR_STUCK"); on = e ? atoi(e) != 0 : 1; }
+  static int on = -1; if (on < 0) { const char *e = mode_env("EXPOUND_CTOR_STUCK"); on = e ? atoi(e) != 0 : 1; }
   uint64_t v;
   return on && implCtorsInit && !tc_implDecl && h->kind == K_CONST && im_find(&implCtors, (uint64_t)h->x, &v);
 }
@@ -642,13 +642,13 @@ static void iv_cat(IVec *a, IVec b) { for (int k = 0; k < b.n; k++) iv_push(a, b
 static Term *projTypeF(int s, int i, Term *e, IVec *steps);
 Term *projType(int s, int i, Term *e) { return projTypeF(s, i, e, NULL); }
 
-/* ---------------- the stage model (EXPOUND_STAGES=1) ----------------
+/* ---------------- the stage model (EXPOUND_MODE=no-universes, EXPOUND_STAGES=1) ----------------
    Sort l is a set of the stage l, and a larger one contains the smaller. A function type is in imax m n if its
    codomain does not depend on the variable (occurrences inside proofs, which are 0, do not count), else in
    imax (m+1) n. Where Lean asks for equal types (an argument, a value, a let) a subset is enough: subtypeT;
    each such use is a fact of the derivation (subFact: subSort, subPi, sub) in the place of the equation. The
    levels are those of the module read: a level solver has raised them where these rules need it. */
-bool stagesOn(void) { static int e = -1; if (e < 0) { const char *s = getenv("EXPOUND_STAGES"); e = s && strcmp(s, "0") != 0; } return e; }
+bool stagesOn(void) { static int e = -1; if (e < 0) e = mode_get()->stages; return e; }
 static bool occIn(IMap *seen, int32_t x, Term *t) {
   if (!fvs_member(x, t->fvs)) return false;
   if (t->kind == K_VAR) return true;

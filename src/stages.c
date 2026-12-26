@@ -20,7 +20,7 @@
 
 /* a list of names, separated by commas; @file: from that file (the environment does not keep every character) */
 static const char *envNames(const char *v) {
-  const char *e = getenv(v); if (!e || *e != '@') return e;
+  const char *e = mode_env(v); if (!e || *e != '@') return e;
   FILE *f = fopen(e + 1, "rb"); if (!f) { fprintf(stderr, "%s: no file %s\n", v, e + 1); exit(2); }
   fseek(f, 0, SEEK_END); long n = ftell(f); rewind(f);
   char *b = xmalloc(n + 1); n = (long)fread(b, 1, n, f); b[n] = 0; fclose(f);

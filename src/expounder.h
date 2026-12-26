@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <gmp.h>
+#include "mode.h"
 
 /* threads (EXPOUND_THREADS, par.c): the proofs of a module's theorems checked by workers at its
    end, the environment then read-only. What a check builds and caches is the thread's own */
@@ -320,7 +321,7 @@ int derivation_sym(int i);
 int derivation_miss(const char *rule, Term *a, Term *b);
 int derivation_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);
 bool derivation_findSub(Term *a, Term *b, int *res);
-/* the stage model (EXPOUND_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
+/* the stage model (EXPOUND_MODE=no-universes, or EXPOUND_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
 bool stagesOn(void);
 bool subtypeT(Term *inf, Term *exp);
 int subFact(Term *inf, Term *exp);
