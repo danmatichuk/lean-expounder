@@ -4,7 +4,7 @@ A derivation says how each declaration of a module was checked, as a sequence th
 replay without searching. It is not evidence by itself: a step counts only once it has been replayed.
 
 - A **fact** is an equation `t == s` (definitional equality, or a reduction step), a typing `t : T`, or,
-  with `EXPOUND_STAGES`, that one type is a subset of another. It names the rule that gives it and its
+  in the mode `no-universes`, that one type is a subset of another. It names the rule that gives it and its
   premises, the earlier facts it rests on.
 - Facts are numbered in order. A fact shown once is referred to by its number wherever it is needed again.
 - Only facts that a declaration's root facts reach are written, premises first. Facts of attempts that
@@ -17,6 +17,7 @@ replay without searching. It is not evidence by itself: a step counts only once 
 One s-expression a line (`EXPOUND_DERIVATION_FORMAT=text`, or `expounder --text x.deriv` for a binary file):
 
 ```
+(m "RULE" VERSION)                                                          the rule for the levels, first
 (l ID zero) (l ID succ L) (l ID max L L) (l ID imax L L) (l ID param "p")   levels
 (t ID sort L) (t ID const "c" (L ...)) (t ID var I TY [VAL]) (t ID app F A) (t ID lam V B)
 (t ID pi V B) (t ID let V B) (t ID lit N) (t ID proj "S" I E)               terms
@@ -28,6 +29,8 @@ One s-expression a line (`EXPOUND_DERIVATION_FORMAT=text`, or `expounder --text 
 (i "c" ctor "S" NP NF)                                                      of a constructor
 (i "S.rec" rec NP NI MOTIVES MINORS K)                                      of a recursor
 ```
+
+The first record names the rule for the universe levels by which the derivation was made; see below.
 
 `SEQ` is the declaration's place in the order in which the module's were checked.
 
@@ -50,6 +53,36 @@ these apart by how often. `src/scan.c` lists what breaks this in `PREFIX.wrong.t
 
 Like the rest of a derivation, this is a claim that the second checker has to compare with the types. Derivations written
 before December 2026 have no such records. The readers from before then ignore them in binary files and stop at them in text files.
+
+## The rule for the universe levels
+
+A derivation is right only for the rule by which its levels were checked, and a model proves the steps of one rule. So the first
+record of each derivation names it, `(m "RULE" VERSION)`:
+
+| rule | version | `EXPOUND_MODE` | |
+|---|---|---|---|
+| `lean-universes` | 1 | `lean` | Lean's own levels |
+| `limit-stages` | 1 | `no-universes` | sorts are limit stages of the sets, a larger one contains the smaller, and a dependent function type lies above its domain |
+
+`size-bounds` is kept for the rule of the strict checker, which is not in this program yet. `expounder --modes` prints the table (`shared/mode.c`).
+
+- The record is there exactly once, in every derivation, those without declarations too, and has exactly these two fields. In a text file
+  it is the first line; in a binary one it comes right after the marker, as a text record: the byte `02`, the length, the text. So a binary
+  file for `limit-stages` starts with `FF 4D 4C 43 42 33`, `02 14` and `(m "limit-stages" 1)`.
+- A reader compares the name and the version with those that it was made for, and refuses any other. It refuses a second entry, too,
+  and one in another place.
+- In a derivation in blocks it is the first record of the kept part. The part that a run appends to a derivation has none: the run stops if the
+  derivation that it extends has another rule, or none. `--post` copies it.
+- Settings that only change how a proof is found are not in it.
+- **The version goes up** when a checker made for the version before could no longer check what is written, or would check it by another
+  rule. It also goes up when the expounder accepts something new under the rule that an older checker may not know.
+- Derivations from before December 2026 have no such record. A reader takes one only if it is told which rule to assume
+  (`sem_derivs.py --assume-rule`, `sem_assume_rule`), and never if the derivation names a rule itself.
+- The `.bnd` files beside the derivations of the strict checker have the same record as their first line, as long as there are such files: the
+  bounds are to become a part of the derivation.
+
+`src/scan.c` gives the rule in the last column of `PREFIX.mod.tsv`, as `limit-stages 1`, or `-`. `sem_derivs.py` compares all derivations of a set
+with it before any session starts. The tests are in `tests/modes.sh`.
 
 ## Binary
 

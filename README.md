@@ -17,7 +17,7 @@ Lean: it has no parser, elaborator or tactics.
 |---|---|
 | `docs/run.md` | **the whole way, from Lean's export to derivations**, with the commands |
 | `solver/` | the level solver, a program of its own that is built with this one: `docs/level-solver.md` |
-| `shared/` | what both programs use: Lean's export and level files (`ndjson.c`) |
+| `shared/` | what both programs use: Lean's export and level files (`ndjson.c`), the rules for the universe levels (`mode.c`) |
 | `src/` | the program; apart from it `scan.c`, which looks through finished derivations, and `sample.c`, a development tool |
 | `docs/format.md` | the derivation format |
 | `docs/design.md` | design notes and measurements, from the Standard ML version |
@@ -117,16 +117,24 @@ which shares `shared/ndjson.c`: what was changed before solving.)
 The solver's modules need the settings of its own check, when a level file is written from them, when it is read, and when
 they are checked:
 
-    export EXPOUND_STAGES=1 EXPOUND_STAGE_NEED=<a file that is written> EXPOUND_CTOR_STUCK=0 \
-      EXPOUND_CUM_STAGETY=Cardinal,Ordinal EXPOUND_CUM_STAGEVAL=Cardinal,Ordinal \
-      EXPOUND_CUM_NOT=Cardinal.univ,Ordinal.univ EXPOUND_CUM_SAME=@same.txt      # same.txt comes with the solver's rounds
+    export EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=<a file that is written> EXPOUND_CUM_SAME=@same.txt   # same.txt comes with the solver's rounds
 
 Without `EXPOUND_STAGE_NEED`, constants are compared at different levels only if their `._stage` theorems are in the modules:
-a round's own output has none, and most of it fails. (`src/stages.c` says more.)
+a round's own output has none, and most of it fails. (`src/stages.c` says more.) With it, places are taken as equal that a derivation has
+to prove, so a run with both stops.
 
 ## Environment variables
 
 A setting under its old name (`MLCHECK_...`) stops the run with a message that gives the new one.
+
+`EXPOUND_MODE` chooses the rule for the universe levels, for the expounder and the level solver (`shared/mode.c`; `expounder --modes` lists them):
+
+- `lean` (the default): Lean's own levels.
+- `no-universes`: the stage model, whose sorts are sets of ZFC, without universe axioms. It also sets `EXPOUND_CTOR_STUCK=0`,
+  `EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set.
+
+The older switches `EXPOUND_STAGES=1` and, for the solver, `MLCHECK_RL_STAGES=1` still choose `no-universes`, without setting anything else. One that
+contradicts `EXPOUND_MODE` stops the run. A derivation names its rule in its first record (`docs/format.md`).
 
 Same meaning as in the Standard ML version (`docs/design.md` describes them under their old names):
 `EXPOUND_DECL_SECONDS`, `EXPOUND_TEMP_LIMIT`, `EXPOUND_VERBOSE`, `EXPOUND_OUT`, `EXPOUND_INST_ARGS`,

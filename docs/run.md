@@ -11,6 +11,11 @@ goes on from the derivations: `Semantic/README.md` of Leanabelle.
 | 4. derivations | the expounder, `tools/derivs.py` | `d/derivs/<module>.deriv`, `d/list` |
 | 5. a look at the set | `src/scan.c` | tables of what is in it, and what makes it useless |
 
+The levels are checked by one rule in all steps, chosen with `EXPOUND_MODE` for the expounder and the level solver: `no-universes` for a proof
+that goes to the model without universe axioms, `lean` for Lean's own levels. The scripts here still set the older switches,
+`EXPOUND_STAGES=1` and `MLCHECK_RL_STAGES=1`, which say the same as `no-universes`. If both are set and differ, the program stops. Each
+derivation names its rule (`docs/format.md`).
+
 Nothing after step 5 trusts any of this: a derivation is replayed, and what the theorems say is seen in Isabelle.
 
 ## 1. The export
@@ -70,7 +75,7 @@ This takes the solved file of every module, so a round over all of them.
     ls d/derivs/*.deriv > files; ./scan t files
 
 `t.wrong.tsv` must have its heading only. It lists circular proofs, structures without a constructor, and variables that the kernel checker
-cannot tell apart. `sem_derivs.py` in Leanabelle reads these tables, checks that the set is complete and in order, and writes the sessions.
+cannot tell apart. `sem_derivs.py` in Leanabelle reads these tables, checks that the set is complete, in order and of one rule for the levels, and writes the sessions.
 
 ## Names from before
 
