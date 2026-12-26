@@ -2500,7 +2500,7 @@ static bool appEq(Term *t, Term *s) {
   Spine xs = spine(t), ys = spine(s);
   int lev; bool st = stageHeads(xs, ys, &lev);
   if (!st && stageStruct(xs, ys)) { bool q = stageBase(t, s, xs, ys); srelease(m); return q; }
-  /* a constructor with arguments missing: stageEta's. Its head alone would be given an argument there and come back here, without end */
+  /* a type, constructor or recursor with arguments missing: stageEta's. Its head alone would be given an argument there and come back here, without end */
   if (!st && xs.n == ys.n && xs.h != ys.h && xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x && stage_partial(xs.h->x, xs.n, xs.h->u.ls, ys.h->u.ls)) { srelease(m); return false; }
   bool r = xs.n == ys.n && (st || defeq(xs.h, ys.h));
   for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
@@ -2532,8 +2532,8 @@ static bool etaExp(Term *t, Term *s) {
   }
   return true;
 }
-/* a constructor with some of its last arguments missing, at levels that its value does not depend on: both as functions of the
-   next argument (rule eta twice), compared below the binder, where the constructor's own theorem applies in the end */
+/* a structure's type, constructor or recursor with some of its last arguments missing, at levels that its value does not depend on: both as functions of the
+   next argument (rule eta twice), compared below the binder, where the constant's own theorem applies in the end */
 static bool stageEta(Term *t, Term *s) {
   if (!stagesOn()) return false;
   Term *h = headOf(t), *g = headOf(s);

@@ -293,7 +293,7 @@ int stage_arity(int c) { CDecl *d = info(c); return !d ? 0 : d->stageAr ? d->sta
 /* c at a and b with n arguments, too few for its theorem but enough for equal functions */
 bool stage_partial(int c, int n, LevelList *a, LevelList *b) {
   CDecl *d = stagesOn() ? info(c) : NULL;
-  if (!d || d->kind != C_CTOR || a->n != b->n || n < d->cumPre || n >= d->cumArity) return false;
+  if (!d || (d->kind != C_CTOR && d->kind != C_IND && d->kind != C_REC) || a->n != b->n || n < d->cumPre || n >= d->cumArity) return false;
   for (int i = 0; i < a->n; i++) if (!(i < d->cumN && d->cum[i]) && !lv_eq(a->l[i], b->l[i])) return false;
   return true;
 }
