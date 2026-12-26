@@ -2313,6 +2313,41 @@ static bool stageRecEq(Term *t, Term *s) {
   }
   srelease(m); return r;
 }
+/* False.rec C1 h .. and False.rec C2 h ..: equal, since h proves anything, the equation too (functions out of an empty
+   type, whose results' types have different levels). It needs a type for both sides: C1 h in C2 h or the other way.
+   False.rec is a definition in the model's own part, so stageRecEq does not see it */
+static bool falseRecEq(Term *t, Term *s) {
+  static int nF = -1; if (nF < 0) nF = name_intern("False.rec");
+  if (!stagesOn() || headOf(t)->kind != K_CONST || headOf(t)->x != nF || headOf(s)->kind != K_CONST || headOf(s)->x != nF) return false;
+  if (!lookup(name_intern("Eq"))) return false;
+  size_t m = smark(); Spine xs = spine(t), ys = spine(s);
+  bool r = xs.n == ys.n && xs.n >= 2 && xs.h->u.ls->n == 1;
+  for (int j = 1; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
+  if (r) {
+    Term *h = xs.args[1], *c1 = mkApp(xs.args[0], h), *c2 = mkApp(ys.args[0], h);
+    bool fwd = subtypeT(whnfCore(c1), whnfCore(c2));
+    r = fwd || subtypeT(whnfCore(c2), whnfCore(c1));
+    if (r && derivation_on) {
+      Term *l = mkApps(xs.h, xs.args, 2), *g = mkApp(mkApp(ys.h, ys.args[0]), h), *a = fwd ? l : g, *b = fwd ? g : l;
+      Term *E = mkEq((fwd ? ys : xs).h->u.ls->l[0], fwd ? c2 : c1, a, b), *x = mkVar(freshId(), tyOf(h), NULL), *y = mkVar(freshId(), E, NULL);
+      Level *z = lv_zero;
+      Term *p = mkApp(mkLam(y, y), mkApp(mkApp(mkConst(nF, ll_intern(&z, 1)), mkLam(x, E)), h));
+      int q = tyFact(p), nums[1] = { 0 };
+      derivation_eq("thmEq", a, b, &q, 1, &p, 1, nums, 1);
+      Term *s2 = mkApps(ys.h, ys.args, 2);
+      if (g != s2) {
+        IVec P = {0}; iv_push(&P, derivation_refl(ys.h)); iv_push(&P, derivation_get(ys.args[0], ys.args[0])); iv_push(&P, derivation_get(h, ys.args[1]));
+        okP("congApp", g, s2, &P); derivation_via(l, s2, l, g);
+      }
+      if (xs.n > 2) {
+        IVec Q = {0}; iv_push(&Q, derivation_get(l, s2));
+        for (int j = 2; j < xs.n; j++) iv_push(&Q, derivation_get(xs.args[j], ys.args[j]));
+        okP("congApp", t, s, &Q);
+      }
+    }
+  }
+  srelease(m); return r;
+}
 static bool sameHeadArgs(Term *t, Term *s) {
   size_t m = smark();
   Spine xs = spine(t), ys = spine(s);
@@ -2359,6 +2394,7 @@ static bool lazyDelta(Term *t, Term *s) {
   if (hs < ht) return stepL(t, s) || (stagesOn() && stageUnder(t, s, false));
   bool af = argsFirst(ht, t, s);
   if (af && sameHeadArgs(t, s)) return true;
+  if (falseRecEq(t, s)) return true;
   if (stepBoth(t, s)) return true;
   if (!stagesOn()) return false;
   /* stages: two constants of the same height, unfolded together, and their bodies differ. The body of an abbreviation
@@ -2464,6 +2500,8 @@ static bool appEq(Term *t, Term *s) {
   Spine xs = spine(t), ys = spine(s);
   int lev; bool st = stageHeads(xs, ys, &lev);
   if (!st && stageStruct(xs, ys)) { bool q = stageBase(t, s, xs, ys); srelease(m); return q; }
+  /* a constructor with arguments missing: stageEta's. Its head alone would be given an argument there and come back here, without end */
+  if (!st && xs.n == ys.n && xs.h != ys.h && xs.h->kind == K_CONST && ys.h->kind == K_CONST && xs.h->x == ys.h->x && stage_partial(xs.h->x, xs.n, xs.h->u.ls, ys.h->u.ls)) { srelease(m); return false; }
   bool r = xs.n == ys.n && (st || defeq(xs.h, ys.h));
   for (int j = 0; r && j < xs.n; j++) r = defeq(xs.args[j], ys.args[j]);
   if (r && st) r = stageEqual(lev, t, s, xs, ys);
