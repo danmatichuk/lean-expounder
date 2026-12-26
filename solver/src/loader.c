@@ -1425,7 +1425,7 @@ static void rl_close(void) {
   bool indFor = !named && !poly && nrlAdded > 1 && inList(getenv("MLCHECK_RL_POLYIND"), rlFirst, false);
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
-  int bad = 0; bool certBad = false;
+  int bad = 0; bool certBad = false, stmtFreed = false;
   bool storeTry = polyAny() && thmFor;
  seedAgain:
   if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
@@ -1496,7 +1496,7 @@ static void rl_close(void) {
     if (!bad2) { rlProofBad++; printf("    %s: PROOF-HEIGHTS %d constraints fail (the statement is solved alone):%s\n", rlFirst, bad, rep.s ? rep.s : ""); fflush(stdout); bad = 0; certBad = true;
       /* MLCHECK_RL_STMTFREE=1: the statement gets free levels of its own, so that what uses it is not held to the ones it
          would have without any. The proof is still counted as failing, and is to be proved at these levels */
-      if (thmFor && getenv("MLCHECK_RL_STMTFREE")) { str_free(&rep2); str_free(&rep); str_init(&rep); storeTry = polyAny(); goto seedAgain; } }
+      if (thmFor && !stmtFreed && getenv("MLCHECK_RL_STMTFREE")) { stmtFreed = true; str_free(&rep2); str_free(&rep); str_init(&rep); storeTry = polyAny(); goto seedAgain; } }
     else { rlBadUnits++; printf("    %s: HEIGHTS (statement) %d constraints fail:%s\n", rlFirst, bad2, rep2.s ? rep2.s : ""); fflush(stdout); }
     str_free(&rep2);
   }
