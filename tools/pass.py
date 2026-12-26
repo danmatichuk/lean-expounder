@@ -23,7 +23,7 @@ E0 = {k: v for k, v in os.environ.items() if not k.startswith(("EXPOUND_", "MLCH
 S = {"STAGES": "1", "CTOR_STUCK": "0", "CUM_STAGETY": "Cardinal,Ordinal", "CUM_STAGEVAL": "Cardinal,Ordinal", "CUM_NOT": "Cardinal.univ,Ordinal.univ",
      "CUM_SAME": "@" + os.path.abspath(a.same), "NODE_LIMIT": "40000000", "TEMP_LIMIT": "20000000", "STACK_MB": "1500", "THREADS": "1", "STOP_UNREAD": "1",
      "HEAP_MB": str(a.heap), "HEAP_STOP_MB": str(a.heap // 2), "HEAP_GATE_PCT": "85", "NEEDED": O + "/needed.txt", "THREAD_DIR": W}
-if a.strict: S["STRICT"] = "1"; [S.pop(x) for x in ("CUM_STAGETY", "CUM_STAGEVAL", "CUM_NOT", "CUM_SAME")]
+if a.strict: S["STRICT"] = "1"
 if not os.path.exists(a.same): sys.exit("no " + a.same)
 order = [re.sub(r"^trusted ", "", l) for l in rd(a.list)]; names = []; wr(O + "/needed.txt", rd(a.needed))
 def add(ns): names.extend(ns); wr(O + "/needed.txt", dict.fromkeys(rd(a.needed) + names))
