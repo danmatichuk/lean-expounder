@@ -208,3 +208,7 @@ New in the C version:
   differently.
 - The "full GCs for the heap check" count in the statistics is always 0; heap MB means the C arenas.
 - Variable ids are int32 and node ids uint32.
+
+## License
+
+BSD 3-Clause, see [LICENSE](LICENSE).
