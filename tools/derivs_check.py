@@ -1,4 +1,4 @@
-"""derivs_check.py --derivs DIR --list LIST [--scan PROGRAM] [--mode MODE --exe EXPOUNDER] [--jobs J] [--tables PREFIX]
+"""derivs_check.py --derivs DIR --list LIST [--scan PROGRAM] [--mode MODE --exe EXPOUNDER] [--final FILE] [--jobs J] [--tables PREFIX]
 
 Whether the checkers in Isabelle can read a set of derivations: what sem_derivs.py of Leanabelle refuses, from the tables of src/scan.c.
 derivs.py does this at its end; by itself for a set that is there already. DIR/MODULE.deriv; LIST as for derivs.py, in checking order. Checked:
@@ -6,7 +6,8 @@ derivs.py does this at its end; by itself for a set that is there already. DIR/M
 - no step without a reason (the rule "missing"), and none by a rule that the kernel's replay does not have or for a term it has none for;
 - each structure has its constructor, no declaration rests on itself or a later one, no variable can be taken for another (PREFIX.wrong.tsv);
 - no declaration is in two modules, and each constant that a derivation names is declared in its module or an earlier one;
-- all name the same rule for the levels, with --mode that mode's; with --mode zfc, each has its bounds (tools/bounds.c), with the same rule and declarations.
+- all name the same rule for the levels, with --mode that mode's; with --mode zfc, each has its bounds (tools/bounds.c), with the same rule and declarations;
+- with --final, the declarations that the final theories need are there: FILE has their names, a line each, from tools/theory_names.py.
 Exit code 1, and a line for each failure with the module and the declaration, if one of these does not hold."""
 import argparse, concurrent.futures, os, re, subprocess, sys
 
@@ -93,6 +94,13 @@ def bounds(derivs, mods, home, entry):
         if len(names) != len(set(names)) or set(names) != of.get(m, set()): bad.append("%s.bnd: not the declarations of the derivation: %s" % (m, sorted(set(names) ^ of.get(m, set()))[:3]))
     return bad
 
+def final(path, home):
+    """what the final theories need (tools/theory_names.py: a name a line) and the set does not have"""
+    want = [l.strip() for l in open(path, encoding="utf-8-sig") if l.strip()]
+    if not want: return ["%s names nothing" % path]
+    lost = [c for c in want if c not in home]
+    return ["the final theories need %d declarations that the set does not have (are they among the roots?): %s" % (len(lost), ", ".join(lost))] if lost else []
+
 def show(bad, most=40):
     print("\n".join(bad[:most]) + ("\nand %d more" % (len(bad) - most) if len(bad) > most else ""), flush=True)
 
@@ -104,13 +112,13 @@ def program(given, exe=None, x="scan"):
     sys.exit("no program %s: build.sh builds it, --%s names it" % (x, x))
 
 if __name__ == "__main__":
-    A = argparse.ArgumentParser(); [A.add_argument("--" + x, required=x in ("derivs", "list")) for x in "derivs list scan exe mode tables".split()]; A.add_argument("--jobs", type=int, default=2); a = A.parse_args(); a.exe = a.exe and os.path.abspath(a.exe)
+    A = argparse.ArgumentParser(); [A.add_argument("--" + x, required=x in ("derivs", "list")) for x in "derivs list scan exe mode tables final".split()]; A.add_argument("--jobs", type=int, default=2); a = A.parse_args(); a.exe = a.exe and os.path.abspath(a.exe)
     if a.mode and not a.exe: sys.exit("--mode needs --exe")
     sys.stdout.reconfigure(encoding="utf-8")
     mods = [plain(name(l.strip())) for l in open(a.list, encoding="utf-8-sig") if l.strip() and not l.startswith("trusted ")]
     files = ["%s/%s.deriv" % (os.path.abspath(a.derivs).replace("\\", "/"), m) for m in mods]; files = [f for f in files if os.path.exists(f)]
     t = a.tables or os.path.abspath(a.derivs) + ".scan"; x = program(a.scan, a.exe); parts = [files[k::a.jobs] for k in range(a.jobs)]; pre = ["%s%d" % (t, k) for k in range(a.jobs)]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex: list(ex.map(lambda k: scan(x, pre[k], parts[k]), range(a.jobs)))
-    entry = rule(a.exe, a.mode) if a.mode else None; bad, home = together(a.derivs, mods, pre, entry); bad = each(pre) + bad + (bounds(a.derivs, mods, home, entry) if a.mode == "zfc" else [])
+    entry = rule(a.exe, a.mode) if a.mode else None; bad, home = together(a.derivs, mods, pre, entry); bad = each(pre) + bad + (bounds(a.derivs, mods, home, entry) if a.mode == "zfc" else []) + (final(a.final, home) if a.final else [])
     if bad: show(bad); sys.exit("%d problems: the checkers would refuse this set" % len(bad))
-    print("%d modules: complete, in order, each step with its reason" % len(mods))
+    print("%d modules: complete, in order, each step with its reason%s" % (len(mods), "" if a.final else "; not looked at: what the final theories need (--final)"))

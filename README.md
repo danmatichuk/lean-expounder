@@ -88,7 +88,7 @@ them; without one all types are kept. A line `optional <name>` in `EXPOUND_THEOR
 module of their own right before it; the list then has a line for each (`PROOF.ndjson#<new module>`, `PROOF.ndjson#<module>`).
 
 `tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
-levels; `--mode zfc` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, goes on after a stop, and says at the end whether the set is complete (`tools/derivs_check.py`; in mode `zfc` with the bounds of the levels, `tools/bounds.c`).
+levels; `--mode zfc` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, goes on after a stop, and says at the end whether the set is complete (`tools/derivs_check.py`, `--final` with the names that `tools/theory_names.py` takes from the final theories; in mode `zfc` with the bounds of the levels, `tools/bounds.c`).
 `tools/slice.py` cuts what some declarations need out of solved modules, for a quick check of a few.
 
 ### Level files

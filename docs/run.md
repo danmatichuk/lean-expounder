@@ -87,12 +87,22 @@ with merged parameters, for example), it no longer fits, and the level file name
 ## 4. The derivations
 
 `order.list` has a line `proof.ndjson#<module>` for each module, in the round's order (`g1.order`), without the added ones of
-`g1.left.txt`, which the level file does not have. `roots.txt` has the results, a name or `module <name>` a line, and the names that the checkers' own
-code uses without a derivation saying so. `$L` is Leanabelle:
+`g1.left.txt`, which the level file does not have. `$L` is Leanabelle, `$F` the folder of the final theories:
 
     touch g1.left.txt; grep -vxFf g1.left.txt g1.order | sed 's|^|proof.ndjson#|' > order.list
-    { cat results.txt; python $L/Semantic/sem_keep.py --code-names | tr -d '\r' | sed 's/^/optional /'; } > roots.txt
-    python $X/tools/derivs.py --exe $EXPOUNDER --mode zfc --list order.list --levels final.levels.ndjson --theorems roots.txt --same same.txt --out d
+    python $X/tools/theory_names.py --modules proof.modules $F/*.thy $L/Semantic/Bridge/* > final.names
+    { cat results.txt final.names; python $L/Semantic/sem_keep.py --code-names | tr -d '\r' | sed 's/^/optional /'; } > roots.txt
+    python $X/tools/derivs.py --exe $EXPOUNDER --mode zfc --list order.list --levels final.levels.ndjson --theorems roots.txt --final final.names --same same.txt --out d
+
+**The roots.** The derivations have what the roots need and nothing else, so `roots.txt` must name all that anything after them uses:
+
+1. the results: the final theorem in Lean (`results.txt`);
+2. what the final theories in Isabelle use. They do not only read the result: they port constants and theorems of Lean to HOL (`Sem_Port`), and the final theorem does not need all of these. For the proof of GRH they are those of the
+   module `Bridge.GRHPort` and what it rests on, `GRHBridge.nonvanishingElementary` for example; the line `module Bridge.GRHPort` would do as well. `theory_names.py` takes the names from the theories, so there is no list to keep;
+3. what the checkers' own code uses without a derivation saying so (`sem_keep.py --code-names`).
+
+With `--final final.names` the set is not complete if it lacks one of the names of 2, and they are listed. Without it `derivs.py` says that this was not looked at.
+`theory_names.py` ends with exit code 1 if the theories ask for something that the export does not have. A name that is only in an explanation in the theories, in `\<open>..\<close>`, counts too.
 
 - `--mode` is that of the levels, `zfc` for the model in plain HOL. Without it, and without `EXPOUND_MODE`, it is `no-universes`, and a level file for another rule is refused.
 - `optional <name>` is for a name that need not be there. A proof without cardinals, or a part of one, does not have all that the checkers' code can use;
@@ -101,6 +111,7 @@ code uses without a derivation saying so. `$L` is Leanabelle:
   module of their own. For a level file of steps 2 and 3
   `--split Mathlib.SetTheory.Cardinal.Defs.Quot=Mathlib.SetTheory.Cardinal.Defs:Cardinal.isEquivalent._trans`.
 - `--parts`, `--jobs`, `--heap`, `--stop`: how many parts, how many at once, and the megabytes for each. The same command again goes on after a stop.
+  The whole proof of GRH (4,439 modules, 157,720 declarations) took 32 minutes and up to 12.3 GB with `--parts 10 --jobs 2 --heap 11000 --stop 7000`, the bounds and the checks of step 5 included.
 
 Only what the roots need is read. (`--needed LIST` takes a finished list of names instead, as it is. Types that it does not name are left out then, with their constructors and
 recursors.)
@@ -122,7 +133,7 @@ It goes through the derivations until the bounds no longer change, three times a
 
 `derivs.py` has done this for its own set. For one that comes from elsewhere:
 
-    python $X/tools/derivs_check.py --derivs d/derivs --list d/list --mode zfc --exe $EXPOUNDER
+    python $X/tools/derivs_check.py --derivs d/derivs --list d/list --mode zfc --exe $EXPOUNDER --final final.names
 
 It ends with `complete`, or names what is wrong, with exit code 1. The tables it looks at are those of `src/scan.c`. `sem_keep.py` and `sem_derivs.py` of Leanabelle want them as files, and then
 check the set themselves and write the sessions:

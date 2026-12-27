@@ -1,4 +1,4 @@
-"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT] [--scan PROGRAM] [--bounds PROGRAM]
+"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT] [--final FILE] [--scan PROGRAM] [--bounds PROGRAM]
 
 The derivations of a whole proof, in parts, with the settings of the merged proof's.
 --mode: what the levels are for, lean, no-universes or zfc (EXPOUND_MODE; no-universes without either). The level file must be of its rule; one
@@ -14,14 +14,15 @@ DIR/derivs/MODULE.deriv for every module (X for a module X.impl, which the solve
 complete are not made again: start the same command again after a stop.
 A set is called complete, with exit code 0, only if the checkers can read it: nothing failed that is needed (with --needed, nothing of that
 list), and derivs_check.py finds nothing wrong, which looks at each run's derivations when it ends and at all of them at the end. Else the
-declarations are named and the exit code is 1. A line in a log that is not one of those known to be harmless (HARMLESS below, docs/run.md) counts as wrong.
+declarations are named and the exit code is 1. --final: a list of names
+that the set must have, those that the final theories in Isabelle use (tools/theory_names.py). A line in a log that is not one of those known to be harmless (HARMLESS below, docs/run.md) counts as wrong.
 In mode zfc the bounds of the levels are written too, DIR/derivs/MODULE.bnd, which the checkers of the model in plain HOL read (tools/bounds.c); a
 file bounds.extra that they need there is taken. --scan, --bounds: these programs, else those beside the expounder."""
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import derivs_check as check
 A = argparse.ArgumentParser()
 for x in "exe list out".split(): A.add_argument("--" + x, required=True)
-for x in "mode levels theorems needed facts scan bounds".split(): A.add_argument("--" + x)
+for x in "mode levels theorems needed facts scan bounds final".split(): A.add_argument("--" + x)
 A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
 A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--most", type=int, default=24000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args(); a.exe = os.path.abspath(a.exe)
 SCAN = check.program(a.scan, a.exe); BOUNDS = check.program(a.bounds, a.exe, "bounds"); sys.stdout.reconfigure(encoding="utf-8")
@@ -30,7 +31,7 @@ MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
 if a.mode and os.environ.get("EXPOUND_MODE") not in (None, "", a.mode): sys.exit("--mode %s, and EXPOUND_MODE=%s" % (a.mode, os.environ["EXPOUND_MODE"]))
 if MODE not in ("lean", "no-universes", "zfc"): sys.exit("no such mode: " + MODE)
 ab = lambda p: os.path.abspath(p).replace("\\", "/"); O = ab(a.out); W = O + "/work"; os.makedirs(W, exist_ok=True); os.makedirs(O + "/derivs", exist_ok=True)
-for f in (a.same, a.levels, a.theorems, a.needed, a.facts):
+for f in (a.same, a.levels, a.theorems, a.needed, a.facts, a.final):
     if f and not os.path.exists(f): sys.exit("no " + f)
 if a.levels and MODE != a.mode and not os.environ.get("EXPOUND_MODE"):
     with open(a.levels, encoding="utf-8") as i:
@@ -159,10 +160,11 @@ if MODE == "zfc" and not bad:
     p = subprocess.run([BOUNDS, O + "/derivs"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT); out = p.stdout.decode("utf-8", "replace"); open(W + "/bounds.log", "w", encoding="utf-8").write(out)
     if p.returncode: bad += ["bounds: " + l.strip() for l in out.splitlines()] or ["bounds: exit %d" % p.returncode]
     else: print("bounds of the levels: " + out.splitlines()[0]); bad += check.bounds(O + "/derivs", mods, home, check.rule(a.exe, MODE))
+if a.final: bad += check.final(a.final, home)
 need = {l.rstrip("\r\n") for l in open(a.needed, encoding="utf-8")} if a.needed else None
 lost = [l.rstrip("\n").split("\t") for k, l in fail.items() if need is None or k[1] in need]
 if need is not None and len(fail) > len(lost): print("%d of the failures are not in %s" % (len(fail) - len(lost), a.needed))
 if lost: print("no derivation, and needed:"); check.show(["%s: %s: %s" % (r[1], r[2], (r[4] if len(r) > 4 else "") or "stopped at a limit") for r in lost])
 if bad: print("the checkers would refuse this set:"); check.show(bad)
 if lost or bad: sys.exit("not complete: %d needed declarations without a derivation, %d problems" % (len(lost), len(bad)))
-print("complete: every step has its reason, every constant is declared before its use")
+print("complete: every step has its reason, every constant is declared before its use" + ("" if a.final or MODE == "lean" else "\nnot looked at: whether the final theories in Isabelle have what they need (--final, docs/run.md)"))
