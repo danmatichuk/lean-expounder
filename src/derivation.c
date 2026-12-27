@@ -335,6 +335,9 @@ int derivation_miss(const char *rule, Term *a, Term *b) {
 
 bool derivation_find(Term *a, Term *b, int *res) {
   if (a == b) { *res = derivation_refl(a); return true; }
+#ifdef TEST_NO_REASON   /* tests/missing.sh: no fact is found for the constant noReason */
+  for (int k = 0; k < 2; k++) { Term *h = k ? b : a; while (h->kind == K_APP) h = h->u.c.a; if (h->kind == K_CONST && strcmp(name_str(h->x), "noReason") == 0) return false; }
+#endif
   uint64_t v;
   if (im_find(&eqF, key(a, b), &v)) { *res = (int)v; return true; }
   if (im_find(&eqF, key(b, a), &v)) { *res = derivation_sym((int)v); return true; }
@@ -771,7 +774,7 @@ static void ownNote(const Rec *r) {
 
 /* facts without a reason written into a derivation, which the replay will reject: by this
    thread, and by all */
-static TLS long missingWritten = 0;
+static TLS long missingWritten = 0; static TLS int lastMissing = 0;
 long g_missingWritten = 0;
 
 /* Before a declaration is written: the facts without a reason that its roots rest on, each given
@@ -823,6 +826,18 @@ static void repair(const int *roots, int nroots) {
   }
 }
 
+/* A step without a reason, which no checker reads: the declaration fails, before anything of it is written */
+static void refuseMissing(int i, int n) {
+  Fact *f = fact(i); char *x = term_str(5, f->lhs), *y = term_str(5, f->rhs); Str b; str_init(&b);
+  str_addf(&b, "no reason: the derivation has %d steps without one: %s %s %s", n, x, f->kind == F_TY ? ":" : "==", y); free(x); free(y);
+  raise_type(b.s);
+}
+static void checkMissing(const int *roots, int nroots) {
+  if (missing == 0) return;
+  IVec miss = {0}; bool hit = false; restsOn(roots, nroots, -1, &hit, &miss);
+  if (miss.n > 0) refuseMissing(miss.v[0], miss.n);
+}
+
 /* What a fact rests on must come before the declaration that uses it, or its proof could be a circle that no step shows. The rules that rest
    on theorems: nat, whose theorems the fact does not name (natops.h); eqn and thmEq, whose theorem is with it; const, any constant. The other
    rules (proof irrelevance, eta, the unit, Quot, iota of the types that the model has, literals) are the model's own: they rest on no theorem
@@ -872,7 +887,7 @@ static void writeFact(int i0) {
       term(f->lhs); f = fact(i); term(f->rhs); f = fact(i);
       for (int k = 0; k < f->naux; k++) { term(f->aux[k]); f = fact(i); }
       written++; noteNeed(i);
-      if (f->rule == R_MISSING) { missingWritten++; ATOMIC_ADD(g_missingWritten, 1); }
+      if (f->rule == R_MISSING) { missingWritten++; lastMissing = i; ATOMIC_ADD(g_missingWritten, 1); }
       if (!writing()) { writtenF[i] = W->rawIds ? fnum(i) : ++W->fCount; continue; }
       {
         Rec r; memset(&r, 0, sizeof r);
@@ -914,9 +929,13 @@ void derivation_decl(const char *name, const char *kind, const int *lps, int nlp
   if (!derivation_on) return;
   long miss0 = missingWritten;
   repair(roots, nroots);
+  checkMissing(roots, nroots);
   for (int k = 0; k < nroots; k++) writeFact(roots[k]);
   { CDecl *own = lookup(name_intern(name)); checkOrder(own && own->seq > 0 ? own->seq : declSeqNext(), roots, nroots); }
-  if (missingWritten > miss0) { printf("    [derivation] %s: %ld facts MISSING in its derivation\n", name, missingWritten - miss0); fflush(stdout); }
+  if (missingWritten > miss0) {   /* made while its terms were written */
+    printf("    [derivation] %s: %ld facts MISSING in its derivation\n", name, missingWritten - miss0); fflush(stdout);
+    refuseMissing(lastMissing, (int)(missingWritten - miss0));
+  }
   term(ty); if (value) term(value);
   Str b; str_init(&b);
   str_add(&b, "(d "); sqstr(&b, name); str_addf(&b, " %s (", kind);
@@ -1058,7 +1077,9 @@ static void forgetFacts(void) {
   extern void tc_inferForget(void); tc_inferForget();
   im_clear(&pathM); npathE = 0;
 }
-/* a declaration refused as circular is checked once more with no fact from before it: one of them can rest on a later theorem */
+/* a declaration refused when its derivation is written, as circular or for a step without a reason, is checked once more with no fact
+   from before it: one of them can rest on a later theorem, or be the one that no reason was found for */
+bool derivation_refused(const char *msg) { return strncmp(msg, "circular: ", 10) == 0 || strncmp(msg, "no reason: ", 11) == 0; }
 void derivation_forgetFacts(void) { forgetFacts(); }
 static void deferDrop(void); static bool defOn = false;
 void derivation_switch(const char *path) {

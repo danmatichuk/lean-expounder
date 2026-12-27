@@ -316,6 +316,7 @@ void derivation_partWait(void);   /* the derivations closed so far partitioned (
 void derivation_switch(const char *path);
 bool derivation_isDone(const char *name);
 void derivation_forgetFacts(void);
+bool derivation_refused(const char *msg);
 extern long derivation_skipped;
 int derivation_refl(Term *t);
 int derivation_sym(int i);

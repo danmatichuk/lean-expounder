@@ -1399,7 +1399,7 @@ static void run(File *f, const char *modName, DeclCtx *c, const int64_t *idxs, i
   if (out == O_QUEUED) { stage_setSelf(-1); g_has_deadline = false; return; }
   if (out == O_FAILED) {
     char *m = xstrdup(g_exmsg ? g_exmsg : "");
-    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
+    if (derivation_refused(m)) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     g_deadline = now_sec() + cfg.declTime; cfg.declNodes = 0; tc_declReset();
     OutKind o2 = attempt(c, idxs, nidx);
@@ -1652,7 +1652,7 @@ static void runProofsSync(File *f) {
     if (j->out != O_FAILED) continue;
     /* checked again, as run does, the caches dropped */
     char *m = j->msg ? xstrdup(j->msg) : xstrdup("");
-    if (strncmp(m, "circular: ", 10) == 0) derivation_forgetFacts();
+    if (derivation_refused(m)) derivation_forgetFacts();
     clearEnvCaches(); clearTemp(); clearCaches(); forgetTemp(f);
     proofCheck(f, j);
     if (j->fatal) { if (fatalK < 0) fatalK = k; free(m); continue; }
@@ -1853,7 +1853,8 @@ static void proofsBefore(File *f, Sx *x) {
 }
 
 /* EXPOUND_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
-   listed are left out (the cone of a theorem by declaration); inductive types are all kept */
+   listed are left out (the cone of a theorem by declaration); inductive types are all kept that can be
+   declared with all their constructors (notWhole) */
 static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
 static bool onlyListed(const char *name) { int id = name_intern(name); return id < capOnly && onlySet[id]; }
 bool onlyWanted(const char *kind, const char *name) {
@@ -2120,6 +2121,61 @@ static void hashRest(File *f, const char *modName, Sx **decls, int n) {
   levelsModuleEnd(decls, n);
 }
 
+/* With EXPOUND_NEEDED, inductive types that the list does not name, of which a constructor is not in the module or names (its type
+   does) what nothing declares, as the list does not have it either: a derivation would have a type without its constructor. The type
+   with its constructors and recursors is left out: gone[q] for each of these items. The types of a block stay or go together; a type
+   that another one needs and that goes takes that one with it */
+static const char *baseOf(const char *rec) {   /* T of T.rec and T.rec_1 */
+  const char *p = NULL; for (const char *q = rec; (q = strstr(q, ".rec")) != NULL; q++) if (q[4] == 0 || q[4] == '_') p = q;
+  if (!p) return rec;
+  char *r = malloc_m((size_t)(p - rec) + 1); memcpy(r, rec, (size_t)(p - rec)); r[p - rec] = 0; return r;
+}
+static bool *notWhole(File *f, Sx **decls, int n) {
+  bool *gone = xcalloc(n ? n : 1, sizeof(bool)); onlyNamed("");
+  if (!onlySet || hashing()) return gone;
+  int *grp = xmalloc((n ? n : 1) * sizeof(int)), ng = 0; bool prev = false; IMap at, gOf; im_init(&at, 1024); im_init(&gOf, 256);
+#define NM(q) sx_str(decls[q]->l[1])
+#define KIND(q, k) (decls[q]->n >= 2 && isA(decls[q]->l[0], k))
+  for (int q = 0; q < n; q++) {
+    grp[q] = -1; if (decls[q]->n < 2 || isA(decls[q]->l[0], "refused")) { prev = false; continue; }
+    im_update(&at, (uint64_t)name_intern(NM(q)), (uint64_t)q);
+    if (KIND(q, "ind") && decls[q]->n == 8) { if (!prev) ng++; prev = true; grp[q] = ng - 1; im_update(&gOf, (uint64_t)name_intern(NM(q)), (uint64_t)grp[q]); } else prev = false;
+  }
+  bool *stay = xcalloc(ng ? ng : 1, sizeof(bool)), *out = xcalloc(ng ? ng : 1, sizeof(bool));
+  for (int q = 0; q < n; q++) {
+    uint64_t g; const char *of = KIND(q, "ctor") && decls[q]->n == 7 ? sx_str(decls[q]->l[4]) : KIND(q, "rec") ? baseOf(NM(q)) : NULL;
+    if (of && im_find(&gOf, (uint64_t)name_intern(of), &g)) grp[q] = (int)g;
+    if (grp[q] >= 0 && onlyListed(NM(q))) stay[grp[q]] = true;
+  }
+  for (bool some = true; some; ) {
+    some = false;
+    for (int q = 0; q < n; q++) {
+      int g = grp[q]; if (g < 0 || stay[g] || out[g] || KIND(q, "rec")) continue;
+      int lack = -1; uint64_t v;
+#define THERE(c) (lookup(c) || (im_find(&at, (uint64_t)(c), &v) && (grp[v] >= 0 ? !out[grp[v]] : KIND(v, "quot") || onlyListed(name_str(c)))))
+      if (KIND(q, "ind")) for (int k = 0; k < decls[q]->l[6]->n && lack < 0; k++) { int c = name_intern(sx_str(decls[q]->l[6]->l[k])); if (!THERE(c)) lack = c; }
+      IMap seen; im_init(&seen, 64); int cap = 64, m = 0, *st = xmalloc(cap * sizeof(int)); if (decls[q]->l[3]->k == SX_I) st[m++] = (int)decls[q]->l[3]->i;
+      while (m > 0 && lack < 0) {
+        int i = st[--m]; if (im_find(&seen, (uint64_t)i, NULL)) continue;
+        im_insert(&seen, (uint64_t)i, 1); Expr *e = exprAt(f, i);
+        if ((e->r == RC || e->r == RJ) && !THERE(e->a)) lack = e->a;
+        if (m + 3 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
+        if (e->r == RA || e->r == RL || e->r == RP) { st[m++] = e->a; st[m++] = e->b; }
+        else if (e->r == RLET) { st[m++] = e->a; st[m++] = e->b; st[m++] = e->c; }
+        else if (e->r == RJ) st[m++] = e->c;
+      }
+      free(st); im_free(&seen);
+      if (lack < 0) continue;
+      out[g] = some = true; if (!g_trustModule) printf("    %s: left out, not needed and not whole (no %s)\n", NM(q), name_str(lack));
+    }
+  }
+  for (int q = 0; q < n; q++) gone[q] = grp[q] >= 0 && out[grp[q]];
+#undef THERE
+#undef KIND
+#undef NM
+  free(grp); free(stay); free(out); im_free(&at); im_free(&gOf); return gone;
+}
+
 static int groupCounter = 0;
 static bool initDone = false;
 void load_module(const char *path, const char *modName) {
@@ -2165,7 +2221,7 @@ void load_module(const char *path, const char *modName) {
     /* done: checked or waiting; eager: an equation, or pulled forward for one: what such a
        declaration waits for is checked at once if the module declares it later (definitions,
        theorems, opaques, axioms; not inductive types, which keep their groups) */
-    bool *done = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
+    bool *done = notWhole(f, decls, ndecls);
     bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     IMap posOf; im_init(&posOf, 1024);
     if (g_trustModule && hashing()) { levelsModule(decls, ndecls, modName); if (nd) nd_open(path)->hashed = true; }

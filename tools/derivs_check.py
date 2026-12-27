@@ -1,0 +1,100 @@
+"""derivs_check.py --derivs DIR --list LIST [--scan PROGRAM] [--mode MODE --exe EXPOUNDER] [--jobs J] [--tables PREFIX]
+
+Whether the checkers in Isabelle can read a set of derivations: what sem_derivs.py of Leanabelle refuses, from the tables of src/scan.c.
+derivs.py does this at its end; by itself for a set that is there already. DIR/MODULE.deriv; LIST as for derivs.py, in checking order. Checked:
+- each module has a derivation, the folder no other, and each is whole;
+- no step without a reason (the rule "missing");
+- each structure has its constructor, no declaration rests on itself or a later one, no variable can be taken for another (PREFIX.wrong.tsv);
+- no declaration is in two modules, and each constant that a derivation names is declared in its module or an earlier one;
+- all name the same rule for the levels, with --mode that mode's.
+Exit code 1, and a line for each failure with the module and the declaration, if one of these does not hold."""
+import argparse, concurrent.futures, os, re, subprocess, sys
+
+name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"\.sexp$", "", os.path.basename(p))   # as the expounder names the derivation
+plain = lambda m: re.sub(r"\.impl$", "", m)
+KINDS = ("mod", "decl", "wrong", "gap", "const")
+
+def scan(program, prefix, files):
+    """the tables PREFIX.KIND.tsv for these derivations; what the program says against them"""
+    with open(prefix + ".files", "w", encoding="utf-8", newline="\n") as o: o.writelines(f + "\n" for f in files)
+    e = {k: v for k, v in os.environ.items() if k not in ("CONSTS", "NOPROOFVALUE", "DERIVATIONS_ONLY")}
+    ps = [subprocess.Popen([program, prefix, prefix + ".files"], env=x, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for x in (e, {**e, "CONSTS": "1"})]
+    errs = [p.communicate()[1].decode("utf-8", "replace") for p in ps]
+    if any(p.returncode for p in ps): sys.exit("%s: exit %s\n%s" % (program, [p.returncode for p in ps], "".join(errs)[:2000]))
+
+def rows(prefixes, kind):
+    for p in prefixes:
+        with open("%s.%s.tsv" % (p, kind), encoding="utf-8", errors="replace") as i:
+            for l in i:
+                r = l.rstrip("\n").split("\t")
+                if r[0] != "module": yield r
+
+def each(prefixes, only=None):
+    """what is wrong with single derivations"""
+    bad, gap = [], {}
+    for r in rows(prefixes, "gap"):
+        if r[1] == "missing": gap.setdefault(plain(r[0]), []).append("fact %s, of %s" % (r[2], r[4] or "?"))
+    for r in rows(prefixes, "mod"):
+        if len(r) < 13: bad.append("%s: %s" % (r[0], r[-1]))
+        elif int(r[10]): bad.append("%s: %s steps without a reason (%s)" % (r[0], r[10], "; ".join(gap.get(plain(r[0]), [])[:3])))
+    return bad + ["%s: %s: %s" % tuple(r[:3]) for r in rows(prefixes, "wrong")]
+
+def rule(exe, mode):
+    """the entry that derivations of the mode have, as the table says it"""
+    for l in subprocess.run([exe, "--modes"], stdout=subprocess.PIPE).stdout.decode().splitlines():
+        r = l.split()
+        if len(r) == 3 and r[0] == mode: return "%s %s" % (r[1], r[2])
+    sys.exit("%s --modes does not know %s" % (exe, mode))
+
+def together(derivs, mods, prefixes, entry=None):
+    """what is wrong with the set as a whole; the names it declares"""
+    bad, place = [], {m: i for i, m in enumerate(mods)}
+    if len(place) != len(mods): bad.append("a module is twice in the list")
+    there = {f[:-6] for f in os.listdir(derivs) if f.endswith(".deriv")}
+    bad += ["%s: no derivation" % m for m in mods if m not in there] + ["%s: a derivation that is not in the list" % m for m in sorted(there - set(mods))]
+    scanned, rules = set(), {}
+    for r in rows(prefixes, "mod"):
+        m = plain(r[0]); scanned.add(m)
+        if len(r) >= 13:
+            rules.setdefault(r[12], []).append(m)
+            if m in there and os.path.getsize("%s/%s.deriv" % (derivs, m)) != int(r[1]): bad.append("%s: the derivation has another size than when it was scanned" % m)
+    bad += ["%s: not scanned" % m for m in mods if m in there and m not in scanned]
+    if entry is not None: bad += ["%s and %d more: the rule for the levels is %s, not %s" % (v[0], len(v) - 1, k, entry) for k, v in rules.items() if k != entry]
+    elif len(rules) > 1: bad.append("more than one rule for the levels: " + "; ".join("%s (%d modules, %s)" % (k, len(v), v[0]) for k, v in rules.items()))
+    home = {}
+    for r in rows(prefixes, "decl"):
+        m, c = plain(r[0]), re.sub(r"\\(.)", r"\1", r[1])
+        if c in home: bad.append("%s: declared in %s and in %s" % (c, home[c], m))
+        home[c] = m
+    last, seen, named = None, set(), False
+    for r in rows(prefixes, "const"):
+        m, c = plain(r[0]), r[1]
+        if m != last: last, seen = m, set()
+        if c in seen: continue
+        seen.add(c); named = True; h = home.get(c)
+        if h is None: bad.append("%s: names %s, which no module declares" % (m, c))
+        elif place.get(h, -1) > place.get(m, len(mods)): bad.append("%s: names %s of the later module %s" % (m, c, h))
+    if home and not named: bad.append("no constants in the scan's tables")
+    return bad, home
+
+def show(bad, most=40):
+    print("\n".join(bad[:most]) + ("\nand %d more" % (len(bad) - most) if len(bad) > most else ""), flush=True)
+
+def program(given, exe=None):
+    """scan, which build.sh puts beside the expounder"""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    for p in [given] if given else ([os.path.join(os.path.dirname(os.path.abspath(exe)), "scan.exe")] if exe else []) + [os.path.join(here, "scan.exe"), os.path.join(here, "scan")]:
+        if os.path.exists(p): return os.path.abspath(p)
+    sys.exit("no program scan (src/scan.c, build.sh builds it): --scan names it")
+
+if __name__ == "__main__":
+    A = argparse.ArgumentParser(); [A.add_argument("--" + x, required=x in ("derivs", "list")) for x in "derivs list scan exe mode tables".split()]; A.add_argument("--jobs", type=int, default=2); a = A.parse_args()
+    if a.mode and not a.exe: sys.exit("--mode needs --exe")
+    sys.stdout.reconfigure(encoding="utf-8")
+    mods = [plain(name(l.strip())) for l in open(a.list, encoding="utf-8-sig") if l.strip() and not l.startswith("trusted ")]
+    files = ["%s/%s.deriv" % (os.path.abspath(a.derivs).replace("\\", "/"), m) for m in mods]; files = [f for f in files if os.path.exists(f)]
+    t = a.tables or os.path.abspath(a.derivs) + ".scan"; x = program(a.scan, a.exe); parts = [files[k::a.jobs] for k in range(a.jobs)]; pre = ["%s%d" % (t, k) for k in range(a.jobs)]
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex: list(ex.map(lambda k: scan(x, pre[k], parts[k]), range(a.jobs)))
+    bad = each(pre) + together(a.derivs, mods, pre, rule(a.exe, a.mode) if a.mode else None)[0]
+    if bad: show(bad); sys.exit("%d problems: the checkers would refuse this set" % len(bad))
+    print("%d modules: complete, in order, each step with its reason" % len(mods))

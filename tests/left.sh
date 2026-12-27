@@ -79,7 +79,7 @@ grep -q 'named as left out' n.log || fail "another reason" n.log
 printf 'trusted x.ndjson#A\nx.ndjson#B\n' > two.list; EXPOUND_NEEDED=need.txt "$exe" two.list > two.log || fail "the second module" two.log; grep -q '^A: 3 decls' two.log || fail "a trusted module: elim was read" two.log
 echo "a trusted module: only what is needed"
 # derivs.py in two runs, the second of which reads A again: S.rec, needed and left out, is one failure
-printf 'x.ndjson#A\nx.ndjson#B\n' > d.list; : > same.txt; "$py" "$here/../tools/derivs.py" --exe "$exe" --list d.list --levels few.levels.ndjson --needed more.txt --same same.txt --mode lean --parts 2 --jobs 1 --heap 500 --stop 400 --out d > d.log 2>&1 || fail derivs.py d.log
-[ "$(cut -f1-3 d/failures.tsv)" = "$(printf 'F\tA\tS.rec')" ] && grep -q '; 1 fail, 0 timeouts' d.log && [ $(ls d/work/*.tsv | wc -l) = 2 ] || fail "derivs.py: failures" d.log
+printf 'x.ndjson#A\nx.ndjson#B\n' > d.list; : > same.txt; "$py" "$here/../tools/derivs.py" --exe "$exe" --list d.list --levels few.levels.ndjson --needed more.txt --same same.txt --mode lean --parts 2 --jobs 1 --heap 500 --stop 400 --out d > d.log 2>&1 && fail "derivs.py: S.rec is needed" d.log; grep -q "^A: S.rec: the level file has no levels for it" d.log || fail "derivs.py: S.rec is not named" d.log
+[ "$(cut -f1-3 d/failures.tsv)" = "$(printf 'F\tA\tS.rec')" ] && grep -q '; 1 fail, 0 timeouts' d.log && [ $(ls d/work/p?.0.tsv | wc -l) = 2 ] || fail "derivs.py: failures" d.log
 grep -q 'S.rec' d/work/p2.0.tsv || fail "the second run does not read A again: this tests nothing" d.log
 echo "derivs.py: a failure that two runs meet counts once"; echo ok

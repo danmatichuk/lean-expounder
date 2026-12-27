@@ -1,4 +1,4 @@
-"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT]
+"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT] [--scan PROGRAM]
 
 The derivations of a whole proof, in parts, with the settings of the merged proof's.
 --mode: what the levels are for, lean, no-universes or zfc (EXPOUND_MODE; no-universes without either). The level file must be of its rule; one
@@ -11,13 +11,18 @@ LIST: PROOF.ndjson#MODULE (with --levels PROOF.levels.ndjson) or MODULE.sexp, on
 time. A run takes the modules before its own as they are. When its heap is past --stop MB it ends before the next module and is followed by another.
 A module where a declaration reached the heap limit starts a new run; if it did already, it gets more, up to --most MB.
 DIR/derivs/MODULE.deriv for every module (X for a module X.impl, which the solver's input can add; X and X.impl together are refused), and sources.sha256; DIR/work: lists, logs. DIR/failures.tsv: what failed. Runs that are
-complete are not made again: start the same command again after a stop."""
+complete are not made again: start the same command again after a stop.
+A set is called complete, with exit code 0, only if the checkers can read it: nothing failed that is needed (with --needed, nothing of that
+list), and derivs_check.py finds nothing wrong, which looks at each run's derivations when it ends and at all of them at the end. Else the
+declarations are named and the exit code is 1. --scan: the program of src/scan.c, else the one beside the expounder."""
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import derivs_check as check
 A = argparse.ArgumentParser()
 for x in "exe list out".split(): A.add_argument("--" + x, required=True)
-for x in "mode levels theorems needed facts".split(): A.add_argument("--" + x)
+for x in "mode levels theorems needed facts scan".split(): A.add_argument("--" + x)
 A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
 A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--most", type=int, default=24000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args()
+SCAN = check.program(a.scan, a.exe); sys.stdout.reconfigure(encoding="utf-8")
 if a.theorems and a.needed: sys.exit("--theorems or --needed, not both")
 MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
 if a.mode and os.environ.get("EXPOUND_MODE") not in (None, "", a.mode): sys.exit("--mode %s, and EXPOUND_MODE=%s" % (a.mode, os.environ["EXPOUND_MODE"]))
@@ -37,8 +42,7 @@ if a.split:
     if len(at) != 1: sys.exit("--split: the list has no line #" + old)
     order.insert(at[0], order[at[0]][:-len(old)] + new)
 open(O + "/list", "w", encoding="utf-8", newline="\n").writelines(l + "\n" for l in order)
-name = lambda p: p.rsplit("#", 1)[1] if "#" in os.path.basename(p) else re.sub(r"\.sexp$", "", os.path.basename(p))   # as the expounder names the derivation
-plain = lambda m: re.sub(r"\.impl$", "", m); raw = [name(p) for p in order]; mods = [plain(m) for m in raw]
+name, plain = check.name, check.plain; raw = [name(p) for p in order]; mods = [plain(m) for m in raw]
 if len(set(mods)) != len(mods): sys.exit("a module is twice in the list")
 S = {"MODE": MODE, "CUM_SAME": "@" + ab(a.same), "DERIVATION_FORGET": "1", "DERIVATION_INFER": "1", "LAZY_TY": "1", "STACK_MB": "1500", "NODE_LIMIT": "40000000",
      "TEMP_LIMIT": "20000000", "DECL_SECONDS": str(a.seconds), "THREADS": "1", "OVERLAP": "0", "HEAP_MB": str(a.heap), "HEAP_STOP_MB": str(a.stop),
@@ -100,12 +104,15 @@ def part(k):
                 open(f + ".tsv", "w", encoding="utf-8", newline="\n").writelines(ls)
             lack = [x for x in raw[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
             if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
+            check.scan(SCAN, f, [d + "/" + x + ".deriv" for x in raw[at:nxt]]); wrong = check.each([f])
+            if wrong: stop.set(); say("part %d stopped: the checkers would refuse this" % (k + 1)); check.show(wrong); return
             open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))
         at = int(open(f + ".done").read()); j += 1; heap = a.heap
 with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex: list(ex.map(part, range(len(cuts) - 1)))
 if stop.is_set(): sys.exit("not complete")
+done = sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done"))
 fail = {}; tot = [0, 0]; src = None      # a part reads modules of the earlier ones again: a failure counts once
-for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
+for f in done:
     f = W + "/" + f
     for l in open(f + ".tsv", encoding="utf-8", errors="replace"):
         if l[:2] in ("F\t", "T\t") and tuple(l.split("\t")[1:3]) not in fail: fail[tuple(l.split("\t")[1:3])] = l; tot["FT".index(l[0])] += 1
@@ -120,4 +127,16 @@ for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
     os.rmdir(f + ".derivs")
 open(O + "/failures.tsv", "w", encoding="utf-8", newline="\n").writelines(fail.values())
 have = sum(os.path.exists("%s/derivs/%s.deriv" % (O, m)) for m in mods); print("%d of %d modules; %d fail, %d timeouts" % (have, len(mods), *tot))
-sys.exit(0 if have == len(mods) else 1)
+# a run of an earlier version has no tables
+for f in done:
+    if not all(os.path.exists("%s/%s.%s.tsv" % (W, f, x)) for x in check.KINDS):
+        own = [plain(name(l.strip())) for l in open(W + "/" + f + ".lst", encoding="utf-8") if not l.startswith("trusted ")]; end = int(open(W + "/" + f + ".done").read())
+        check.scan(SCAN, W + "/" + f, ["%s/derivs/%s.deriv" % (O, m) for m in own if mods.index(m) < end])
+tables = [W + "/" + f for f in done]; bad = check.each(tables); more, home = check.together(O + "/derivs", mods, tables, check.rule(a.exe, MODE)); bad += more
+need = {l.rstrip("\r\n") for l in open(a.needed, encoding="utf-8")} if a.needed else None
+lost = [l.rstrip("\n").split("\t") for k, l in fail.items() if need is None or k[1] in need]
+if need is not None and len(fail) > len(lost): print("%d of the failures are not in %s" % (len(fail) - len(lost), a.needed))
+if lost: print("no derivation, and needed:"); check.show(["%s: %s: %s" % (r[1], r[2], (r[4] if len(r) > 4 else "") or "stopped at a limit") for r in lost])
+if bad: print("the checkers would refuse this set:"); check.show(bad)
+if lost or bad: sys.exit("not complete: %d needed declarations without a derivation, %d problems" % (len(lost), len(bad)))
+print("complete: every step has its reason, every constant is declared before its use")
