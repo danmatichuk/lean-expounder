@@ -17,4 +17,4 @@ if [ -n "$PASS" ]; then EXPOUND_MODE=$MODE $PASS "$L" "$B.pass.list" || { echo "
 sed 's/\r$//; /^$/d; s/^trusted //; s/^/trusted /' "$L" > $B.levels.list
 export EXPOUND_MODE=$MODE; [ $MODE = lean ] || export EXPOUND_STAGE_NEED=$B.stage_need EXPOUND_CUM_SAME=@${SAME:-same.txt}
 EXPOUND_IMPLEMENTATIONS=1 EXPOUND_LEVELS_FROM="$P" EXPOUND_LEVELS_HASHES="$H" EXPOUND_LEVELS_OUT="$O" EXPOUND_HASHES=$B.solved.hash EXPOUND_OUT=$B.levels.tsv "$X" $B.levels.list > $B.levels.log; r=$?
-grep '^level file' $B.levels.log | head -20; [ $r = 0 ] || grep -a 'cannot read\|reader failure\|^uncaught' $B.levels.log | head -5; exit $r
+grep '^level file' $B.levels.log | head -20; [ $r = 0 ] || { echo "no level file $O: the expounder stopped, exit $r, see $B.levels.log"; grep -a 'cannot read\|reader failure\|^uncaught\|^fatal' $B.levels.log | head -5; }; exit $r

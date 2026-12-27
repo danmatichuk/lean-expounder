@@ -37,6 +37,9 @@ def read_keys(f):
 def bits(c):
     while c: b=c&-c; yield b.bit_length()-1; c^=b
 number=lambda s:float(s.replace('~','-').replace('E','e'))
+def why(out):
+    """what a program that stopped said last; one that Windows gave no more memory may say nothing"""
+    m=re.findall(rb'^fatal: .*|^uncaught exception: .*',out,re.M); return ': '+m[-1].decode('utf-8','replace').strip() if m else ' without a reason given, perhaps for lack of memory'
 def main():
     sys.stdout.reconfigure(encoding='utf-8',errors='surrogateescape',newline='\n'); E=os.environ; t0=time.time(); now=lambda:time.time()-t0
     lines=[l.rstrip('\r\n') for l in open(sys.argv[1],encoding='utf-8') if l.strip()]; n=len(lines); W=int(E['WORKERS']); D=E['STATES']; O=E['MLCHECK_OUT']
@@ -107,7 +110,7 @@ def main():
             try: p.stdin.write(job.encode()); p.stdin.flush()
             except OSError: pass
             out,said=until(); text[i]=b''.join(out); when[i]=(s,now(),w,bin(need).count('1'))
-            if said is None: p.wait(); return fail('worker %d stopped at %s, exit %s'%(w,name[i],p.returncode))
+            if said is None: p.wait(); return fail('worker %d stopped at %s, exit %s%s'%(w,name[i],p.returncode,why(b''.join(out))))
             has|=need|1<<i; busy+=now()-s
             with lock:
                 wrong=gap(i,said,b''.join(out))

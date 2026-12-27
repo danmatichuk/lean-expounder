@@ -103,9 +103,9 @@ if [ "${WORKERS:=8}" -gt 1 ]; then
   [ ! -e states_$N ] || { echo "states_$N is there already: from a round that was stopped? Remove it"; exit 1; }
   solver_env WORKERS=$WORKERS SOLVER=$SOLVER KEYS=$N.keys.tsv STATES=states_$N LOG=$N.workers.txt timeout ${SECS:-20000} python "$here/parallel.py" $N.list > $N.out 2>$N.err; r=$?
 else solver_env timeout ${SECS:-20000} $SOLVER $N.list > $N.out 2>$N.err; r=$?; fi; echo "solver: exit $r"; date
-grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.out | head -5; exit 1; }
+grep -a TOTAL $N.out | cut -c1-160; [ $r = 0 ] && grep -qa '^TOTAL' $N.out || { echo "no level file: the solver did not finish"; grep -a "cannot read\|reader failure\|^uncaught\|^fatal" $N.out | head -5; tail -2 $N.err | cut -c1-300; exit 1; }
 env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" --mode $MODE $N.out.list "$P" $W/$N.levels.ndjson || exit 1
-NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
+NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg || { echo "the unsolved declarations were not listed"; exit 1; }; head -${LISTED:-60} $N.unsolved.msg
 python "$here/left.py" $N "$P" ${M:+"$S" "$M"} || exit 1
 [ -z "$REUSE" ] || SOLVER=$SOLVER PASS=$PASS SAME=$SAME solver_env python "$here/reuse.py" finish $N "$P" "$INPUT" "$NEED" || [ ! -e $N.earlier ] || exit 1
 F=$N
@@ -118,6 +118,6 @@ fi
 # the check: the export with the level file, nothing else
 unset ${!MLCHECK_@}
 echo "$P" > $N.check.list
-env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$F.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} $CHECKSET EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
-grep -a TOTAL $N.check.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" $N.check.tsv | grep -v "unknown constant" | cut -f1,3
+env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$F.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} $CHECKSET EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught\|^fatal" $N.check.out | head -5; exit 1; }
+grep -a TOTAL $N.check.out | cut -c1-160; k=$(grep -a '^TOTAL' $N.check.out | sed -n 's/.*at the heap limit: \([0-9]*\).*/\1/p'); [ "${k:-0}" = 0 ] || echo "$k declarations were not checked for lack of memory: a larger CHECKHEAP"; echo "failing by themselves:"; grep "^[FT]" $N.check.tsv | grep -v "unknown constant" | cut -f1,3
 head -1 $N.unsolved.msg

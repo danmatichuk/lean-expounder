@@ -39,7 +39,7 @@ def run(tag, kind, own, **V):
         with open(f + ".log", "wb") as lg: rc = subprocess.run([a.exe, f + ".lst"], stdout=lg, stderr=subprocess.STDOUT, env=env).returncode
         log = open(f + ".log", encoding="utf-8", errors="replace").read(); m = re.search(r"^stopping before (.*): heap", log, re.M)
         q = re.search(r"^TOTAL: \d+ modules; (\d+) ok, (\d+) fail, (\d+) timeout.*", log, re.M)
-        if not q or rc: sys.exit("%s.log: the program did not finish (exit %d)\n%s" % (f, rc, "\n".join(re.findall(r"^uncaught.*", log, re.M))))
+        if not q or rc: sys.exit("%s.log: the program did not finish (exit %d)\n%s" % (f, rc, "\n".join(re.findall(r"^uncaught.*|^fatal: .*", log, re.M))))
         nxt = order.index(re.sub(r"^statements ", "", m[1].strip())) if m else len(order)
         if nxt <= at: sys.exit("no room for %s: a larger --heap" % order[at])
         fail += [l.rstrip("\n") for l in open(f + ".tsv", encoding="utf-8", errors="replace") if l[:2] in ("F\t", "T\t")]

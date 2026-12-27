@@ -73,7 +73,7 @@ def part(k):
             log = open(f + ".log", encoding="utf-8", errors="replace").read(); m = re.search(r"^stopping before (.*): heap", log, re.M); q = re.search(r"^TOTAL: .*", log, re.M)
             nxt = order.index(m[1].strip()) if m else end
             if rc or not q or nxt <= at:
-                stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*|^  module .*: reader failure .*", log, re.M))))); return
+                stop.set(); say("part %d stopped: %s" % (k + 1, "no room for %s: a larger --stop and --heap" % mods[at] if q and not rc else "exit %d, see %s.log\n%s" % (rc, f, "\n".join(re.findall(r"^uncaught.*|^fatal: .*|^  module .*: reader failure .*", log, re.M))))); return
             lack = [x for x in raw[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
             if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
             open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))
