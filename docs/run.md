@@ -12,8 +12,8 @@ goes on from the derivations: `Semantic/README.md` of Leanabelle.
 | 5. a look at the set | `src/scan.c` | tables of what is in it, and what makes it useless |
 
 The levels are checked by one rule in all steps, chosen with `EXPOUND_MODE` for the expounder and the level solver: `no-universes` for a proof
-that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL (the expounder only, so far), `lean` for Lean's own levels. The scripts here
-take it as `--mode MODE`, or from `EXPOUND_MODE`, and are for `no-universes` without either; `level_round.sh` has only that one so far. A level
+that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL, `lean` for Lean's own levels. The scripts here
+take it as `--mode MODE`, or from `EXPOUND_MODE`, and are for `no-universes` without either. A level
 file and each derivation name their rule (`docs/format.md`). A level file from before December 2026 does not: with one, `--mode` must be given.
 
 Nothing after step 5 trusts any of this: a derivation is replayed, and what the theorems say is seen in Isabelle.

@@ -1313,11 +1313,9 @@ static bool seedCarried = false;   /* only the levels of stored types that the c
    carries all the free levels of its constants, not only those of stored types ($1000 on). Without this the others are fixed
    there, at the least level, and with them what every user of the definition says about these constants */
 static bool polyCarry(void) { static const char *e; static int i = 0; if (!i) { i = 1; e = getenv("MLCHECK_RL_POLYCARRY"); if (e && !*e) e = NULL; } return e && (strcmp(e, "1") == 0 || inList(e, rlFirst, false)); }
-static bool carryOff = false, carried = false;   /* MLCHECK_RL_POLYCARRYMAX: tried, with too many levels; something was carried */
-static bool carryAll = false;   /* MLCHECK_RL_POLYCARRYDEF: the value of such a definition is read */
 static void seedStored(Term *t, CDecl *d, bool share) {
   seedCur = NULL; storeCur = true;
-  for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k]) || (share && !carryOff && (carryAll || polyCarry()) && (carried = true))) { storeName = share ? t->x : -1; storeKey = d->lps[k]; lv_unknowns(t->u.ls->l[k], seedNote); }
+  for (int k = d->nlps - d->nseeds; k < d->nlps; k++) if (isStored(d->lps[k]) || (share && polyCarry())) { storeName = share ? t->x : -1; storeKey = d->lps[k]; lv_unknowns(t->u.ls->l[k], seedNote); }
   storeCur = false; storeName = -1;
 }
 static void seedTerm(Term *t, IMap *seen) {
@@ -1448,7 +1446,7 @@ static void rl_close(void) {
   if (indFor) for (int i = 0; i < nrlAdded; i++) if (rlAdded[i]->kind != C_IND && rlAdded[i]->kind != C_CTOR && rlAdded[i]->kind != C_REC) indFor = false;
   if (indFor) thmFor = true;
   int bad = 0; bool certBad = false, stmtFreed = false;
-  bool storeTry = polyAny() && thmFor; carryOff = false;
+  bool storeTry = polyAny() && thmFor;
  seedAgain:
   if ((poly || named || thmFor) && nrlAdded > 0 && !g_given) {
     bool ok = true;
@@ -1457,7 +1455,7 @@ static void rl_close(void) {
        declaration never become unknowns in the type of another. */
     if (!named && polyThm && !(nrlAdded == 1 && rlAdded[0]->kind == C_THM)) ok = false;
     if (ok) {
-      nseedSeen = 0; carried = false; seedConsts = named;
+      nseedSeen = 0; seedConsts = named;
       { static int canon = -1; if (canon < 0) { const char *e = getenv("MLCHECK_RL_POLYCANON"); canon = !e ? 0 : strcmp(e, "def") == 0 ? 1 : strncmp(e, "def:", 4) == 0 ? 3 : 2; }
         seedCanon = canon == 2 || (canon == 1 && (defFor || indFor)) || (canon == 3 && (defFor || indFor) && inList(getenv("MLCHECK_RL_POLYCANON") + 4, rlFirst, false)); }   /* def[:<prefix>,..]: of definitions and types only; a theorem's parameters are chosen at each use */
       storeOn = storeTry;
@@ -1473,17 +1471,11 @@ static void rl_close(void) {
             if (typeBinder(t->u.c.a)) { if (storeOn && !polyStore() && !inList(getenv("MLCHECK_RL_POLYFIELD"), rlFirst, true)) continue; storeCur = storeOn; seedTerm(varTy(t->u.c.a), &seen); storeCur = false; }
             else if (storeOn) { seedCarried = true; seedTerm(varTy(t->u.c.a), &seen); seedCarried = false; if (polyBound()) { IMap s2; im_init(&s2, 256); seedBound(varTy(t->u.c.a), &s2); im_free(&s2); } }
           }
-        /* MLCHECK_RL_POLYCARRYDEF=<prefix>,...: these definitions, whose value is no type, carry the levels that only their value has */
-        if (storeOn && defFor && t->kind != K_SORT && !carryOff && getenv("MLCHECK_RL_POLYCARRYDEF") && inList(getenv("MLCHECK_RL_POLYCARRYDEF"), rlFirst, false)) {
-          IMap s2; im_init(&s2, 256); carryAll = seedCarried = true; seedTerm(rlAdded[i]->value, &s2); carryAll = seedCarried = false; im_free(&s2); }
         if (storeOn && defFor && t->kind == K_SORT) { IMap s2; im_init(&s2, 256); seedCarried = true; seedTerm(rlAdded[i]->value, &s2); seedCarried = false; im_free(&s2); if (polyBound()) { im_init(&s2, 256); Term *b = rlAdded[i]->value; while (b->kind == K_LAM) b = b->u.c.b; seedBound(b, &s2); im_free(&s2); } }
         if (t->kind != K_SORT && !indFor) seedTerm(t, &seen);
         im_free(&seen);
       }
-      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, lim, storeOn && !getenv("MLCHECK_RL_BOUNDEACH") ? seedKey : NULL, storeOn ? seedSt : NULL);
-      /* MLCHECK_RL_POLYCARRYMAX=n: what would have more than n free levels with those it carries does not carry them */
-      { static int cm = -1; if (cm < 0) { const char *e = getenv("MLCHECK_RL_POLYCARRYMAX"); cm = e ? atoi(e) : 0; }
-        if (carried && cm > 0 && ns + rl_seedCut > cm) { if (ns > 0) rl_unseed(); ns = 0; carryOff = true; goto seedAgain; } }
+      ns = rl_seed(seedSeen, seedGrp, nseedSeen, seeds, lim, storeOn ? seedKey : NULL, storeOn ? seedSt : NULL);
       if (rl_seedCut) { printf("    [free levels cut off] %s: %d are free, %d over the limit are not\n", rlFirst, ns, rl_seedCut); fflush(stdout); }
     }
   }
@@ -1748,11 +1740,8 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
       } else {
         Level *u = sortOf(tyOf(varTy(v)));
         if (!isPropI && !lv_leq_log(u, level)) err("field in a too large universe");
-        /* The strict switch implies MLCHECK_RL_NOINDRULE: in the proved plain-HOL model a structure sits at
-           the max of its fields' sorts (the predicative check above), with neither the sum conditions nor the
-           recursive +1 below. The field's own sort already carries the strict function rule (lv_pi2), so a
-           recursive field (b:B)->T has sort max(sortB+1, level) and the predicative check forces sortB+1<=level;
-           carrier:Type u contributes sortOf(Type u)=u+2. Leave the stage model for the normal rule. */
+        /* strict rule: a structure is at the largest sort of its fields, which was checked above; the conditions of the stage model
+           are not part of it. A recursive field (b : B) -> T has the sort max(B+1, T) by the rule for function types (lv_pi2) */
         if (rl_on && rl_stages() && !rl_strict() && !isPropI && !implemented && !getenv("MLCHECK_RL_NOINDRULE")) {
           /* stage model: a field that the type of a later field depends on (a Sigma over it), and the
              domains of a recursive argument (the branching of the trees), are strictly below the type */

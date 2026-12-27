@@ -5,7 +5,7 @@ here="$(cd "$(dirname "$0")" && pwd)"; P=$1; R=$2; M=$3; W=$(pwd -W 2>/dev/null 
 for t in t1 t2; do [ ! -e r_$t ] || { echo "r_$t is there already"; exit 1; }; cp -r "$R" r_$t; done
 bash "$here/level_round.sh" t1 "$P" > t1.txt || { cat t1.txt; exit 1; }
 INPUT=$W/t1.input.levels.ndjson; [ -e "$INPUT" ] || INPUT=; INPUT=$INPUT bash "$here/level_round.sh" t2 "$P" "$M" $W/t1.levels.ndjson > t2.txt || { cat t2.txt; exit 1; }
-export EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=back.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_IMPLEMENTATIONS=1 EXPOUND_OUT=back.tsv
+export EXPOUND_MODE=${EXPOUND_MODE:-no-universes} EXPOUND_STAGE_NEED=back.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_IMPLEMENTATIONS=1 EXPOUND_OUT=back.tsv
 echo "trusted $P" > back.list; r=0
 for t in t1 t2; do
   EXPOUND_LEVELS=$t.levels.ndjson EXPOUND_HASHES=$t.back.hash "$X" back.list > back.log || { tail -5 back.log; exit 1; }

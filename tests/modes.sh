@@ -62,9 +62,10 @@ mkdir n; for v in EXPOUND_DERIVATION=n/x EXPOUND_DERIVATION_DIR=n; do no 'EXPOUN
 EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need "$exe" all.list > need.log || fail "EXPOUND_STAGE_NEED without derivations" need.log
 if [ -n "$SOLVER" ]; then
   no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; no 'MLCHECK_RL_STAGES=1 says another' EXPOUND_MODE=lean MLCHECK_RL_STAGES=1 "$SOLVER" all.list
-  no 'does not have the rule size-bounds' EXPOUND_MODE=zfc "$SOLVER" all.list
+  no 'MLCHECK_RL_STRICT=1 says another' EXPOUND_MODE=no-universes MLCHECK_RL_STRICT=1 "$SOLVER" all.list; no 'MLCHECK_RL_STRICT without MLCHECK_RL_STAGES' MLCHECK_RL_STRICT=1 "$SOLVER" all.list
   no 'MLCHECK_RL_NOINDRULE' EXPOUND_MODE=no-universes MLCHECK_RL_NOINDRULE=1 "$SOLVER" all.list
   EXPOUND_MODE=no-universes MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log
+  EXPOUND_MODE=zfc MLCHECK_RL_STAGES=1 MLCHECK_RL_STRICT=1 MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log
 fi
 echo "contradictions: refused"
 

@@ -140,13 +140,13 @@ A setting under its old name (`MLCHECK_...`) stops the run with a message that g
 
 - `lean` (the default): Lean's own levels.
 - `no-universes`: the stage model, whose sorts are sets of ZFC, without universe axioms.
-- `zfc`: the strict rule, for the model in plain HOL. Each sort bounds the size of its types. The level solver does not have it yet, and stops.
+- `zfc`: the strict rule, for the model in plain HOL. Each sort bounds the size of its types.
 
 The last two also set `EXPOUND_CTOR_STUCK=0`,
-`EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set.
+`EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set. For the solver `zfc` also sets how it searches (`zfcSettings` in `solver/src/main.c`).
 
-The older switches `EXPOUND_STAGES=1` and, for the solver, `MLCHECK_RL_STAGES=1` still choose `no-universes`, and `EXPOUND_STAGES=1` with
-`EXPOUND_STRICT=1` chooses `zfc`, without setting anything else. One that
+The older switches `EXPOUND_STAGES=1` and, for the solver, `MLCHECK_RL_STAGES=1` still choose `no-universes`, and with
+`EXPOUND_STRICT=1` or `MLCHECK_RL_STRICT=1` beside them `zfc`, without setting anything else. One that
 contradicts `EXPOUND_MODE` stops the run. A derivation names its rule in its first record (`docs/format.md`).
 
 Same meaning as in the Standard ML version (`docs/design.md` describes them under their old names):

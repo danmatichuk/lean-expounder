@@ -12,7 +12,7 @@
 # Added modules in which nothing is needed are not in the level file: N.left.txt names them, and a round with that file as SOLVED skips them.
 # WORKERS=<number>: so many modules are solved at the same time (parallel.py; default 8, as more gain next to nothing on the whole proof); N.workers.txt
 # says when each was. 1: one process, module after module. The levels are the same.
-# MODE (mode.sh): the rule that the levels are solved for; so far no-universes only, which it is without --mode. Level files of another rule are refused, an earlier round of
+# MODE (mode.sh): the rule that the levels are solved for: no-universes, also without --mode, or zfc. Level files of another rule are refused, an earlier round of
 # another rule is not taken; SOLVED or INPUT that does not say its rule needs --mode.
 # At the end, and in N.unsolved.txt: the declarations that could not be solved, which the level file leaves as Lean has them.
 here="$(cd "$(dirname "$0")" && pwd)"; . "$here/mode.sh"

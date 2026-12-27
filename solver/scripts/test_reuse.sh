@@ -1,7 +1,7 @@
 #!/bin/bash
 # test_reuse.sh: what a round takes from an earlier one (reuse.py), on the small proof of small_export.py, in a folder of its own. Each time something
 # is changed, one round takes what it can from round t0 and another solves everything (ALL=1). Both must solve the same declarations, with the same
-# levels, leave the same ones unsolved, and check alike; and the modules solved again must be the ones expected. EXPOUNDER, SOLVER as in level_round.sh.
+# levels, leave the same ones unsolved, and check alike; and the modules solved again must be the ones expected. EXPOUNDER, SOLVER, EXPOUND_MODE as in level_round.sh.
 here="$(cd "$(dirname "$0")" && pwd)"; X=${EXPOUNDER:?}; Y=${SOLVER:?}; unset EARLIER ALL PASS SAME INPUT; cmp="python -I ${COMPARE:-$(dirname "$X")/tools/compare_hashes.py}"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT; cd "$t" || exit 1; bad=0; no() { echo "FAILED: $*"; bad=1; }
 python "$here/small_export.py" . || exit 1; cp "$here/same.txt" "$here/nothm.txt" .; W=$(pwd -W 2>/dev/null || pwd)
@@ -71,9 +71,10 @@ edit in/C.impl.sexp useX same; round a1 && { grep -q 'REUSED: 5 of 5 modules, fr
 # results that are not as the earlier round left them, a round that has not ended, PASS: everything is solved
 cp t0.levels.ndjson keep; echo >> t0.levels.ndjson; try d1 'A B New.impl Extra.impl C' 'a damaged level file'; mv keep t0.levels.ndjson
 # levels of another rule, or that do not say theirs, are not taken, though all else is as before: also where the round's record fits them
-for q in 's/limit-stages/size-bounds/' 's/,"rule":{[^}]*}//'; do cp t0.levels.ndjson keep; cp t0.reuse.json keep.json; sed -i "1$q" t0.levels.ndjson; cmp -s keep t0.levels.ndjson && no "the rule is as it was"
+ru=limit-stages; other=size-bounds; [ "$EXPOUND_MODE" != zfc ] || { ru=size-bounds; other=limit-stages; }
+for q in "s/$ru/$other/" 's/,"rule":{[^}]*}//'; do cp t0.levels.ndjson keep; cp t0.reuse.json keep.json; sed -i "1$q" t0.levels.ndjson; cmp -s keep t0.levels.ndjson && no "the rule is as it was"
   python -c "import hashlib,json; j=json.load(open('t0.reuse.json')); j['results']['.levels.ndjson']=hashlib.sha256(open('t0.levels.ndjson','rb').read()).hexdigest(); json.dump(j,open('t0.reuse.json','w'))"
-  k=$((k+1)); try r$k 'A B New.impl Extra.impl C' 'the level file for another rule'; grep -q 'its levels are for another rule: .*, now limit-stages 1' r$k.txt || no "r$k: another reason"; mv keep t0.levels.ndjson; mv keep.json t0.reuse.json; done
+  k=$((k+1)); try r$k 'A B New.impl Extra.impl C' 'the level file for another rule'; grep -q 'its levels are for another rule: .*, now '"$ru 1" r$k.txt || no "r$k: another reason"; mv keep t0.levels.ndjson; mv keep.json t0.reuse.json; done
 mv t0.reuse.json keep; try d2 'A B New.impl Extra.impl C' 'no record'; mv keep t0.reuse.json
 echo 'cp $1 $2' > pass.sh; PASS="bash pass.sh" EARLIER=t0.levels.ndjson round d3; [ "$(wc -l < d3.mods)" = 5 ] && [ ! -e d3.reuse.json ] || no "d3: reuse with PASS"
 [ $bad = 0 ] && echo ok; [ -z "$KEEP" ] || cp -r . "$KEEP"; exit $bad

@@ -1,5 +1,5 @@
 /* The modes. EXPOUND_MODE=<name> chooses one, for the expounder and the level solver. Without it the switches from before say which:
-   EXPOUND_STAGES (1: no-universes, unset or 0: lean), with it EXPOUND_STRICT (1: zfc); for the solver MLCHECK_RL_STAGES (set: no-universes).
+   EXPOUND_STAGES (1: no-universes, unset or 0: lean), with it EXPOUND_STRICT (1: zfc); for the solver MLCHECK_RL_STAGES (set: no-universes), with it MLCHECK_RL_STRICT (set: zfc).
    A rule's version goes up when a checker made for the version before could not check what is written now, or would check it by
    another rule; also when something new is accepted under the rule (docs/format.md). */
 #include <stdio.h>
