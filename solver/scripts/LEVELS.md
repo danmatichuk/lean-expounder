@@ -37,8 +37,8 @@ before there was such a list, `left.py N proof.ndjson` in its folder makes it.
 
 `level_round.sh --mode no-universes N ...` says which rule the levels are solved for (`EXPOUND_MODE`, see the README): this one,
 which a round also has without `--mode`, or `zfc`. `levels.sh` takes `lean`, too, for Lean's levels, as in the input file. `mode.sh` has what both
-share. Without a mode `MLCHECK_RELEVEL` solves for an older rule, in which the universes are proper classes; `EXPOUND_MODE=lean` refuses it, as
-the result does not have Lean's levels.
+share. The solver by itself needs the mode in
+`EXPOUND_MODE`: `MLCHECK_RELEVEL` without one, or with `lean`, is refused.
 
 A level file says its rule. An earlier level file for another rule stops the round, the input file must have Lean's levels, and `reuse.py` takes
 nothing from a round whose level file is for another rule or does not say one. `--mode` must be given for an earlier file or an input file that

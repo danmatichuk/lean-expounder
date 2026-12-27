@@ -25,14 +25,14 @@ static double memMB(void) { extern size_t g_scratch_bytes;
   if (getenv("MLCHECK_MEMDEBUG")) { extern size_t fvs_bytes(void); printf("[mem] fvs %.0f MB; ", fvs_bytes() / 1048576.0); } printf("[mem] terms+fvs %.0f MB, permanent %.0f MB, scratch %.0f MB\n", term_bytes() / 1048576.0, g_palloc_bytes / 1048576.0, g_scratch_bytes / 1048576.0); return (term_bytes() + g_palloc_bytes + g_scratch_bytes) / 1048576.0; }
 
 /* what EXPOUND_MODE=zfc sets for solving, unless the environment does: how the solver searches, for any proof. Which declarations the search concerns
-   (MLCHECK_RL_POLYTHM and the like) and the limits of time and memory are the run's. With MLCHECK_RL_STRICT instead these stay to be given */
+   (MLCHECK_RL_POLYTHM and the like) and the limits of time and memory are the run's. */
 static const char *const zfcSettings[][2] = {
   {"MLCHECK_RL_CUMUL", "1"}, {"MLCHECK_RL_ALT", "1"}, {"MLCHECK_RL_NOINST", "1"}, {"MLCHECK_RL_NOIRR", "1"},
   {"MLCHECK_CUM_STAGETY", "Cardinal,Ordinal"}, {"MLCHECK_CUM_STAGEVAL", "Cardinal,Ordinal"}, {"MLCHECK_CUM_NOT", "Cardinal.univ,Ordinal.univ"},
   {"MLCHECK_RL_POLYSTORE", "1"}, {"MLCHECK_RL_MAXSEEDS", "256"}, {"MLCHECK_RL_SEEDREPAIR", "1"}, {"MLCHECK_RL_SEEDGUIDE", "1"}, {"MLCHECK_RL_STMTFREE", "1"},
 };
 static void modeSettings(void) {
-  if (!getenv("EXPOUND_MODE") || !getenv("MLCHECK_RELEVEL") || !rl_strict()) return;
+  if (!getenv("MLCHECK_RELEVEL") || !rl_strict()) return;
   for (size_t i = 0; i < sizeof zfcSettings / sizeof *zfcSettings; i++) if (!getenv(zfcSettings[i][0])) {
     char b[200]; snprintf(b, sizeof b, "%s=%s", zfcSettings[i][0], zfcSettings[i][1]); if (putenv(xstrdup(b)) != 0) { fprintf(stderr, "cannot set %s\n", b); exit(2); }
   }
@@ -43,8 +43,7 @@ int main(int argc, char **argv) {
   /* mlcheck --index x.cert: the index of a finished certificate (certidx.c) */
   if (argc > 2 && strcmp(argv[1], "--index") == 0) { extern int cert_index(const char *); return cert_index(argv[2]); }
   /* a wrong EXPOUND_MODE stops the run here (shared/mode.c) */
-  if (!rl_stages() && getenv("EXPOUND_MODE") && getenv("MLCHECK_RELEVEL")) { fprintf(stderr, "EXPOUND_MODE=%s: MLCHECK_RELEVEL is for no-universes and zfc; without their rules the solver has an older one, whose levels are not Lean's\n", getenv("EXPOUND_MODE")); return 2; }
-  if (rl_stages() && !rl_strict() && getenv("EXPOUND_MODE") && getenv("MLCHECK_RL_NOINDRULE")) { fprintf(stderr, "MLCHECK_RL_NOINDRULE leaves out a part of the rule of EXPOUND_MODE=%s\n", getenv("EXPOUND_MODE")); return 2; }
+  if (!rl_stages() && getenv("MLCHECK_RELEVEL")) { fprintf(stderr, "MLCHECK_RELEVEL solves for a rule: EXPOUND_MODE=no-universes or zfc. With lean there is nothing to solve\n"); return 2; }
   modeSettings();
   setvbuf(stdout, NULL, _IOFBF, 1 << 16);
   memset(&cfg, 0, sizeof cfg);

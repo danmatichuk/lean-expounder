@@ -6,5 +6,5 @@ t,*ms=sys.argv[1:]; L=open('alls.list').read().split(); b=lambda p:os.path.basen
 ms=set(ms); last=max(i for i,p in enumerate(L) if b(p) in ms)
 open(t+'.list','w').write('\n'.join(p if b(p) in ms else 'statements '+p for p in L[:last+1])+'\n')
 P
-mkdir -p exp_$tag; MLCHECK_RL_OUT=$(pwd -W)/exp_$tag MLCHECK_OUT=$tag.tsv MLCHECK_HEAP_MB=9000 MLCHECK_NEEDED=neededs.txt MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_RL_LIFT=$lift timeout ${S:-300} ./mlc_tm.exe $tag.list > $tag.out 2>&1
+mkdir -p exp_$tag; MLCHECK_RL_OUT=$(pwd -W)/exp_$tag MLCHECK_OUT=$tag.tsv MLCHECK_HEAP_MB=9000 MLCHECK_NEEDED=neededs.txt MLCHECK_RELEVEL=1 EXPOUND_MODE=no-universes MLCHECK_RL_LIFT=$lift timeout ${S:-300} ./mlc_tm.exe $tag.list > $tag.out 2>&1
 echo "== $tag $(grep -ac decls, $tag.out)/$(wc -l < $tag.list)"; grep -a "HEIGHTS\|TIMEOUT" $tag.out | grep -v Syntax | cut -c1-${W:-260} | head -${N:-20}

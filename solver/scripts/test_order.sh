@@ -69,7 +69,7 @@ cat > Late.sexp <<'S'
 )
 S
 go() { local n=$1 m; shift; mkdir $n; for m in $*; do case $m in Base) echo "1		Base.sexp";; Early) echo "2		Early.sexp";; Mid) echo "3		Mid.sexp";; Late) echo "4		Late.sexp";; esac; done > $n.jobs
-  env MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv "$SOLVER" --worker < $n.jobs > $n.out 2>&1 || { echo "FAILED: $n: exit $?"; tail -3 $n.out; bad=1; }
+  env MLCHECK_RELEVEL=1 EXPOUND_MODE=no-universes MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv "$SOLVER" --worker < $n.jobs > $n.out 2>&1 || { echo "FAILED: $n: exit $?"; tail -3 $n.out; bad=1; }
   [ "$(grep -c '^M' $n.tsv)" = 4 ] || { echo "FAILED: $n: not four modules"; tail -3 $n.out; bad=1; }
   if grep '^[FT]' $n.tsv; then echo "FAILED: $n: the above is not solved"; bad=1; fi; }
 go listed Base Early Mid Late; go back Base Mid Late Early

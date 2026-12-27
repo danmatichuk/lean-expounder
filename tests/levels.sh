@@ -151,17 +151,17 @@ for q in 'lean lean-universes' 'no-universes limit-stages' 'zfc size-bounds'; do
   done
   not "for the rule $2 2, and this run has $2 1" EXPOUND_MODE=$1 EXPOUND_LEVELS=$1.two.ndjson
 done
-takes EXPOUND_LEVELS=lean.levels.ndjson; takes EXPOUND_STAGES=1 EXPOUND_LEVELS=no-universes.levels.ndjson; not 'and this run has lean-universes 1' EXPOUND_LEVELS=no-universes.levels.ndjson
-for m in EXPOUND_STAGES=0 EXPOUND_STAGES=1; do not 'does not say which rule' $m EXPOUND_LEVELS=lean.old.ndjson; done
+takes EXPOUND_LEVELS=lean.levels.ndjson; not 'and this run has lean-universes 1' EXPOUND_LEVELS=no-universes.levels.ndjson
+not 'does not say which rule' EXPOUND_LEVELS=lean.old.ndjson
 # the solver's input has Lean's levels, whatever it solves for
 takes EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=lean.levels.ndjson; takes EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=lean.old.ndjson
-not 'does not say which rule' EXPOUND_STAGES=1 EXPOUND_LEVELS_INPUT=lean.old.ndjson
+not 'does not say which rule' EXPOUND_LEVELS_INPUT=lean.old.ndjson
 not 'those before solving must be for lean-universes 1' EXPOUND_MODE=no-universes EXPOUND_LEVELS_INPUT=no-universes.levels.ndjson
-if [ -n "$SOLVER" ]; then s="$SOLVER"; r=$exe; exe=$s   # the level solver reads them with the same code and its own switch
-  takes MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.levels.ndjson EXPOUND_LEVELS_INPUT=lean.levels.ndjson
+if [ -n "$SOLVER" ]; then s="$SOLVER"; r=$exe; exe=$s   # the level solver reads them with the same code
+  takes EXPOUND_MODE=no-universes MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.levels.ndjson EXPOUND_LEVELS_INPUT=lean.levels.ndjson
   not 'for the rule size-bounds 1, and this run has limit-stages 1' EXPOUND_MODE=no-universes MLCHECK_OUT=s.tsv EXPOUND_LEVELS=zfc.levels.ndjson
-  not 'does not say which rule' MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.old.ndjson
-  not 'MLCHECK_RELEVEL is for no-universes only' EXPOUND_MODE=lean MLCHECK_RELEVEL=1 MLCHECK_OUT=s.tsv; exe=$r
+  not 'does not say which rule' MLCHECK_OUT=s.tsv EXPOUND_LEVELS=no-universes.old.ndjson
+  not 'MLCHECK_RELEVEL solves for a rule' EXPOUND_MODE=lean MLCHECK_RELEVEL=1 MLCHECK_OUT=s.tsv; exe=$r
 fi
 echo "the rule: written, and refused in a run with another one; a file without it is read where the mode is named"
 rm x.hash; none "no hashes of the export" 'level file: left out: First: '

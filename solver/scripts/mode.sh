@@ -1,7 +1,7 @@
 # mode.sh, read by level_round.sh and levels.sh: [--mode MODE] before their arguments, as EXPOUND_MODE names it. MODE: that one, else what
 # EXPOUND_MODE is, else no-universes. ruled FILE..: stops at a level file that does not say the rule of its levels (one from before it was written),
 # unless the mode was named: without that, nobody has said what the file is.
-named=$EXPOUND_MODE; unset EXPOUND_MODE EXPOUND_STAGES EXPOUND_STRICT MLCHECK_RL_STAGES MLCHECK_RL_STRICT
+named=$EXPOUND_MODE; unset EXPOUND_MODE
 if [ "$1" = --mode ]; then [ -z "$named" ] || [ "$named" = "$2" ] || { echo "--mode $2, and EXPOUND_MODE=$named"; exit 1; }; named=${2:?--mode: which one}; shift 2; fi
 MODE=${named:-no-universes}
 case $MODE in lean|no-universes|zfc) ;; *) echo "no such mode: $MODE. There are lean, no-universes and zfc"; exit 1;; esac

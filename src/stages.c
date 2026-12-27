@@ -1,4 +1,4 @@
-/* The stage model (EXPOUND_STAGES=1), level parameters that a value does not depend on.
+/* The stage model (EXPOUND_MODE=no-universes and zfc), level parameters that a value does not depend on.
 
    The stages are cumulative as sets, and for many constants the value of the constant applied to its
    arguments does not depend on the stage chosen for a level parameter (Eq, List, a constructor, a

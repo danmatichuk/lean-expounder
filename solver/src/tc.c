@@ -666,7 +666,7 @@ static Term *infer0(Term *t) {
       Term *w = whnf(tyOf(t->u.c.a));
       if (w->kind == K_PI) {
         Term *r = inst1(w->u.c.b, w->u.c.a, t->u.c.b);
-        if (rl_on && r->kind == K_SORT && rl_stages()) { Term *q = instSort(t, r); if (q) return q; }
+        if (rl_on && r->kind == K_SORT) { Term *q = instSort(t, r); if (q) return q; }
         return r;
       }
       err("application of a non-function");

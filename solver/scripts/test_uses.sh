@@ -11,8 +11,8 @@ printf 'Base.sexp\nX.impl.sexp\nX.sexp\nY.sexp\n' > x.list
 printf 'module\tBase\t1\nmodule\tX.impl\t2\tBase\nmodule\tX\t3\tBase\tX.impl\nmodule\tY\t4\tBase\n' > right.tsv
 printf 'module\tBase\t1\nmodule\tX.impl\t2\tBase\nmodule\tX\t3\tBase\nmodule\tY\t4\tBase\n' > lacks.tsv
 time_() { printf 'M\tBase\t1\t1\t0\t0\t0\t0\t1.0\nM\tX.impl\t1\t1\t0\t0\t0\t0\t%s\nM\tX\t1\t1\t0\t0\t0\t0\t%s\nM\tY\t1\t1\t0\t0\t0\t0\t1.0\n' $1 $2; }; time_ 1.0 50.0 > first.times; time_ 50.0 1.0 > after.times   # the longest comes first
-go() { local n=$1 k=$2; shift 2; mkdir $n; env MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv KEYS=$k.tsv STATES=st_$n "$@" python "$here/parallel.py" x.list > $n.out 2>&1; }
-env MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=one MLCHECK_OUT=one.tsv bash -c 'mkdir one; "$SOLVER" x.list' > one.out 2>&1 || no "one process"
+go() { local n=$1 k=$2; shift 2; mkdir $n; env MLCHECK_RELEVEL=1 EXPOUND_MODE=no-universes MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv KEYS=$k.tsv STATES=st_$n "$@" python "$here/parallel.py" x.list > $n.out 2>&1; }
+env MLCHECK_RELEVEL=1 EXPOUND_MODE=no-universes MLCHECK_RL_CUMUL=1 MLCHECK_RL_OUT=one MLCHECK_OUT=one.tsv bash -c 'mkdir one; "$SOLVER" x.list' > one.out 2>&1 || no "one process"
 same() { local m; for m in Base X.impl X Y; do cmp -s one/$m.sexp $1/$m.sexp || no "$1: $m is not as from one process"; done; grep '^[FT]' $1.tsv && no "$1: not solved"; }
 stops() { grep -q "^uncaught exception: parallel.py: X asked for $2 of X.impl, which lacks.tsv does not have" $1.out && ! grep -q '^TOTAL' $1.out || { no "$1: the round should stop and name X and X.impl"; tail -3 $1.out; }; }
 go r1 right WORKERS=1 TIMES=first.times || no "r1"; same r1

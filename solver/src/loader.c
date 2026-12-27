@@ -1748,7 +1748,7 @@ static void checkCtor(Term *ty, int I, int np, int nf) {
         if (!isPropI && !lv_leq_log(u, level)) err("field in a too large universe");
         /* strict rule: a structure is at the largest sort of its fields, which was checked above; the conditions of the stage model
            are not part of it. A recursive field (b : B) -> T has the sort max(B+1, T) by the rule for function types (lv_pi2) */
-        if (rl_on && rl_stages() && !rl_strict() && !isPropI && !implemented && !getenv("MLCHECK_RL_NOINDRULE")) {
+        if (rl_on && !rl_strict() && !isPropI && !implemented) {
           /* stage model: a field that the type of a later field depends on (a Sigma over it), and the
              domains of a recursive argument (the branching of the trees), are strictly below the type */
           /* the family over v is made of the later fields that depend on it, directly or through one

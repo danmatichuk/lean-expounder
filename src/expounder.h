@@ -321,7 +321,7 @@ int derivation_sym(int i);
 int derivation_miss(const char *rule, Term *a, Term *b);
 int derivation_sub(const char *rule, Term *a, Term *b, const int *prem, int np, Term **aux, int naux);
 bool derivation_findSub(Term *a, Term *b, int *res);
-/* the stage model (EXPOUND_MODE=no-universes and zfc, or EXPOUND_STAGES=1): universes are sets, larger ones containing the smaller; tc.c */
+/* the stage model (EXPOUND_MODE=no-universes and zfc): universes are sets, larger ones containing the smaller; tc.c */
 bool stagesOn(void);
 bool strictOn(void);
 bool subtypeT(Term *inf, Term *exp);

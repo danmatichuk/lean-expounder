@@ -10,11 +10,7 @@ typedef struct {
   bool stages;                 /* the stage model: larger sorts contain the smaller, dependent function types above their domain */
   bool strict;                 /* with stages: every function type above its domain, a structure in the largest sort of its fields */
 } Mode;
-/* the mode by EXPOUND_MODE, or by the switches from before it, for the stages and for the strict rule (on: how they are set; strictSwitch: NULL if
-   the program has none); those that are set must agree with EXPOUND_MODE */
-const Mode *mode_of(const char *stageSwitch, bool stages, const char *strictSwitch, bool strict);
-const Mode *mode_get(void);                     /* the run's: the expounder's mode_of EXPOUND_STAGES and EXPOUND_STRICT, or the one of mode_use */
-void mode_use(const Mode *m);                   /* for the level solver, which has another switch */
+const Mode *mode_get(void);                     /* the run's, by EXPOUND_MODE */
 bool mode_named(void);                          /* whether EXPOUND_MODE says it */
 const Mode *mode_lean(void);                    /* Lean's own levels */
 bool mode_isEntry(const char *s, size_t n);     /* is the record an entry of a rule: (m ...) */

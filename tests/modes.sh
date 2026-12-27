@@ -47,27 +47,24 @@ for f in sys.argv[2:]:
 P
 }
 "$exe" --modes | tr -d '\r' | cut -f1 | tr '\n' ' ' | grep -qx 'lean no-universes zfc ' || fail "--modes"
-run none; run lean EXPOUND_MODE=lean; run off EXPOUND_STAGES=0; run stages EXPOUND_STAGES=1; run nou EXPOUND_MODE=no-universes; run both EXPOUND_MODE=no-universes EXPOUND_STAGES=1
-run zfc EXPOUND_MODE=zfc; run strict EXPOUND_STAGES=1 EXPOUND_STRICT=1; first "$Z" zfc/*.deriv strict/*.deriv; for f in A B E; do cmp zfc/$f.deriv strict/$f.deriv || exit 1; done
-first "$L" none/*.deriv lean/*.deriv off/*.deriv; first "$S" stages/*.deriv nou/*.deriv both/*.deriv
-for f in A B E; do for x in none off; do cmp $x/$f.deriv lean/$f.deriv || exit 1; done; for x in stages both; do cmp $x/$f.deriv nou/$f.deriv || exit 1; done; done
+run none; run lean EXPOUND_MODE=lean; run nou EXPOUND_MODE=no-universes
+run zfc EXPOUND_MODE=zfc; first "$Z" zfc/*.deriv
+first "$L" none/*.deriv lean/*.deriv; first "$S" nou/*.deriv
+for f in A B E; do cmp none/$f.deriv lean/$f.deriv || exit 1; done
 [ "$(wc -c < lean/E.deriv)" = 30 ] || fail "a module without declarations"
 run text EXPOUND_MODE=no-universes EXPOUND_DERIVATION_FORMAT=text
 for f in A B E; do [ "$(head -1 text/$f.deriv | tr -d '\r')" = "$S" ] && [ "$(grep -c '^(m ' text/$f.deriv)" = 1 ] || fail "text: $f"; "$exe" --text nou/$f.deriv | cmp - text/$f.deriv || fail "--text $f"; done
 echo "every file: the entry first, once"
-no 'no such mode' EXPOUND_MODE=zfg "$exe" all.list; no 'EXPOUND_STAGES=1 says another' EXPOUND_MODE=lean EXPOUND_STAGES=1 "$exe" all.list
-no 'EXPOUND_STAGES=0 says another' EXPOUND_MODE=no-universes EXPOUND_STAGES=0 "$exe" all.list; no 'EXPOUND_STRICT=1 says another' EXPOUND_MODE=no-universes EXPOUND_STRICT=1 "$exe" all.list
-no 'EXPOUND_STRICT=0 says another' EXPOUND_MODE=zfc EXPOUND_STRICT=0 "$exe" all.list; no 'EXPOUND_STRICT without EXPOUND_STAGES' EXPOUND_STRICT=1 "$exe" all.list
+no 'no such mode' EXPOUND_MODE=zfg "$exe" all.list
+for v in EXPOUND_STAGES=1 EXPOUND_STAGES=0 EXPOUND_STRICT=1; do no "${v%=*} is no setting any more" $v "$exe" all.list; no "${v%=*} is no setting any more" EXPOUND_MODE=no-universes $v "$exe" all.list; done
 mkdir n; for v in EXPOUND_DERIVATION=n/x EXPOUND_DERIVATION_DIR=n; do no 'EXPOUND_STAGE_NEED: no derivations' EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need $v "$exe" all.list; done
 EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need "$exe" all.list > need.log || fail "EXPOUND_STAGE_NEED without derivations" need.log
 if [ -n "$SOLVER" ]; then
-  no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; no 'MLCHECK_RL_STAGES=1 says another' EXPOUND_MODE=lean MLCHECK_RL_STAGES=1 "$SOLVER" all.list
-  no 'MLCHECK_RL_STRICT=1 says another' EXPOUND_MODE=no-universes MLCHECK_RL_STRICT=1 "$SOLVER" all.list; no 'MLCHECK_RL_STRICT without MLCHECK_RL_STAGES' MLCHECK_RL_STRICT=1 "$SOLVER" all.list
-  no 'MLCHECK_RL_NOINDRULE' EXPOUND_MODE=no-universes MLCHECK_RL_NOINDRULE=1 "$SOLVER" all.list
-  EXPOUND_MODE=no-universes MLCHECK_RL_STAGES=1 MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log
-  EXPOUND_MODE=zfc MLCHECK_RL_STAGES=1 MLCHECK_RL_STRICT=1 MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log
+  no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; for v in MLCHECK_RL_STAGES=1 MLCHECK_RL_STRICT=1 EXPOUND_STAGES=1; do no "${v%=*} is no setting any more" EXPOUND_MODE=zfc $v "$SOLVER" all.list; done
+  no 'MLCHECK_RELEVEL solves for a rule' MLCHECK_RELEVEL=1 "$SOLVER" all.list; no 'MLCHECK_RELEVEL solves for a rule' EXPOUND_MODE=lean MLCHECK_RELEVEL=1 "$SOLVER" all.list
+  for m in no-universes zfc; do EXPOUND_MODE=$m MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log; done
 fi
-echo "contradictions: refused"
+echo "wrong modes and the switches from before: refused"
 
 # a derivation extended, as run.sh does it
 for f in binary text; do

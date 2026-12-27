@@ -31,7 +31,7 @@ def hard(n):
     m.d('(axiom "easy" () %d)'%m.E('const "Q" ()')); m.end('Hard')
 hard(40)
 P
-printf 'module\tBase\t1\nmodule\tDeep\t2\tBase\nmodule\tHard\t3\tBase\n' > keys.tsv; export MLCHECK_RELEVEL=1 MLCHECK_RL_STAGES=1 MLCHECK_RL_CUMUL=1 KEYS=keys.tsv; printf '%s.sexp\n' Base Deep > deep.list; printf '%s.sexp\n' Base Hard > hard.list
+printf 'module\tBase\t1\nmodule\tDeep\t2\tBase\nmodule\tHard\t3\tBase\n' > keys.tsv; export MLCHECK_RELEVEL=1 EXPOUND_MODE=no-universes MLCHECK_RL_CUMUL=1 KEYS=keys.tsv; printf '%s.sexp\n' Base Deep > deep.list; printf '%s.sexp\n' Base Hard > hard.list
 # go NAME LIST WORKERS [VAR=..]
 go() { local n=$1 l=$2 w=$3; shift 3; mkdir $n; if [ $w = 1 ]; then env MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv "$@" timeout 60 "$SOLVER" $l > $n.out 2>&1; else env MLCHECK_RL_OUT=$n MLCHECK_OUT=$n.tsv WORKERS=$w STATES=st_$n "$@" timeout 60 python "$here/parallel.py" $l > $n.out 2>&1; fi || no "$n: exit $?"; }
 for w in 1 2; do

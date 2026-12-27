@@ -374,20 +374,18 @@ Level *lv_pi(Level *a, Level *b) {
                  hmk(L_IMAX, lv_mk(L_SUCC, lv_hgt(a), NULL, 0), lv_hgt(b)));
 }
 
-/* EXPOUND_MODE=no-universes or zfc, or MLCHECK_RL_STAGES: the universes are strong limit stages inside V, each of cofinality above the size of the
+/* EXPOUND_MODE=no-universes or zfc: the universes are strong limit stages inside V, each of cofinality above the size of the
    one below. A function type that is not dependent stays at the higher of the two stages (so does a power
    set); only a dependent product goes above its domain's stage. */
 bool rl_stages(void) {
-  static int stages = -1; if (stages >= 0) return stages;
-  const Mode *m = mode_of("MLCHECK_RL_STAGES", getenv("MLCHECK_RL_STAGES") != NULL, "MLCHECK_RL_STRICT", getenv("MLCHECK_RL_STRICT") != NULL);
-  mode_use(m); return stages = m->stages;
+  static int stages = -1; if (stages < 0) stages = mode_get()->stages; return stages;
 }
-/* the strict rule: EXPOUND_MODE=zfc, or MLCHECK_RL_STRICT with MLCHECK_RL_STAGES */
-bool rl_strict(void) { static int strict = -1; if (strict < 0) strict = rl_stages() && mode_get()->strict; return strict; }
+/* the strict rule: EXPOUND_MODE=zfc */
+bool rl_strict(void) { static int strict = -1; if (strict < 0) strict = mode_get()->strict; return strict; }
 /* The strict rule, proved for the plain HOL model: every function type lies above its domain, imax(a+1, b), that is max(a+1, b),
    and a proposition when b is one. */
 Level *lv_pi2(Level *a, Level *b, bool dep) {
-  if (!rl_on || !rl_stages()) return lv_pi(a, b);
+  if (!rl_on) return lv_pi(a, b);
   Level *base = dep ? lv_pi(a, b) : lv_dual(lv_mk(L_IMAX, lv_lean(a), lv_lean(b), 0), hmk(L_IMAX, lv_hgt(a), lv_hgt(b)));
   if (!rl_strict()) return base;
   return lv_dual(lv_lean(base), hmk(L_IMAX, lv_mk(L_SUCC, lv_hgt(a), NULL, 0), lv_hgt(base)));
@@ -750,7 +748,7 @@ static bool nf_raise(Level *r, const NF *need, long shift, bool *changed) {
       /* stage model: a place that belongs to a Lean parameter p (max(?x, p)) is not raised to p + k when the
          other part belongs to another parameter: max(?y, q) takes it, so that e.g. the objects of a category
          end up one stage above the index type of a sum and not the index type above itself (a cycle) */
-      if (ua && ub && rl_stages() && !noCross()) {
+      if (ua && ub && !noCross()) {
         bool inA = false, inB = false;
         for (int i = 0; i < need->n; i++) if (need->v[i].p >= 0 && leanParam(need->v[i].p) && need->v[i].k - shift > 0) {
           newWalk(); if (hasLeanParam(r->a, need->v[i].p)) inA = true;

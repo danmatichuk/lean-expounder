@@ -115,7 +115,7 @@ static void textRec(Str *b) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = b
 /* the rule for the levels, a derivation's first record, once (docs/format.md) */
 static void ruleEntry(void) { Rec r; memset(&r, 0, sizeof r); r.k = 'x'; r.s = mode_entry(); r.slen = strlen(r.s); cw_rec(&W->cw, &r); }
 
-enum { F_EQ, F_TY, F_SUB };   /* F_SUB (EXPOUND_STAGES): lhs is a subset of rhs; written as an equation is, told by its rule */
+enum { F_EQ, F_TY, F_SUB };   /* F_SUB (the stage model): lhs is a subset of rhs; written as an equation is, told by its rule */
 /* need: the last place in the environment's order (CDecl.seq) that a fact rests on, needBy: the fact that names it (noteNeed); in the gaps */
 typedef struct {
   uint8_t kind; int needBy;
