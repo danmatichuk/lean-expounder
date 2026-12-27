@@ -14,9 +14,17 @@
 # says when each was. 1: one process, module after module. The levels are the same.
 # MODE (mode.sh): the rule that the levels are solved for: no-universes, also without --mode, or zfc. Level files of another rule are refused, an earlier round of
 # another rule is not taken; SOLVED or INPUT that does not say its rule needs --mode.
+# MERGE=<file with the names of the results, one a line>: after solving, level parameters of a declaration that have the same value in every use become one
+# (src/merge.cpp); MERGEONLY=<prefix>,..: only in modules with these prefixes. The outcome is N.merged.levels.ndjson, from the modules of N.merged.list, and
+# the check at the end is of that. N.levels.ndjson has all parameters, and is the one for later rounds: which parameters are merged depends on all uses.
+# It needs the solved file of every module, so with it nothing is taken over (ALL=1).
 # At the end, and in N.unsolved.txt: the declarations that could not be solved, which the level file leaves as Lean has them.
 here="$(cd "$(dirname "$0")" && pwd)"; . "$here/mode.sh"
 [ $MODE != lean ] || { echo "mode lean: nothing to solve, the export has Lean's own levels"; exit 1; }
+if [ -n "$MERGE" ]; then
+  [ -s "$MERGE" ] || { echo "MERGE: no names in $MERGE"; exit 1; }; [ -z "$3$PASS" ] || { echo "MERGE is for a round over all modules, without PASS: pass.py comes after it"; exit 1; }
+  ALL=1; MERGER=${MERGER:-$here/../src/mlmerge.exe}; [ -e "$MERGER" ] || { echo "no $MERGER: MERGER names the program"; exit 1; }
+fi
 N=${1:?which round}; P=${2:?export of Lean}; M=$3; S=$4; X=${EXPOUNDER:?the expounder program}; R=r_$N; W=$(pwd -W 2>/dev/null || pwd)
 [ ! -e exp_$N ] || { echo "exp_$N is there already: this round was run before"; exit 1; }; [ -z "$M" ] || [ -e "$S" ] || { echo "no level file with the other modules' levels"; exit 1; }
 ruled "$S" "$INPUT"
@@ -99,10 +107,16 @@ env ${M:+EXPOUND_LEVELS="$S"} bash "$here/levels.sh" --mode $MODE $N.out.list "$
 NEED=$NEED python "$here/unsolved.py" $N ${M:+"${S%.levels.ndjson}.unsolved.txt" "$M"} > $N.unsolved.msg; head -${LISTED:-60} $N.unsolved.msg
 python "$here/left.py" $N "$P" ${M:+"$S" "$M"} || exit 1
 [ -z "$REUSE" ] || SOLVER=$SOLVER PASS=$PASS SAME=$SAME solver_env python "$here/reuse.py" finish $N "$P" "$INPUT" "$NEED" || [ ! -e $N.earlier ] || exit 1
+F=$N
+if [ -n "$MERGE" ]; then
+  F=$N.merged; mkdir "$F" || exit 1
+  "$MERGER" $N.out.list $F.tsv ${MERGEONLY:+-only "$MERGEONLY"} -roots "$MERGE" -one -write $W/$F > $F.log 2>&1 || { echo "merging the level parameters failed:"; tail -3 $F.log; exit 1; }
+  grep '^all\|^changed' $F.log; mv $F/list $F.list; bash "$here/levels.sh" --mode $MODE $F.list "$P" $W/$F.levels.ndjson || exit 1; cp $N.left.txt $F.left.txt
+fi
 [ -n "$SKIPCHECK" ] && exit 0
 # the check: the export with the level file, nothing else
 unset ${!MLCHECK_@}
 echo "$P" > $N.check.list
-env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$N.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
+env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$F.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
 grep -a TOTAL $N.check.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" $N.check.tsv | grep -v "unknown constant" | cut -f1,3
 head -1 $N.unsolved.msg

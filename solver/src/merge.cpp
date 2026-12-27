@@ -4,10 +4,12 @@
 // have the same value in every use (up to a fixed offset), or a fixed value, become one parameter (or a number). A parameter of
 // a theorem that its statement does not mention is taken as 0. No use changes its levels, so nothing has to be solved again.
 //
-//   merge LIST OUT.tsv [-only PREFIX,PREFIX..] [-roots FILE] [-keep FILE] [-write DIR] [-nophantom]
+//   merge LIST OUT.tsv [-only PREFIX,PREFIX..] [-roots FILE] [-one] [-keep FILE] [-write DIR] [-nophantom]
 // -only: only declarations of modules with these prefixes change; -roots: declarations that keep their statement's parameters;
 // -one: a declaration that nothing uses gets a single parameter for all (one of -roots does not);
 // -keep: declarations left as they are; -write: the changed modules, and DIR/list
+// The rule for the levels plays no part: a declaration becomes an instance of itself, and every use has the levels that it had. Lean's quotient constants stay
+// as they are, the checkers have them built in. A list that is not in checking order is refused: a use would come after its declaration has been merged.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -107,9 +109,9 @@ static void load(const string &file, bool only) {
       if (k < 0) { if (len > 1) m.other.push_back(p); continue; }
       Decl d; d.mod = M; d.kind = k; d.name = S(parseStr(p)); d.fam = -1; d.used = false; d.uses = 0; d.type = -1;
       while (*p == ' ') p++; if (*p == '(') { p++; while (*p != ')') { d.ps.push_back(S(parseStr(p))); while (*p == ' ') p++; } p++; }
-      d.rest = p; if (k != QUOT) { d.type = parseInt(p); d.terms.push_back(d.type); if (k <= OPAQUE) d.terms.push_back(parseInt(p)); }
+      d.rest = p; d.type = parseInt(p); d.terms.push_back(d.type); if (k <= OPAQUE) d.terms.push_back(parseInt(p));
       if (k == CTOR) d.fam = S(parseStr(p));
-      d.fixed = !only; d.cls.assign(d.ps.size(), 0); d.off.assign(d.ps.size(), 0);
+      d.fixed = !only || k == QUOT; d.cls.assign(d.ps.size(), 0); d.off.assign(d.ps.size(), 0);
       if (declOf.count(d.name)) die("twice: " + str_[d.name]);
       declOf[d.name] = (int)ds.size(); m.decls.push_back((int)ds.size()); ds.push_back(move(d));
     }
@@ -189,6 +191,8 @@ int main(int argc, char **argv) {
   for (auto &s : files) { string n = s.substr(s.find_last_of("/\\") + 1); n = n.substr(0, n.size() - 5); bool o = only.empty(); for (auto &x : only) if (!n.compare(0, x.size(), x)) o = true; load(s, o); mods.back().name = n; }
   auto names = [&](const string &fn) { unordered_set<int> r; if (fn.empty()) return r; FILE *f = fopen(fn.c_str(), "rb"); if (!f) die("no " + fn); char b[8192]; while (fgets(b, 8192, f)) { string s = b; while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); string q = "\""; for (char c : s) { if (c == '"' || c == '\\') q += '\\'; q += c; } q += '"'; auto it = sid.find(q); if (it != sid.end()) r.insert(it->second); } fclose(f); return r; };
   unordered_set<int> R = names(roots), K = names(keep);
+  for (int r : R) if (!declOf.count(r)) die("no declaration " + str_[r] + ", named in " + roots);
+  if (!roots.empty() && R.empty()) die("no declaration of the modules is named in " + roots);
   size_t ne = 0, nl = 0; for (auto &m : mods) ne += m.e.size(), nl += m.l.size(); fprintf(stderr, "%d modules, %d declarations, %zu terms, %zu levels\n", (int)mods.size(), (int)ds.size(), ne, nl);
   for (auto &d : ds) { if (K.count(d.name)) d.fixed = true; }
   // families: constructors and true recursors follow their type; an equation of an implemented recursor follows the recursor
@@ -221,6 +225,7 @@ int main(int argc, char **argv) {
       else { size_t k = n - d.ps.size(); for (size_t p = 0; p < k; p++) { c.sigma[p] = atomLv(newParam()); c.gens.push_back((int)p); } for (size_t p = k; p < n; p++) c.sigma[p] = d.sigma[p - k]; for (int g : d.gens) c.gens.push_back(g + (int)k); }
       push(j); done[j] = 1; } }
   fprintf(stderr, "uses before their declaration: %d; constants without one: %d; declarations nothing uses: %d; %zu levels\n", late, noDecl, unusedN, lv.size());
+  if (late) die("the list is not in checking order");
   FILE *t = fopen(argv[2], "wb"); fprintf(t, "module\tname\tkind\tbefore\tafter\tuses\n");
   for (auto &d : ds) { const Mod &m = mods[d.mod]; fprintf(t, "%s\t%s\t%s\t%d\t%d\t%d\n", m.name.c_str(), str_[d.name].c_str(), kindName[d.kind], (int)d.ps.size(), (int)d.gens.size(), d.uses); tot.decls++; tot.before += d.ps.size(); tot.after += d.gens.size(); if (m.only) own.decls++, own.before += d.ps.size(), own.after += d.gens.size(); }
   fclose(t); printf("all: %lld declarations, %lld parameters before, %lld after\nchanged modules: %lld, %lld, %lld\n", tot.decls, tot.before, tot.after, own.decls, own.before, own.after);
@@ -243,8 +248,8 @@ int main(int argc, char **argv) {
           es[q] = st; } }
       o.s += string("(") + kindName[d.kind] + " " + str_[d.name] + " ("; for (size_t g = 0; g < d.gens.size(); g++) { if (g) o.s += ' '; o.s += str_[d.ps[d.gens[g]]]; } o.s += ")";
       // the rest of the line with its terms' new numbers
-      const char *p = d.rest.c_str(); if (d.kind == QUOT) { o.s += p; }
-      else { parseInt(p); o.s += " " + to_string(en[d.terms[0]]); if (d.kind <= OPAQUE) { parseInt(p); o.s += " " + to_string(en[d.terms[1]]); }
+      const char *p = d.rest.c_str();
+      { parseInt(p); o.s += " " + to_string(en[d.terms[0]]); if (d.kind <= OPAQUE) { parseInt(p); o.s += " " + to_string(en[d.terms[1]]); }
         if (d.kind != REC) o.s += p; else { const char *q = strstr(p, "(("); if (!q) o.s += p; else { o.s.append(p, q + 1 - p); p = q + 1; size_t k = 1; while (*p == '(' || *p == ' ') { if (*p == ' ') { o.s += *p++; continue; } p++; string cn = parseStr(p); int nf = parseInt(p); parseInt(p); o.s += "(" + cn + " " + to_string(nf) + " " + to_string(en[d.terms[k++]]) + ")"; if (*p == ')') p++; } o.s += p; } } }
       o.s += "\n"; }
     for (auto &x : m.other) if (x[0] != '(' || x.size() > 1) o.s += x + "\n"; o.s += ")\n"; string fn = write + "/" + m.name + ".sexp"; FILE *w = fopen(fn.c_str(), "wb"); fwrite(o.s.data(), 1, o.s.size(), w); fclose(w); fprintf(ls, "%s\n", fn.c_str()); bytesA += o.s.size(); neA += o.ne; }
