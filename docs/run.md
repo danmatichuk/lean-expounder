@@ -52,7 +52,7 @@ processes, memory.
 This rule asks more of the levels: every sort bounds the size of its types, so a function type can be no lower than its domain and its values. Many types come out
 higher than in Lean. What is general in the search for such levels is set by the mode itself (`zfcSettings` in `solver/src/main.c`; `conf.sh` can set each otherwise). `conf.sh` has
 what belongs to one proof, above all lists of names: which declarations get level parameters of their own (`MLCHECK_RL_POLYTHM`, `_POLYDEF`, `_POLYIND`, `_WIDEFIELD`), and exceptions to it.
-It also takes more memory: 8 processes on a whole proof of 4,774 modules needed up to 26.7 GB together, against about 15 GB for `no-universes`. Allow 30 GB, or set `WORKERS=<number>` lower; `HEAP` limits each process, not all together.
+Memory: 8 processes on a whole proof of 4,774 modules needed up to 26.7 GB together, and up to 26.9 GB in mode `no-universes`. Allow 30 GB in both, or set `WORKERS=<number>` lower; `HEAP` limits each process, not all together.
 Some proofs have to be changed for the rule; the changed declarations are then in the round's input (`INPUT`). A theorem may say something else at other levels: compare the statements of the results with Lean's.
 
 **Fewer level parameters.** The solver gives declarations many parameters, most of which have the same value wherever the declaration is used.
@@ -76,6 +76,12 @@ two levels (`x._stage`). `pass.py` adds them to the round's modules, and `levels
       bash $X/solver/scripts/levels.sh round.list proof.ndjson final.levels.ndjson
 
 This takes the solved file of every module, so a round over all of them.
+
+`--skip` is a choice: `pass.py` leaves the definitions listed there as they are, with the proofs inside them. Without it they get `_wp_` theorems too. The checker
+takes both forms, but the two sets of derivations do not have the same declarations: to compare with an earlier set, make both the same way.
+
+What nothing needs is not in the round's modules and stays as the export has it. If it uses a constant whose number of level parameters is another one now (a recursor of a type
+with merged parameters, for example), it no longer fits, and the level file names it in a last line `"without"` (`docs/format.md`). Such declarations are not read.
 
 ## 4. The derivations
 

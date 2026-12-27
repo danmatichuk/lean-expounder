@@ -84,6 +84,9 @@ record of each derivation names it, `(m "RULE" VERSION)`:
 
 - A level file has the same name and version in its first line, `"rule":{"name":"limit-stages","version":1}` (`shared/ndjson.h`). Programs from
   before that pass over it.
+- A level file can end with a line `{"without":[<names>]}`: declarations of the export that do not fit its levels, as they use a constant that has another number of
+  level parameters in the file. They are not read. A file that has such declarations and does not name them is refused, unless the
+  list of needed names is without them. Programs from before December 27, 2026 refuse a file with this line.
 
 `src/scan.c` gives the rule in the last column of `PREFIX.mod.tsv`, as `limit-stages 1`, or `-`. `sem_derivs.py` compares all derivations of a set
 with it before any session starts. The tests are in `tests/modes.sh`; `tests/rule.sh` checks a type for
