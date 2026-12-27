@@ -377,6 +377,7 @@ static void levelsRule(int v) {
   if (js[x].n == strlen(m->rule) && memcmp(js[x].s, m->rule, js[x].n) == 0 && ver == (uint64_t)m->version) return;
   bad("the levels of this file are for the rule %.*s %llu, and %s %s %d", (int)(js[x].n < 100 ? js[x].n : 100), js[x].s, (unsigned long long)ver, levelsInput ? "those before solving must be for" : "this run has", m->rule, m->version);
 }
+static struct { int *v; size_t n, cap; } levWithout;
 static void levelsLine(void *arg, const char *s, size_t n) {
   Nd *d = arg; p = s; pend = s + n; njs = 0;
   sp(); if (p >= pend) return;
@@ -396,6 +397,11 @@ static void levelsLine(void *arg, const char *s, size_t n) {
   if ((v = opt(o, "module")) >= 0) {
     LevMod m = { .name = textName(d, v), .after = textName(d, get(o, "after")), .at = -1 };
     GROW(levMod.v, levMod.n, levMod.cap, 64); levMod.v[levMod.n++] = m; return;
+  }
+  if ((v = opt(o, "without")) >= 0) {
+    if (js[v].t != J_ARR) bad("a list expected");
+    for (int k = js[v].first; k >= 0; k = js[k].next) { GROW(levWithout.v, levWithout.n, levWithout.cap, 64); levWithout.v[levWithout.n++] = nd_constName(d, nameRef(d, k)); }
+    return;
   }
   int first = d->ndecls; declLine(d, o);
   int of = (v = opt(o, "of")) >= 0 ? textName(d, v) : -1;
@@ -488,7 +494,7 @@ static void splitModule(Nd *d, const char *s) {
 static void readLevels(Nd *d, const char *path) {
   int old = d->ndecls; int *modOf = xmalloc((size_t)(old ? old : 1) * sizeof(int));
   for (int k = 0; k < d->nmods; k++) for (int q = 0; q < d->mods[k].n; q++) modOf[d->mods[k].decls[q]] = k;
-  fileName = path; lineNo = 0; levelsSeen = false; lev.n = levMod.n = 0;
+  fileName = path; lineNo = 0; levelsSeen = false; lev.n = levMod.n = levWithout.n = 0;
   eachLine(path, levelsLine, d);
   if (!levelsSeen) bad("an empty file");
   size_t nnew = 0; int replaced = 0, oldMods = d->nmods; IMap done, before, after, mods; im_init(&done, 1024);
@@ -521,6 +527,13 @@ static void readLevels(Nd *d, const char *path) {
     }
     lev.v[nnew] = lev.v[k]; lev.v[nnew++].at = lev.v[k].before ? (int)at : modOf[at];
   }
+  for (size_t k = 0; k < levWithout.n; k++) {   /* x and Impl.x: one declaration if the implementations are in place */
+    int c = levWithout.v[k]; uint64_t at; bool any = false; if (im_find(&done, (uint64_t)c, NULL)) bad("%s is declared, and named as left out", name_str(c));
+    Str b; str_init(&b); str_addf(&b, "Impl.%s", name_str(c)); int i = name_intern(b.s); str_free(&b);
+    if (im_find(&d->declOf, (uint64_t)c, &at) && at < (uint64_t)old) any = d->decls[at].left = true;
+    if (getenv("EXPOUND_IMPLEMENTATIONS") && im_find(&d->declOf, (uint64_t)i, &at) && at < (uint64_t)old) any = d->decls[at].left = true;
+    if (!any) bad("%s is named as left out, and is not in the export", name_str(c));
+  }
   /* the new ones, before their declarations and at the ends of their modules */
   if (nnew) qsort(lev.v, nnew, sizeof *lev.v, levCmp);
   im_init(&before, 256); im_init(&after, 256);
@@ -543,6 +556,7 @@ static void readLevels(Nd *d, const char *path) {
     free(d->mods); d->mods = ms; d->capmods = d->nmods; free(next); free(head);
   }
   printf("%s: %d declarations replaced, %zu new; %zu modules added\n", path, replaced, nnew, levMod.n);
+  if (levWithout.n) printf("%s: %zu declarations of the export left out, they do not fit these levels\n", path, levWithout.n);
   im_free(&mods); im_free(&done); im_free(&before); im_free(&after); free(modOf);
 }
 
@@ -624,7 +638,7 @@ bool nd_implemented(Nd *d, int k, NdDecl *out, int *name) {
   if (o != c) return !nd_decl(d, "", o);
   const char *s = name_str(c); if (native(s)) return true;
   NdDecl *i = nd_decl(d, "Impl.", c);
-  if (i) { *out = *i; out->name = x->name; out->type = x->type; out->lps = x->lps; out->nlps = x->nlps; if (x->bad) out->bad = x->bad; return true; }
+  if (i) { *out = *i; out->name = x->name; out->type = x->type; out->lps = x->lps; out->nlps = x->nlps; out->left |= x->left; if (x->bad) out->bad = x->bad; return true; }
   if (x->kind == ND_IND) return isStructure(x);
   if (x->kind == ND_CTOR) return isStructure(nd_decl(d, "", nd_constName(d, x->value)));
   size_t n = strlen(s);
@@ -710,6 +724,51 @@ uint32_t nd_share(NdExpr e, const uint32_t *us, bool *made) {
   shareRoom(shr.n + 1); size_t at = shareAt(&x); *made = shr.tab[at] == UINT32_MAX;
   if (*made) { GROW(shr.v, shr.n, shr.cap, 1024); shr.tab[at] = pos32(shr.n); shr.v[shr.n++] = x; }
   return shr.tab[at];
+}
+
+/* ---------------- what of the export does not fit a level file ---------------- */
+uint8_t *nd_misfits(Nd *d, bool impl, const IMap *other, int *n) {
+  uint8_t *no = xcalloc((size_t)(d->ndecls ? d->ndecls : 1), 1), *bad_ = xmalloc(d->nexprs ? d->nexprs : 1); int *num_ = xmalloc((d->nnames ? d->nnames : 1) * sizeof(int));
+  IMap gone; im_init(&gone, 256); *n = 0;
+  for (bool more = true; more; ) {
+    more = false; for (size_t k = 0; k < d->nnames; k++) num_[k] = -3;   /* a constant's number of levels, -1: not known, -2: it is gone, -3: not looked up */
+#define COUNT(a_) ({ uint32_t a = (a_); if (num_[a] == -3) { uint64_t v; int c = nd_constName(d, a); if (impl) c = nd_implName(c); \
+      NdDecl *x = nd_decl(d, "", c); if (!x && impl) x = nd_decl(d, "Impl.", c); \
+      num_[a] = im_find(&gone, (uint64_t)c, NULL) ? -2 : other && im_find((IMap *)other, (uint64_t)c, &v) ? (int)v - 1 : x ? x->nlps : -1; } num_[a]; })
+    for (size_t i = 0; i < d->nexprs; i++) {     /* an expression comes after its parts */
+      NdExpr *e = &d->exprs[i]; uint8_t b = 0;
+      switch (e->k) {
+        case NE_CONST: { int c = COUNT(e->a); b = c == -2 || (c >= 0 && c != (int)e->c); break; }
+        case NE_APP: case NE_LAM: case NE_PI: b = bad_[e->a] | bad_[e->b]; break;
+        case NE_LET: b = bad_[e->a] | bad_[e->b] | bad_[e->c]; break;
+        case NE_PROJ: b = bad_[e->c] | (COUNT(e->a) == -2); break;
+        default: break;
+      }
+      bad_[i] = b;
+    }
+#undef COUNT
+    for (int m = 0; m < d->nmods; m++) for (int q = 0; q < d->mods[m].n; q++) {
+      int k = d->mods[m].decls[q], c; NdDecl y, *x = &y;
+      if (!impl) { y = d->decls[k]; c = nd_constName(d, y.name); } else if (!nd_implemented(d, k, &y, &c)) continue;
+      if (no[k] || x->level || x->bad || (other && im_find((IMap *)other, (uint64_t)c, NULL))) continue;
+      bool b = bad_[x->type]; if (x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE) b |= bad_[x->value];
+      if (x->kind == ND_REC) for (int r = 0; r < x->nlist; r++) b |= bad_[x->list[3 * r + 2]];
+      if (b) { no[k] = 1; ++*n; more = true; im_update(&gone, (uint64_t)c, 1); }
+    }
+  }
+  im_free(&gone); free(bad_); free(num_); return no;
+}
+void nd_fits(Nd *d, bool impl, bool (*wanted)(const char *name)) {
+  if (!d->plain) return;
+  int n, some = 0; uint8_t *no = nd_misfits(d, impl, NULL, &n); char m[1200]; size_t at = 0; m[0] = 0;
+  for (int k = 0; n && k < d->ndecls; k++) if (no[k]) {
+    NdDecl y; int c = nd_constName(d, d->decls[k].name); if (!impl) y = d->decls[k]; else nd_implemented(d, k, &y, &c);
+    if (y.left || !wanted(name_str(c)) || !nd_need(d, k)) continue;
+    if (some++ < 3) { int w = snprintf(m + at, sizeof m - at, " %.300s", name_str(c)); at += w > 0 ? (size_t)w : 0; }
+  }
+  free(no); if (!some) return;
+  char b[2000]; snprintf(b, sizeof b, "the level file does not go with the export: %d declarations of the export use constants that have another number of levels in the file, and it does not name them as left out (\"without\"):%s%s. Write it again from its modules", some, m, some > 3 ? " .." : "");
+  raise_fail(b);
 }
 
 /* ---------------- what given theorems need (EXPOUND_THEOREMS) ---------------- */
@@ -844,7 +903,7 @@ static Two mkName(int c) {
   const char *s = name_str(c); GROW(mk.nm, mk.nnm, mk.capnm, 4096); mk.nm[mk.nnm] = twoS((Two){ 3, 5 }, s, strlen(s)); im_insert(&mk.names, (uint64_t)c, (uint64_t)mk.nnm); return mk.nm[mk.nnm++];
 }
 static Two mkDecl(const NdDecl *x, int name, uint64_t how) {
-  Nd *d = mk.d; Two h = twoI(twoI((Two){ 11, 13 }, how), x->kind); h = twoH(h, mkName(name)); h = twoI(h, x->bad != NULL); h = twoI(h, x->level); h = twoI(h, (uint64_t)x->nlps);
+  Nd *d = mk.d; Two h = twoI(twoI((Two){ 11, 13 }, how), x->kind); h = twoH(h, mkName(name)); h = twoI(h, x->bad != NULL); h = twoI(h, x->level); if (x->left) h = twoI(h, 29); h = twoI(h, (uint64_t)x->nlps);
   for (int k = 0; k < x->nlps; k++) h = twoH(h, mkName(nd_name(d, x->lps[k])));
   h = twoH(h, mk.ex[x->type]);
   if (x->kind == ND_DEF || x->kind == ND_THM || x->kind == ND_OPAQUE) h = twoH(h, mk.ex[x->value]);

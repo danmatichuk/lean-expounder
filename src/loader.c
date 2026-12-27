@@ -936,7 +936,7 @@ static Sx **levDecls = NULL; static int levNDecls = 0; static IMap levPos;
 static const char *levModule; static bool levHave, levAdd; static char *levPart = NULL; static int levLeft = 0, levMods = 0, levLate = 0;
 /* a constant -> the module of the export that it is in or comes after, from 1. levDep: the last of those that a declaration
    uses, levModDep: a module's. An added module goes there: no later than it must, as others may use it */
-static IMap levRank, levDone; static uint64_t levDep, levModDep;
+static IMap levRank, levDone, levPar, levRead; static uint64_t levDep, levModDep;
 static void levUse(int c) { uint64_t v; if (im_find(&levRank, (uint64_t)c, &v) && v > levDep) levDep = v; }
 void hash_left(const char *what, const char *why) { if (!getenv("EXPOUND_LEVELS_OUT")) return; levLeft++; printf("level file: left out: %s: %s\n", what, why); }
 static void jStr(const char *s, size_t n) {
@@ -1043,7 +1043,7 @@ static long jTerm(Term *t, long depth) {
 }
 static long jSxName(Sx *x) { const char *s = x->k == SX_A ? name_str(name_intern_n(x->s, (size_t)x->n)) : sx_str(x); return jName(s, strlen(s)); }
 static void levelsDecl(DeclCtx *c, Term *ty, Term *val, uint64_t t, uint64_t v, uint64_t h) {
-  uint64_t o; int id = name_intern(c->name); bool had = im_find(&levHash, (uint64_t)id, &o);
+  uint64_t o; int id = name_intern(c->name); bool had = im_find(&levHash, (uint64_t)id, &o); im_update(&levRead, (uint64_t)id, 1);
   if (had && o == hTwo(hTwo(hTwo(t, v), h), hName(name_intern(c->kind)))) return;
   if (im_find(&levDone, (uint64_t)id, NULL)) { hash_left(c->name, "it is declared twice"); return; }
   levDep = 0;
@@ -1087,14 +1087,14 @@ static void levelsDecl(DeclCtx *c, Term *ty, Term *val, uint64_t t, uint64_t v, 
 #undef I
   fputs(ind || ctor || rec ? "}]}}\n" : "}}\n", levOut); free(ps);
   if (had) levChanged++; else levNew++;
-  im_insert(&levDone, (uint64_t)id, 1);
+  im_insert(&levDone, (uint64_t)id, 1); im_update(&levPar, (uint64_t)id, (uint64_t)c->nlps + 1);
 }
 static void levelsOpen(void) {
   const char *out = getenv("EXPOUND_LEVELS_OUT"), *from = getenv("EXPOUND_LEVELS_FROM"), *hs = getenv("EXPOUND_LEVELS_HASHES");
   if (!out) return;
   if (!from || !hs) raise_fail("EXPOUND_LEVELS_OUT needs EXPOUND_LEVELS_FROM and EXPOUND_LEVELS_HASHES");
   nd_shaOn(); levNd = getenv("EXPOUND_LEVELS_MOVE") ? nd_openAlone(from) : nd_plain(nd_open(from)); FILE *in = fopen(hs, "rb"); if (!in) raise_fail("cannot read EXPOUND_LEVELS_HASHES");
-  IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos, &levRank, &levDone }; for (int k = 0; k < 9; k++) im_init(ms[k], 1024);
+  IMap *ms[] = { &levHash, &levNames, &levLv, &levClosed, &levOpen, &levVar, &levPos, &levRank, &levDone, &levPar, &levRead }; for (int k = 0; k < 11; k++) im_init(ms[k], 1024);
   size_t cap = 1 << 16; char *b = xmalloc(cap); bool said = false;
   while (fgets(b, (int)cap, in)) {
     char *x[5]; int n = 0; for (char *q = b; n < 5; q++) { x[n++] = q; q = strchr(q, '\t'); if (!q) break; *q = 0; }
@@ -1163,6 +1163,18 @@ static void hashDecl(DeclCtx *c) {
   if (hashOut) fprintf(hashOut, "%s\t%s\t%016llx\t%016llx\t%016llx\n", c->kind, c->name, (unsigned long long)t, (unsigned long long)v, (unsigned long long)h);
   im_insert(&hashSeen, (uint64_t)(uintptr_t)c->sx, 1);
 }
+/* the line "without" (ndjson.h) */
+static int levelsWithout(void) {
+  int n, given = 0, w = 0; uint8_t *no = nd_misfits(levNd, levImpl, &levPar, &n); if (!n) { free(no); return 0; }
+  long *v = xmalloc((size_t)n * sizeof(long));
+  for (int m = 0; m < levNd->nmods; m++) for (int q = 0; q < levNd->mods[m].n; q++) {
+    int k = levNd->mods[m].decls[q]; if (!no[k]) continue;
+    int c = nd_constName(levNd, levNd->decls[k].name); if (levImpl) c = nd_implName(c);
+    no[k] = 0; v[w++] = jNm(c); if (im_find(&levRead, (uint64_t)c, NULL) && given++ < 5) printf("level file: %s is in the modules as in the export, but what it uses has other levels\n", name_str(c));
+  }
+  fputs("{\"without\":[", levOut); for (int k = 0; k < w; k++) fprintf(levOut, k ? ",%ld" : "%ld", v[k]); fputs("]}\n", levOut);
+  free(v); free(no); return w;
+}
 static bool hashing(void) { static int on = -1; if (on < 0) { const char *p = getenv("EXPOUND_HASHES"); hashOut = p ? fopen(p, "wb") : NULL; hashBeta = getenv("EXPOUND_HASHES_BETA") != NULL; im_init(&hashSeen, 1024); on = hashOut != NULL; levelsOpen(); on = hashOut || levOut; } return on; }
 /* complete: every module of the list was read. false: a level file was asked for and is not written */
 bool hash_close(bool complete) {
@@ -1175,12 +1187,13 @@ bool hash_close(bool complete) {
   if (!out) return true;
   if (!complete) hash_left("the rest of the list", "the run ended before it");
   if (!levOut) { printf("level file: nothing of the list could be read for it; %s is not written\n", out); return false; }
-  bool ok = !ferror(levOut); if (fclose(levOut) != 0) ok = false;
+  int without = levLeft ? 0 : levelsWithout(); bool ok = !ferror(levOut); if (fclose(levOut) != 0) ok = false;
   levOut = NULL;
   if (levLeft) printf("level file: not complete, %d left out; %s is not written\n", levLeft, out);
   else if (!ok || (remove(out), rename(levPart, out) != 0)) { printf("level file: cannot write %s\n", out); ok = false; }
   if (levLeft || !ok) { remove(levPart); return false; }
   printf("level file: %d declarations of the export replaced, %d new, %d modules added\n", levChanged, levNew, levMods);
+  if (without) printf("level file: %d declarations of the export left out, they do not fit these levels\n", without);
   printf("level file: %ld names, %ld levels, %ld expressions new; of the export's %zu levels, %zu expressions (%zu and %zu different ones) taken %ld and %ld times\n", levN - (long)levNd->nnames + 1,
          levL - (long)levNd->nlevels + 1, levE - (long)levNd->nexprs + 1, levNd->nlevels - 1, levNd->nexprs, nd_shareLevels, nd_shareExprs, levSame[0], levSame[1]);
   if (getenv("EXPOUND_MEMDEBUG")) printf("level file: %ld times an expression of an earlier declaration\n", levOld[1]);
@@ -1842,6 +1855,7 @@ static void proofsBefore(File *f, Sx *x) {
 /* EXPOUND_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
    listed are left out (the cone of a theorem by declaration); inductive types are all kept */
 static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
+static bool onlyListed(const char *name) { int id = name_intern(name); return id < capOnly && onlySet[id]; }
 bool onlyWanted(const char *kind, const char *name) {
   if (!onlyInit) {
     onlyInit = true;
@@ -1864,11 +1878,12 @@ bool onlyWanted(const char *kind, const char *name) {
   }
   if (!onlySet) return true;
   if (strcmp(kind, "def") != 0 && strcmp(kind, "thm") != 0 && strcmp(kind, "opaque") != 0 && strcmp(kind, "axiom") != 0) return true;
-  int id = name_intern(name);
-  if (id < capOnly && onlySet[id]) return true;
+  if (onlyListed(name)) return true;
   onlySkipped++;
   return false;
 }
+/* whether EXPOUND_NEEDED names it; without the setting, all are */
+bool onlyNamed(const char *name) { onlyWanted("ind", name); return !onlySet || onlyListed(name); }
 static void decl(File *f, const char *modName, Sx *sx) {
   if (sx->k != SX_L || sx->n == 0 || sx->l[0]->k != SX_A) { printf("    unknown declaration form\n"); return; }
   Sx **l = sx->l; int n = sx->n;
@@ -1884,6 +1899,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
   if ((isA(l[0], "def") || isA(l[0], "thm") || isA(l[0], "opaque")) && n >= 2) {
     char *nm = sx_str(l[1]);
     if (derivation_isDone(nm)) {
+      if (!hashing() && !onlyWanted(kind, nm)) return;   /* a trusted module's too; for a level file every declaration is read */
       c.name = nm; c.done = true;
       if (isA(l[0], "def") && n == 6 && isI[3] && isI[4]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; idxs[1] = l[4]->i; nidx = 2; form = true; }
       else if ((isA(l[0], "thm") || isA(l[0], "opaque")) && n == 5 && isI[3]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; nidx = 1; form = true; }
@@ -2036,6 +2052,9 @@ static Sx **exportModule(File *f, const char *path, int *ndecls) {
     if (!nd_need(d, m->decls[q])) continue;
     if (!implNd) { ds[nd] = d->decls[m->decls[q]]; names[nd] = nd_constName(d, ds[nd].name); nd++; }
     else if (nd_implemented(d, m->decls[q], &ds[nd], &names[nd])) nd++;
+    else continue;
+    if (!ds[nd - 1].left) continue;
+    if (nd_theorems() || (getenv("EXPOUND_NEEDED") && onlyNamed(name_str(names[nd - 1])))) ds[nd - 1].bad = "the level file has no levels for it"; else nd--;
   }
   for (int q = 0; q < nd; q++) {
     NdDecl *x = &ds[q]; ndWant(b, x->type);

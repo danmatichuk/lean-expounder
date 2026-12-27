@@ -216,6 +216,13 @@ int main(int argc, char **argv) {
     if (!nd_isPath(s)) raise_fail("EXPOUND_THEOREMS is for exports of Lean: the list has another file");
     Nd *d = nd_open(s); if (d->ndecls) nd_need(d, 0);
   }
+  extern bool onlyNamed(const char *); Nd *fits = NULL;
+  if (getenv("EXPOUND_LEVELS")) for (int k = 0; k < nl; k++) {
+    const char *s = strncmp(lines[k], "statements ", 11) == 0 ? lines[k] + 11 : strncmp(lines[k], "trusted ", 8) == 0 ? lines[k] + 8 : lines[k];
+    if (!nd_isPath(s)) continue;
+    Nd *d = nd_open(s); if (d != fits) nd_fits(d, getenv("EXPOUND_IMPLEMENTATIONS") != NULL, onlyNamed);
+    fits = d;
+  }
   try_pop(&hl);
   } else { printf("uncaught exception: %s\n", g_exmsg ? g_exmsg : "Fail"); return 2; }
   outS = fopen(outPath, "w");

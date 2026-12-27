@@ -20,6 +20,7 @@ typedef struct {
   int np, ni, nmot, nmin, nf; bool flag;    /* flag: a type's isRec, a recursor's k */
   uint32_t *list; int nlist;                /* a type's constructors; a recursor's rules, three numbers each */
   bool level;                               /* from the level file: taken as it is */
+  bool left;                                /* the level file says that it does not fit its levels (nd_misfits) */
 } NdDecl;
 
 typedef struct { char *name; int *decls; int n, cap; } NdModule;
@@ -82,6 +83,15 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
    line: written for EXPOUND_IMPLEMENTATIONS, where Impl.x stands for x, and refused without it. "rule": the rule that the
    levels are for, as a derivation names it (mode.h), and refused in a run with another one; a file without it, from before it was
    written, is read only if EXPOUND_MODE names the mode. A file of EXPOUND_LEVELS_INPUT has Lean's levels: "lean-universes". */
+/* A constant can have another number of levels in the level file than in the export. What the export says about it, and the file does not
+   declare, then does not fit: a type's recursor that nothing uses, say, which the solver has left out. The file names all of these:
+     {"without":[<names>]}
+   They are not read. One that has to be (EXPOUND_NEEDED and EXPOUND_THEOREMS name it, or something needs it) fails.
+   nd_misfits: what of the export does not fit, or uses what does not, 1 by declaration; impl: the implementations in place; other: a
+   name's number of levels + 1 where it is another than d's, or NULL. *n: how many. nd_fits: a level file that leaves out less than it has
+   to is refused, but for declarations that are not wanted anyway */
+uint8_t *nd_misfits(Nd *d, bool impl, const IMap *other, int *n);
+void nd_fits(Nd *d, bool impl, bool (*wanted)(const char *name));
 /* EXPOUND_THEOREMS=<names, with commas>, or @<file> with a name a line, or "module <name>" for a module's theorems: of an
    export only the declarations that these need are read, by nd_need(d, k) for a module's declaration k. That is: the
    constants in what a declaration says, and on from there; an inductive type with its constructors and recursors; and what

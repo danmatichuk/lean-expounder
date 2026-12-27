@@ -80,10 +80,13 @@ def part(k):
         at = int(open(f + ".done").read()); j += 1
 with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex: list(ex.map(part, range(len(cuts) - 1)))
 if stop.is_set(): sys.exit("not complete")
-fail = []; tot = [0, 0]; src = None
+fail = {}; tot = [0, 0]; src = None      # a part reads modules of the earlier ones again: a failure counts once
 for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
     f = W + "/" + f; q = re.search(r"^TOTAL: \d+ modules; \d+ ok, (\d+) fail, (\d+) timeout", open(f + ".log", encoding="utf-8", errors="replace").read(), re.M)
-    tot = [x + int(y) for x, y in zip(tot, q.groups())]; fail += [l for l in open(f + ".tsv", encoding="utf-8", errors="replace") if l[:2] in ("F\t", "T\t")]
+    one = [l for l in open(f + ".tsv", encoding="utf-8", errors="replace") if l[:2] in ("F\t", "T\t")]
+    if [sum(l[0] == x for l in one) for x in "FT"] != [int(y) for y in q.groups()]: sys.exit(f + ".tsv: not the failures that the log counts")
+    for l in one:
+        if tuple(l.split("\t")[1:3]) not in fail: fail[tuple(l.split("\t")[1:3])] = l; tot["FT".index(l[0])] += 1
     if not os.path.isdir(f + ".derivs"): continue
     for x in os.listdir(f + ".derivs"):
         p = f + ".derivs/" + x
@@ -93,6 +96,6 @@ for f in sorted(x[:-5] for x in os.listdir(W) if x.endswith(".done")):
             src = s
         os.replace(p, O + "/derivs/" + (plain(x[:-6]) + ".deriv" if x.endswith(".deriv") else x))
     os.rmdir(f + ".derivs")
-open(O + "/failures.tsv", "w", encoding="utf-8", newline="\n").writelines(fail)
+open(O + "/failures.tsv", "w", encoding="utf-8", newline="\n").writelines(fail.values())
 have = sum(os.path.exists("%s/derivs/%s.deriv" % (O, m)) for m in mods); print("%d of %d modules; %d fail, %d timeouts" % (have, len(mods), *tot))
 sys.exit(0 if have == len(mods) else 1)
