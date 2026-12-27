@@ -81,13 +81,14 @@ Those are the constants in what a declaration says, and on from there; an induct
 recursors; an implemented recursor with its equations (`ImplAux.Iota`), an operation on `Nat` with its theorems
 (`ImplAux.NatOp`); and what literals, `Quot` and the stage settings use without naming it. The run prints how many there are.
 A name that the export does not have ends the run with exit code 2. `EXPOUND_NEEDED=<file>` is another setting: it takes the
-list as it is, and keeps all inductive types.
+list as it is. Where a derivation is written, an inductive type is left out with its constructors and recursors if the list names none of
+them; without one all types are kept. A line `optional <name>` in `EXPOUND_THEOREMS=@FILE` is for a name that need not be there.
 
 `EXPOUND_SPLIT=<new module>=<module>:<name>,<name>...` puts these declarations of a module, with what they use of it, into a
 module of their own right before it; the list then has a line for each (`PROOF.ndjson#<new module>`, `PROOF.ndjson#<module>`).
 
 `tools/pass.py` makes a solved round's modules ready for derivations (proofs inside definitions as theorems, theorems between
-levels; `--mode zfc` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, and goes on after a stop.
+levels; `--mode zfc` for the level rule of the plain HOL model), `tools/derivs.py` writes the derivations of a list in parts, with a heap limit, goes on after a stop, and says at the end whether the set is complete (`tools/derivs_check.py`; in mode `zfc` with the bounds of the levels, `tools/bounds.c`).
 `tools/slice.py` cuts what some declarations need out of solved modules, for a quick check of a few.
 
 ### Level files

@@ -43,7 +43,7 @@ needs no file but the derivation:
 
 What a declaration's facts and terms rest on must come before it in this order, or its proof could be a circle. That includes what a
 rule rests on without naming it: `nat`, on the theorems `ImplAux.NatOp.*` of its operation (`src/natops.h`). The program refuses such a
-declaration when it writes it ("circular: ..."), and a structure without its constructor; `src/scan.c` lists both for finished
+declaration when it writes it ("circular: ..."), one with a step that has no reason ("no reason: ...", rule `missing`), and an inductive type without one of its constructors; `src/scan.c` lists both for finished
 derivations (`PREFIX.wrong.tsv`), and `sem_derivs.py` stops at them.
 
 A variable is its number and its type. A reader that goes by the numbers alone, as the kernel checker does, must not meet two variables of
@@ -80,7 +80,8 @@ record of each derivation names it, `(m "RULE" VERSION)`:
 - Derivations from before December 2026 have no such record. A reader takes one only if it is told which rule to assume
   (`sem_derivs.py --assume-rule`, `sem_assume_rule`), and never if the derivation names a rule itself.
 - The `.bnd` files beside the derivations for `size-bounds` have the same record as their first line, as long as there are such files: the
-  bounds are to become a part of the derivation. `tools/bounds.c` copies it from the derivation.
+  bounds are to become a part of the derivation. `tools/bounds.c` copies it from the derivation. After it comes a line `(b "NAME" N ("P" K) ...)` for each declaration of the module: the largest of N and of each parameter P plus K bounds the
+  levels that its typing needs. The checkers refuse one that is too small.
 
 - A level file has the same name and version in its first line, `"rule":{"name":"limit-stages","version":1}` (`shared/ndjson.h`). Programs from
   before that pass over it.

@@ -5,7 +5,7 @@ The derivations of a whole proof, in parts, with the settings of the merged proo
 that does not say its rule needs --mode. The modules of a .sexp list say none. DIR is for one mode only.
 LIST: PROOF.ndjson#MODULE (with --levels PROOF.levels.ndjson) or MODULE.sexp, one a line, in checking order. The level file must have the
 ._stage theorems (tools/pass.py): no comparison of levels is taken without its theorem here.
---theorems: only what these need is read (EXPOUND_THEOREMS=@FILE); --needed: the names of the list (EXPOUND_NEEDED).
+--theorems: only what these need is read (EXPOUND_THEOREMS=@FILE: a name a line, "module NAME" for its theorems, "optional NAME" for one that need not be there); --needed: the names of the list (EXPOUND_NEEDED).
 --split NEW=MODULE:NAME,..: these declarations as a module of their own before MODULE (EXPOUND_SPLIT); DIR/list is LIST with it.
 --parts: the modules are cut into N runs of about the same number of facts (--facts, a table "module, facts" of an earlier set), J at a
 time. A run takes the modules before its own as they are. When its heap is past --stop MB it ends before the next module and is followed by another.
@@ -23,7 +23,7 @@ A = argparse.ArgumentParser()
 for x in "exe list out".split(): A.add_argument("--" + x, required=True)
 for x in "mode levels theorems needed facts scan bounds".split(): A.add_argument("--" + x)
 A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
-A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--most", type=int, default=24000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args()
+A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--most", type=int, default=24000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args(); a.exe = os.path.abspath(a.exe)
 SCAN = check.program(a.scan, a.exe); BOUNDS = check.program(a.bounds, a.exe, "bounds"); sys.stdout.reconfigure(encoding="utf-8")
 if a.theorems and a.needed: sys.exit("--theorems or --needed, not both")
 MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
@@ -71,7 +71,7 @@ def say(*x):
 HARMLESS = [re.compile("(?:" + x + ")") for x in (
     r"\S.*: \d+ decls, \d+ ok, ", r"TOTAL: ", r"stopping before ", r"  cache |\[mem\]|\[ids\]|    \[threads\]|overlap: |$",      # counts and memory; F, T and what is only trusted are looked at in the table
     r".*: \d+ declarations (?:in \d+ modules, |named by EXPOUND_THEOREMS need |of .* in a module before it, |replaced, )",                 # what was read
-    r".*: \d+ declarations of the export left out, they do not fit these levels$", r"    \d+ inductive types left out, EXPOUND_NEEDED",      # a declaration that needs one fails
+    r".*: \d+ declarations of the export left out, they do not fit these levels$", r"    \d+ inductive types left out, EXPOUND_NEEDED", r".*: \d+ of the optional names are not there$",      # a declaration that needs one fails
     r"    .*: (?:FAIL |TIMEOUT|ok \(|trusted \()", r"    \[heap limit\] declaration stopped ", r"    \[big nat\] ",                             # in the table as F or T, or slow
     r"    .*: stopped at the (?:heap|node|time) limit after .*, checked again alone$", r"    .*: failed, then checked after the caches were dropped: ",   # the second check is a whole one
     r"    \[derivation\] no fact for ", r"derivation: ",                    # asked for without a reason: a declaration that rests on one fails

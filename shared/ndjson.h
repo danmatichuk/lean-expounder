@@ -92,7 +92,7 @@ bool nd_projFnOf(Nd *d, int c);             /* whether c is one */
    to is refused, but for declarations that are not wanted anyway */
 uint8_t *nd_misfits(Nd *d, bool impl, const IMap *other, int *n);
 void nd_fits(Nd *d, bool impl, bool (*wanted)(const char *name));
-/* EXPOUND_THEOREMS=<names, with commas>, or @<file> with a name a line, or "module <name>" for a module's theorems: of an
+/* EXPOUND_THEOREMS=<names, with commas>, or @<file> with a name a line, or "module <name>" for a module's theorems, "optional <name>" for one that need not be there: of an
    export only the declarations that these need are read, by nd_need(d, k) for a module's declaration k. That is: the
    constants in what a declaration says, and on from there; an inductive type with its constructors and recursors; and what
    the checker uses without its name being there (needImplicit in ndjson.c) */

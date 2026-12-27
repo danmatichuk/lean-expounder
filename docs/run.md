@@ -8,8 +8,8 @@ goes on from the derivations: `Semantic/README.md` of Leanabelle.
 | 1. export | Lean, `lean/ExportProof.lean` | `proof.ndjson`, `proof.modules` |
 | 2. universe levels | the level solver, `solver/scripts/level_round.sh` | the round's solved modules and level file |
 | 3. final level file | `solver/scripts/levels.sh` with `tools/pass.py` | `final.levels.ndjson` |
-| 4. derivations | the expounder, `tools/derivs.py` | `d/derivs/<module>.deriv`, `d/list` |
-| 5. a look at the set | `src/scan.c` | tables of what is in it, and what makes it useless |
+| 4. derivations | the expounder, `tools/derivs.py` | `d/derivs/<module>.deriv`, `d/list`; for the model in plain HOL also `<module>.bnd` |
+| 5. a look at the set | `tools/derivs_check.py`, `src/scan.c` | what makes it useless, if anything; tables of what is in it |
 
 The levels are checked by one rule in all steps, chosen with `EXPOUND_MODE` for the expounder and the level solver: `no-universes` for a proof
 that goes to the model without universe axioms, `zfc` for one that goes to the model in plain HOL, `lean` for Lean's own levels. The scripts here
@@ -71,9 +71,10 @@ two levels (`x._stage`). `pass.py` adds them to the round's modules, and `levels
 
     sed 's/\r$//; s/^trusted //' g1.levels.list > round.list
     export HASHES=proof.hash SAME=same.txt        # proof.hash is from step 2
-    # for zfc: levels.sh --mode zfc, which pass.py takes over, and derivs.py --mode zfc in step 4
     PASS="python $X/tools/pass.py --exe $EXPOUNDER --needed r_g1/need.txt --out pass --skip $X/tools/wrap_skip.txt --same same.txt" \
-      bash $X/solver/scripts/levels.sh round.list proof.ndjson final.levels.ndjson
+      bash $X/solver/scripts/levels.sh --mode zfc round.list proof.ndjson final.levels.ndjson
+
+`--mode` as in step 2: `zfc` for the model in plain HOL; `pass.py` takes it over.
 
 This takes the solved file of every module, so a round over all of them.
 
@@ -86,22 +87,74 @@ with merged parameters, for example), it no longer fits, and the level file name
 ## 4. The derivations
 
 `order.list` has a line `proof.ndjson#<module>` for each module, in the round's order (`g1.order`), without the added ones of
-`g1.left.txt`, which the level file does not have:
+`g1.left.txt`, which the level file does not have. `roots.txt` has the results, a name or `module <name>` a line, and the names that the checkers' own
+code uses without a derivation saying so. `$L` is Leanabelle:
 
     touch g1.left.txt; grep -vxFf g1.left.txt g1.order | sed 's|^|proof.ndjson#|' > order.list
-    python $X/tools/derivs.py --exe $EXPOUNDER --list order.list --levels final.levels.ndjson --theorems results.txt --same same.txt --out d
+    { cat results.txt; python $L/Semantic/sem_keep.py --code-names | tr -d '\r' | sed 's/^/optional /'; } > roots.txt
+    python $X/tools/derivs.py --exe $EXPOUNDER --mode zfc --list order.list --levels final.levels.ndjson --theorems roots.txt --same same.txt --out d
 
-`results.txt` names the results, a name or `module <name>` a line, and what the checker's own code uses without a derivation saying so
-(`Semantic/sem_keep.py --code-names`). Only what these need is read, so each line of `d/failures.tsv` counts. A proof with `Cardinal` needs
-`--split`, as the checker proves something about it between two modules. The same command again goes on after a stop.
+- `--mode` is that of the levels, `zfc` for the model in plain HOL. Without it, and without `EXPOUND_MODE`, it is `no-universes`, and a level file for another rule is refused.
+- `optional <name>` is for a name that need not be there. A proof without cardinals, or a part of one, does not have all that the checkers' code can use;
+  a name without that word which the export does not have ends the run.
+- A proof with `Cardinal` needs `--split`, as the checkers prove something about it between two modules: its type, `Cardinal.mk` and the theorems between their levels become a
+  module of their own. For a level file of steps 2 and 3
+  `--split Mathlib.SetTheory.Cardinal.Defs.Quot=Mathlib.SetTheory.Cardinal.Defs:Cardinal.isEquivalent._trans`.
+- `--parts`, `--jobs`, `--heap`, `--stop`: how many parts, how many at once, and the megabytes for each. The same command again goes on after a stop.
+
+Only what the roots need is read. (`--needed LIST` takes a finished list of names instead, as it is. Types that it does not name are left out then, with their constructors and
+recursors.)
+
+It ends with exit code 0 and `complete: every step has its reason, every constant is declared before its use`, or with 1 and `not complete: ...`, and names what
+is wrong: a declaration without a derivation (`d/failures.tsv` has all), or something in the set that a checker would stop at (`tools/derivs_check.py` has the list). Nothing else has to
+be looked at; what the logs in `d/work/` can say besides is under "What the programs print" below.
+
+**The bounds of the levels.** In mode `zfc` each `X.deriv` has a file `X.bnd` beside it, for each declaration a bound of the levels that typing it needs. Both checkers of the model in
+plain HOL read it, and stop without it. `derivs.py` writes them once the set is complete (`tools/bounds.c`; `build.sh` builds it). By itself it is
+
+    ls d/derivs                                   # bounds.lst: the modules in their order, from derivs.py
+    $X/bounds.exe d/derivs
+
+It goes through the derivations until the bounds no longer change, three times as a rule. If they do not settle it says so, names what still changes, and writes no file.
+`d/derivs/bounds.extra` can have lines of the same form for declarations that a checker needs a higher bound for. No checker trusts a bound: it refuses one that is too small.
 
 ## 5. The set looked at without Isabelle
 
-    gcc -std=c11 -O2 -w -o scan $X/src/scan.c
-    ls d/derivs/*.deriv > files; ./scan t files
+`derivs.py` has done this for its own set. For one that comes from elsewhere:
 
-`t.wrong.tsv` must have its heading only. It lists circular proofs, structures without a constructor, and variables that the kernel checker
-cannot tell apart. `sem_derivs.py` in Leanabelle reads these tables, checks that the set is complete, in order and of one rule for the levels, and writes the sessions.
+    python $X/tools/derivs_check.py --derivs d/derivs --list d/list --mode zfc --exe $EXPOUNDER
+
+It ends with `complete`, or names what is wrong, with exit code 1. The tables it looks at are those of `src/scan.c`. `sem_keep.py` and `sem_derivs.py` of Leanabelle want them as files, and then
+check the set themselves and write the sessions:
+
+    ls d/derivs/*.deriv > files; $X/scan.exe t files; CONSTS=1 $X/scan.exe t files
+    tail -n +2 t.decl.tsv | cut -f2 > t.names; NOPROOFVALUE=1 $X/scan.exe t files t.names
+    python $L/Semantic/sem_keep.py --list d/list --scan t --out outside
+    python $L/Semantic/sem_derivs.py --derivs d/derivs --list d/list --scan t --outside outside --out code --name Dc --blocks
+
+`Semantic/README.md` there goes on from here (its step 5), with the kernel checker, too: that one gets a copy of `d/derivs`, or a folder of links, with the `.bnd` files.
+
+## What the programs print
+
+`derivs.py` takes a line in a log only if it is one of these (`HARMLESS` in it); any other line counts as wrong, and the set as not complete.
+
+| line | why it is no error |
+|---|---|
+| `... decls, ... ok, ... fail, ... timeout, ... trusted, ... by statement only`, `TOTAL: ...` | counts. `fail` and `timeout`: each such declaration is in `d/failures.tsv` and an error if it is needed. `trusted`: the four constants of `Quot`, which the model has itself; more than four are an error. `by statement only`: not 0 is an error |
+| `NAME: FAIL ...`, `NAME: TIMEOUT`, `[heap limit] declaration stopped` | the same declarations, as above. One that was stopped at the heap limit is made again in a run of its own |
+| `failed, then checked after the caches were dropped`, `stopped at the ... limit ..., checked again alone` | the second check is a whole one, and only its derivation is written |
+| `[derivation] no fact for ...`, `derivation: ...` | a step was asked for and had no reason. A declaration that would rest on one is made again, or fails with `no reason: ...`; none is written. `derivs_check.py` looks for such steps in the files, too |
+| `NAME: no rule (...)`, `rule NAME: not applied`, `the left side differs`, `equations of implemented recursors`, `no theorem for its levels` | an equation or theorem that the expounder does not use as a rule. It can prove less then, never something wrong: a declaration that would need it fails |
+| `declarations of the export left out, they do not fit these levels`, `inductive types left out, EXPOUND_NEEDED does not name them`, `of the optional names are not there` | nothing has asked for them. A declaration that uses one fails |
+| `stopping before ...: heap`, `cache`, `[mem]`, `[ids]`, `[threads]`, `overlap`, `[big nat]` | memory and time. A run that stops goes on in the next |
+
+A declaration of a form that the expounder does not know, a module that cannot be read, a run that ends without a result: errors. Of `scan`, any line is an error
+but the counts of the tables; steps by a rule that the checkers do not have (`no_rule`, `infer_gap`, `iota_fallback`, `nat_fallback` in `.mod.tsv`) are, too. `renamed variable that its type names, told apart by the
+kernel` in `.gap.tsv` is no error: the kernel checker does tell them apart. `let_facts` only counts.
+
+Of `bounds`, `settled after N rounds` is the outcome. The lines after it are figures. `with parameters not their own in the bound` is no error: such a parameter comes from a constant
+at a level that the declaration itself does not have, and the checkers take it as 0. `facts after the last declaration of X: of one that failed` can come with `--needed` only: the steps belong to a declaration that was not
+written, and no reader takes them up.
 
 ## Names from before
 

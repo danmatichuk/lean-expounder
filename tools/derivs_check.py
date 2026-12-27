@@ -104,7 +104,7 @@ def program(given, exe=None, x="scan"):
     sys.exit("no program %s: build.sh builds it, --%s names it" % (x, x))
 
 if __name__ == "__main__":
-    A = argparse.ArgumentParser(); [A.add_argument("--" + x, required=x in ("derivs", "list")) for x in "derivs list scan exe mode tables".split()]; A.add_argument("--jobs", type=int, default=2); a = A.parse_args()
+    A = argparse.ArgumentParser(); [A.add_argument("--" + x, required=x in ("derivs", "list")) for x in "derivs list scan exe mode tables".split()]; A.add_argument("--jobs", type=int, default=2); a = A.parse_args(); a.exe = a.exe and os.path.abspath(a.exe)
     if a.mode and not a.exe: sys.exit("--mode needs --exe")
     sys.stdout.reconfigure(encoding="utf-8")
     mods = [plain(name(l.strip())) for l in open(a.list, encoding="utf-8-sig") if l.strip() and not l.startswith("trusted ")]

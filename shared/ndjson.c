@@ -829,6 +829,7 @@ static int iotaOf(uint32_t type) {
   e = x[e.b]; while (e.k == NE_APP) e = x[e.a];
   return e.k == NE_CONST ? needConst(e.a) : -1;
 }
+static int notThere;   /* names after "optional" that the export does not have */
 static void needRoot(const char *s, size_t n) {
   while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
   while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
@@ -843,7 +844,10 @@ static void needRoot(const char *s, size_t n) {
     if (!any) { snprintf(m, sizeof m, "EXPOUND_THEOREMS: the export has no module %.*s", (int)(n - 7 < 500 ? n - 7 : 500), s + 7); raise_fail(m); }
     return;
   }
-  uint64_t i; if (!im_find(&nee.of, (uint64_t)name_intern_n(s, n), &i)) { snprintf(m, sizeof m, "EXPOUND_THEOREMS: the export has no declaration %.*s", (int)(n < 500 ? n : 500), s); raise_fail(m); }
+  bool opt = n > 9 && memcmp(s, "optional ", 9) == 0; if (opt) { s += 9; n -= 9; }
+  uint64_t i; bool there = im_find(&nee.of, (uint64_t)name_intern_n(s, n), &i);
+  if (opt && (!there || nee.v[i].d.left)) { notThere++; return; }
+  if (!there) { snprintf(m, sizeof m, "EXPOUND_THEOREMS: the export has no declaration %.*s", (int)(n < 500 ? n : 500), s); raise_fail(m); }
   needAt((int)i);
 }
 static void needAll(Nd *d) {
@@ -887,6 +891,7 @@ static void needAll(Nd *d) {
     needImplicit(x);
   }
   printf("%s: %d declarations named by EXPOUND_THEOREMS need %d of %d\n", d->path, roots, nee.ntodo, nee.n);
+  if (notThere) printf("%s: %d of the optional names are not there\n", d->path, notThere);
   d->need = nee.decls; free(nee.v); free(nee.todo); free(nee.seen); free(nee.st); im_free(&nee.of); im_free(&nee.iota);
 }
 bool nd_need(Nd *d, int k) { if (!nd_theorems()) return true; if (!d->need) needAll(d); return d->need[k]; }

@@ -81,6 +81,7 @@ refused nowhere x.list 'the export has no declaration nowhere'
 refused 'module M' x.list 'the export has no module M'
 refused @absent x.list 'cannot read absent'
 echo 'trusted A.sexp' > a.list; refused plain a.list 'the list has another file'
+EXPOUND_THEOREMS='plain,optional byR,optional not.there' "$exe" x.list > log || fail "optional" log; grep -q ': 1 of the optional names are not there' log || fail "optional: not said" log
 [ "$(EXPOUND_THEOREMS='module x' "$exe" x.list | grep -c 'EXPOUND_THEOREMS need 11 of ')" = 1 ] || fail "a module's theorems"
 # EXPOUND_SPLIT: byR and what it uses are a module of their own, before the rest
 printf 'x.ndjson#y\nx.ndjson#x\n' > s.list; mkdir d
