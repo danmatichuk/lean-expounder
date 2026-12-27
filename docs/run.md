@@ -111,7 +111,7 @@ With `--final final.names` the set is not complete if it lacks one of the names 
   module of their own. For a level file of steps 2 and 3
   `--split Mathlib.SetTheory.Cardinal.Defs.Quot=Mathlib.SetTheory.Cardinal.Defs:Cardinal.isEquivalent._trans`.
 - `--parts`, `--jobs`, `--heap`, `--stop`: how many parts, how many at once, and the megabytes for each. The same command again goes on after a stop.
-  The whole proof of GRH (4,439 modules, 157,720 declarations) took 32 minutes and up to 12.3 GB with `--parts 10 --jobs 2 --heap 11000 --stop 7000`, the bounds and the checks of step 5 included.
+  The whole proof of GRH (4,439 modules, 158,737 declarations) took 29 minutes and up to 12.5 GB with `--parts 10 --jobs 2 --heap 11000 --stop 7000`, the bounds and the checks of step 5 included.
 
 Only what the roots need is read. (`--needed LIST` takes a finished list of names instead, as it is. Types that it does not name are left out then, with their constructors and
 recursors.)
