@@ -38,6 +38,8 @@ for w in 1 2; do
   go d$w deep.list $w MLCHECK_DECL_SECONDS=20; grep '^[FT]' d$w.tsv && no "d$w: deep is not solved"; grep HEIGHTS d$w.out && no "d$w: heights"; grep -q '"deep"' d$w/Deep.sexp || no "d$w: deep is not written"
   go h$w hard.list $w MLCHECK_DECL_SECONDS=2; [ "$(grep '^[FT]' h$w.tsv | cut -f1-3)" = "$(printf 'T\tHard\thard')" ] || { no "h$w: hard alone should be out of time"; tail -5 h$w.out; }; grep -q '"easy"' h$w/Hard.sexp || no "h$w: easy is not written"
   go n$w deep.list $w MLCHECK_RL_SECONDS=0; grep -q 'deep: HEIGHTS 1 constraints fail: not solved in 0 s' n$w.out && grep -q '^  left out: deep$' n$w.out && ! grep -q '"deep"' n$w/Deep.sexp || { no "n$w: deep should be left out"; tail -5 n$w.out; }
+  go c$w deep.list $w MLCHECK_RL_CLOCK=0; grep -q 'deep: HEIGHTS 1 constraints fail: stopped by the clock' c$w.out && ! grep -q '"deep"' c$w/Deep.sexp || { no "c$w: the clock should stop deep"; tail -5 c$w.out; }
+  : > c$w.solved.hash; python "$here/unsolved.py" c$w > c$w.txt; grep -q 'deep.levels: stopped by the clock, a time limit$' c$w.unsolved.txt || { no "c$w: deep should be listed"; cat c$w.unsolved.txt; }
   : > n$w.solved.hash; python "$here/unsolved.py" n$w > n$w.txt; grep -q '^Deep.deep.levels: 1 constraints fail$' n$w.unsolved.txt || { no "n$w: deep should be listed"; cat n$w.unsolved.txt; }
 done
 cmp d1/Deep.sexp d2/Deep.sexp || no "one process and workers give other levels"

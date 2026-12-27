@@ -47,9 +47,17 @@ static bool seenAt(Level *l, long v) {
 }
 /* the time limit of the declaration also holds here (g_deadline): no comparison and no solving of heights runs past it. rl_on is off in some of them */
 bool rlRelevel = false;
+/* The work of solving heights, counted: a step of an evaluation or comparison is RL_STEP, a term that is looked at or copied 1, which is about the time that they
+   take. What the search gives up, and when, depends on this count alone, so that the levels are the same on a busy computer. Limits are given in seconds, of
+   RL_SECOND each: about two seconds of a fast processor. Nothing that is kept between declarations is counted, the count of a declaration is always the same */
+#define RL_STEP 20
+#define RL_SECOND 5e9
+static uint64_t rlWork = 0, rlWorkEnd = UINT64_MAX;
+double rl_worked(void) { return (double)rlWork / RL_SECOND; }
 static inline void lv_tick(void) {
   static uint32_t n = 0;
-  if ((++n & 4095) == 0 && g_has_deadline && now_sec() > g_deadline) { rl_on = rlRelevel; raise_timeout(); }
+  rlWork += RL_STEP;
+  if ((++n & 4095) == 0 && (rlWork > rlWorkEnd || (g_has_deadline && now_sec() > g_deadline))) { rl_on = rlRelevel; raise_timeout(); }
 }
 
 Level *lv_mk(int kind, Level *a, Level *b, int p) {
@@ -411,12 +419,14 @@ static Level **atoms = NULL; static int natoms = 0, capatoms = 0; static IMap at
 static long *lastCon = NULL; static int capLastCon = 0; static long curCon = -1;
 int rl_nunknowns(void) { return nunk; }
 long rl_nconstraints(void) { return ncons; }
-bool rl_late = false; static double rlLeft = 0;   /* see inTime */
+bool rl_late = false, rl_clocked = false; static double rlLeft = 0, clockLeft = 0;   /* see inTime */
 static double rl_seconds(void) { static double t = -1; if (t < 0) { const char *e = getenv("MLCHECK_RL_SECONDS"); t = e ? atof(e) : cfg.declTime; } return t; }
-/* MLCHECK_RL_LASTSECS: at least s more seconds, for the solve without free levels after those took the time */
-void rl_moreTime(double s) { if (rl_late || rlLeft < s) { rlLeft = s; rl_late = false; } }
+/* MLCHECK_RL_CLOCK: the seconds by the clock after which the heights of a declaration are given up, whatever was counted: far more than the counted ones need */
+static double rl_clock(void) { static double t = -1; if (t < 0) { const char *e = getenv("MLCHECK_RL_CLOCK"); t = e ? atof(e) : 60 + 10 * rl_seconds(); } return t; }
+/* MLCHECK_RL_LASTSECS: at least s more counted seconds, for the solve without free levels after those took the time */
+void rl_moreTime(double s) { if (!rl_clocked && (rl_late || rlLeft < s)) { rlLeft = s; rl_late = false; } }
 void rl_begin(void) {
-  rlLeft = rl_seconds(); rl_late = false;
+  rlLeft = rl_seconds(); clockLeft = rl_clock(); rl_late = rl_clocked = false;
   { extern void clearPadTy(void); clearPadTy(); }   /* types kept for the unknowns before */
   { extern void cert_unit(void); cert_unit(); }
   if (!unkInit) { im_init(&unkIdx, 1024); im_init(&applyMemo, 1024); unkInit = true; }
@@ -481,6 +491,7 @@ static int atomOf(Level *l, int depth) {
   return -2 - natoms++;
 }
 static bool nf_add(NF *f, int p, long k) {
+  rlWork += f->n;
   for (int i = 0; i < f->n; i++) if (f->v[i].p == p) { if (f->v[i].k >= k) return false; f->v[i].k = k; return true; }
   if (f->n == f->cap) { f->cap = f->cap ? 2 * f->cap : 4; f->v = xrealloc(f->v, f->cap * sizeof(LTerm)); }
   f->v[f->n].p = p; f->v[f->n].k = k; f->n++;
@@ -554,6 +565,7 @@ static Level *term_level(LTerm x) {
   return t;
 }
 static bool nf_dominated(const NF *f, LTerm x) {
+  rlWork += f->n;
   bool hasAtom = x.p <= -2;
   for (int i = 0; i < f->n && !hasAtom; i++) if (f->v[i].p <= -2) hasAtom = true;
   if (hasAtom) {
@@ -1071,7 +1083,7 @@ void rl_seedSave(void) {
   svOf = xrealloc(svOf, (nseedOf + 1) * sizeof(int)); svUp = xrealloc(svUp, nseedOf + 1);
   if (nseedOf) { memcpy(svOf, seedOf, nseedOf * sizeof(int)); memcpy(svUp, seedUp, nseedOf); }
 }
-static int keepTo[MAX_SEEDS]; static int keepTries; static double keepT0;   /* per seed: -1 dropped, else the seed that it is */
+static int keepTo[MAX_SEEDS]; static int keepTries; static double keepW0;   /* per seed: -1 dropped, else the seed that it is */
 static bool keepTry(const int *seeds, int ns, bool (*fits)(void)) {
   keepTries++;
   for (int u = 0; u < nseedOf; u++) {
@@ -1083,13 +1095,13 @@ static bool keepTry(const int *seeds, int ns, bool (*fits)(void)) {
   return fits();
 }
 static void keepAdd(const int *seeds, int ns, const int *ord, int lo, int hi, bool (*fits)(void)) {
-  if (lo >= hi || now_sec() - keepT0 > 10) return;   /* no more time for it: the rest is dropped */
+  if (lo >= hi || rl_worked() - keepW0 > 10) return;   /* no more work on it: the rest is dropped */
   for (int i = lo; i < hi; i++) keepTo[ord[i]] = ord[i];
   if (keepTry(seeds, ns, fits)) return;
   for (int i = lo; i < hi; i++) keepTo[ord[i]] = -1;
   if (hi - lo > 1) { int m = (lo + hi) / 2; keepAdd(seeds, ns, ord, lo, m, fits); keepAdd(seeds, ns, ord, m, hi, fits); return; }
   int x = ord[lo], tried = 0;
-  for (int i = 0; i < lo && tried < 6 && now_sec() - keepT0 < 10; i++) { int y = ord[i]; if (keepTo[y] != y || storedName(seeds[y]) != storedName(seeds[x])) continue;
+  for (int i = 0; i < lo && tried < 6 && rl_worked() - keepW0 < 10; i++) { int y = ord[i]; if (keepTo[y] != y || storedName(seeds[y]) != storedName(seeds[x])) continue;
     tried++; keepTo[x] = y; if (keepTry(seeds, ns, fits)) return; }
   keepTo[x] = -1;
 }
@@ -1098,7 +1110,7 @@ int rl_seedKeep(int *seeds, int ns, bool (*fits)(void)) {
   if (nseedOf == 0) return -1;
   for (int s = 1; s >= 0; s--) for (int k = 0; k < ns; k++) if (storedName(seeds[k]) == (s == 1)) ord[n++] = k;
   for (int k = 0; k < ns; k++) keepTo[k] = -1;
-  keepTries = 0; keepT0 = now_sec();
+  keepTries = 0; keepW0 = rl_worked();
   if (!keepTry(seeds, ns, fits)) return -1;
   keepAdd(seeds, ns, ord, 0, ns, fits);
   if (!keepTry(seeds, ns, fits)) return -1;   /* the last try may have been one that did not fit */
@@ -1354,21 +1366,33 @@ void rl_core(const char *who) {
   free(active); free(coreSave); coreSave = NULL; fflush(stdout);
 }
 
-/* The heights of a unit (since rl_begin) have the time of one declaration (MLCHECK_DECL_SECONDS, or MLCHECK_RL_SECONDS) together: rl_late is set when it is over. The declaration
-   that is checked at the moment, if any, does not lose what they take. Then every unknown is zero, as for heights that do not fit. */
+/* The heights of a unit (since rl_begin) have the counted seconds of one declaration (MLCHECK_DECL_SECONDS, or MLCHECK_RL_SECONDS) together: rl_late is set when they
+   are used up. rl_clocked: stopped by the clock (MLCHECK_RL_CLOCK), which must not change a level: such a unit is not solved. */
 static bool inTime(int (*f)(void *), void *x, int *res) {
   Handler h; double t0 = now_sec(), end = g_deadline; bool had = g_has_deadline, on = rl_on;
   if (rlLeft <= 0) rl_late = true;
+  if (clockLeft <= 0) rl_late = rl_clocked = true;
   if (rl_late) return false;
-  g_deadline = t0 + rlLeft; g_has_deadline = true;
+  uint64_t w0 = rlWork, wEnd = w0 + (uint64_t)(rlLeft * RL_SECOND); rlWorkEnd = wEnd;
+  g_deadline = t0 + clockLeft; g_has_deadline = true;
   if (TRY(h)) { *res = f(x); try_pop(&h); }
   else {
+    rlWorkEnd = UINT64_MAX;
     if (g_ex != EX_TIMEOUT) { g_deadline = end; g_has_deadline = had; rethrow(); }
+    if (rlWork <= wEnd) rl_clocked = true;
     rl_late = true; rl_on = on; gOn = false; fixOrd = NULL; free(ufPar); ufPar = NULL; free(partKey); partKey = NULL;
   }
-  double dt = now_sec() - t0;
-  g_deadline = end + dt; g_has_deadline = had; rlLeft -= dt;
+  rlWorkEnd = UINT64_MAX;
+  if (rlWork > wEnd) rl_late = true;   /* also when it was done before that was noticed */
+  double dt = now_sec() - t0; clockLeft -= dt;
+  g_deadline = end + dt; g_has_deadline = had; rlLeft -= (double)(rlWork - w0) / RL_SECOND;
   return !rl_late;
+}
+/* every height as in Lean, no free level: what a unit that is not solved gets */
+void rl_zero(void) {
+  rl_unseed(); solLevel = xrealloc(solLevel, (nunk ? nunk : 1) * sizeof(Level *));
+  for (int u = 0; u < nunk; u++) solLevel[u] = lv_zero;
+  im_clear(&applyMemo);
 }
 typedef struct { Str *report; long m; void (*bad)(int, const char *); } HeightJob;
 static int job_all(void *x) { return rl_solve(((HeightJob *)x)->report); }
@@ -1378,7 +1402,7 @@ static int job_parts(void *x) { return rl_solve_parts(((HeightJob *)x)->bad); }
 int rl_solve_timed(void (*bad)(int owner, const char *msg), long m, Str *report) {
   HeightJob j = { report, m, bad }; int res = 0;
   if (inTime(bad ? job_parts : m >= 0 ? job_prefix : job_all, &j, &res)) return res;
-  char msg[80]; snprintf(msg, sizeof msg, " not solved in %g s", rl_seconds());
+  char msg[120]; if (rl_clocked) snprintf(msg, sizeof msg, RL_CLOCKED); else snprintf(msg, sizeof msg, " not solved in %g s of counted steps", rl_seconds());
   solLevel = xrealloc(solLevel, (nunk ? nunk : 1) * sizeof(Level *));
   for (int u = 0; u < nunk; u++) { sol[u].n = 0; solLevel[u] = lv_zero; }
   im_clear(&applyMemo);

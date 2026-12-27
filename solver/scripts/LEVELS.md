@@ -111,7 +111,10 @@ The number of processes (`WORKERS`) does not count, as the levels do not depend 
 
 `test_order.sh` lets one process go back to an earlier module, as happens with several; `test_reuse.sh` changes one thing at a time on the small proof, and compares each round with one that solves everything.
 `test_time.sh`: a height is a graph with shared parts, and each part is worked out once (`seenAt`, `nf_eval` in `level.c`), however long it is written out.
-The solving of a declaration's heights has the time of a declaration too (`MLCHECK_DECL_SECONDS`, for the heights alone `MLCHECK_RL_SECONDS`); one that
-runs out of it has the line `HEIGHTS .. not solved in N s` and is listed as unsolved, in one process and in a worker.
+The solving of a declaration's heights has the time of a declaration too (`MLCHECK_DECL_SECONDS`, for the heights alone `MLCHECK_RL_SECONDS`), but in counted
+steps and not by the clock (`RL_SECOND` in `level.c`; a counted second is about two on a fast processor), as is what each search in it may take. So the levels do not
+depend on how busy the computer is. One that runs out has the line `HEIGHTS .. not solved in N s of counted steps`.
+The clock stops the heights of a declaration only after far more than that (`MLCHECK_RL_CLOCK`, 60 s and ten times the counted seconds). Then it is `stopped by the clock`:
+listed as unsolved, with Lean's levels, and not taken over by a later round.
 
 `test_levels.sh small.ndjson round-folder modules.txt` runs two rounds and compares: all modules, then only those named.

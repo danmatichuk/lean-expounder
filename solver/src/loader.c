@@ -1240,11 +1240,11 @@ static void usTerm(Term *t, IMap *seen) {
   if (t->kind == K_PROJ) { usTerm(t->u.pj.e, seen); return; }
   if (t->kind == K_APP || t->kind == K_LAM || t->kind == K_PI || t->kind == K_LET) { usTerm(t->u.c.a, seen); usTerm(t->u.c.b, seen); }
 }
-static bool rl_usualTry(int lo, int hi, Level *c, double t1) {   /* all, or by halves */
-  if (hi <= lo || rl_late || now_sec() > t1) return false;
+static bool rl_usualTry(int lo, int hi, Level *c, double w1) {   /* all, or by halves */
+  if (hi <= lo || rl_late || rl_worked() > w1) return false;
   if (rl_try_raise_set(usX + lo, hi - lo, c)) return true;
   if (hi - lo == 1) return false;
-  int mi = (lo + hi) / 2; bool a = rl_usualTry(lo, mi, c, t1), b = rl_usualTry(mi, hi, c, t1); return a || b;
+  int mi = (lo + hi) / 2; bool a = rl_usualTry(lo, mi, c, w1), b = rl_usualTry(mi, hi, c, w1); return a || b;
 }
 static void rl_usual(void) {
   const char *e = getenv("MLCHECK_RL_USUAL"); if (!e || rl_nunknowns() == 0) return;
@@ -1252,7 +1252,7 @@ static void rl_usual(void) {
   nusX = 0; IMap seen; im_init(&seen, 256);
   for (int i = 0; i < nrlAdded; i++) { usTerm(rlAdded[i]->ty, &seen); if (rlAdded[i]->kind == C_DEF) usTerm(rlAdded[i]->value, &seen); }
   im_free(&seen);
-  if (nusX) rl_usualTry(0, nusX, lv_up(lv_zero, atoi(e)), now_sec() + 4);
+  if (nusX) rl_usualTry(0, nusX, lv_up(lv_zero, atoi(e)), rl_worked() + 4);
 }
 static File *rlFile = NULL;
 static void forgetTemp(File *f);
@@ -1486,9 +1486,9 @@ static void rl_close(void) {
     if (getenv("MLCHECK_RL_POLYFORCE")) { fitParts = parts; bad = !rlFits(); }
     bool stored = false; for (int k = 0; k < ns; k++) if (isStored(seeds[k])) stored = true;
     if (bad && seedRepair()) {   /* merge or drop as few as possible, then again */
-      int n0 = ns, n = ns, round = 0; double t0 = now_sec();
+      int n0 = ns, n = ns, round = 0; double w0 = rl_worked();
       int all[MAX_SEEDS]; memcpy(all, seeds, sizeof all); rl_seedSave(); fitParts = parts;
-      while (bad && !rl_late && round < 40 && now_sec() - t0 < 8 && (n = rl_seedRepair(seeds, n)) > 0) {
+      while (bad && !rl_late && round < 40 && rl_worked() - w0 < 8 && (n = rl_seedRepair(seeds, n)) > 0) {
         round++; str_init(&rq); rlQuiet = true; bad = rl_solve_timed(parts ? rlPartBad : NULL, -1, &rq); rlQuiet = false; str_free(&rq);
       }
       bool slow = false;
@@ -1526,6 +1526,8 @@ static void rl_close(void) {
   else if (cfg.verbose) printf("    %s: heights ok (%d unknowns, %ld constraints)\n", rlFirst, rl_nunknowns(), rl_nconstraints());
   str_free(&rep);
   { static int ss = -1; if (ss < 0) ss = getenv("MLCHECK_RL_SEEDSTAT") ? 1 : 0; if (ss) for (int i = 0; i < nrlAdded; i++) seedStat(rlAdded[i]); }
+  struct { int *lps; int nlps, nseeds; uint8_t *sortLike; } *was = salloc((nrlAdded + 1) * sizeof *was);
+  for (int i = 0; i < nrlAdded; i++) { CDecl *d = rlAdded[i]; was[i].lps = d->lps; was[i].nlps = d->nlps; was[i].nseeds = d->nseeds; was[i].sortLike = d->sortLike; }
   if (!bad && thmFor && !indFor && ns > 0) rl_wideType(rlAdded[0]);   /* what is bounded, hence no seed */
   if (!bad && ns > 0) {
     /* the seeds: level parameters, after its own, of each declaration of the unit that mentions them; an
@@ -1568,6 +1570,10 @@ static void rl_close(void) {
   if (!bad && ns == 0 && !rlGroup) for (int i = 0; i < nrlAdded; i++) rl_wideType(rlAdded[i]);
   if (!bad) for (int i = 0; i < nrlAdded; i++) rl_wideFields(rlAdded[i]);
   if (!bad) rl_usual();
+  if (!bad && rl_clocked) {   /* some of the raising was not done: not the levels that another run gives */
+    for (int i = 0; i < nrlAdded; i++) { CDecl *d = rlAdded[i]; d->lps = was[i].lps; d->nlps = was[i].nlps; d->nseeds = was[i].nseeds; d->sortLike = was[i].sortLike; d->plain = NULL; }
+    rl_zero(); bad = 1; ns = 0; rlBadUnits++; printf("    %s: HEIGHTS 1 constraints fail:" RL_CLOCKED "\n", rlFirst); fflush(stdout);
+  }
   bool show = false; { const char *dn = getenv("MLCHECK_RL_SHOW"); show = false; if (dn) { size_t fl = strlen(rlFirst); for (const char *q = dn; *q; ) { size_t l = strcspn(q, ","); if (l == fl && strncmp(q, rlFirst, l) == 0) show = true; q += l; if (*q == ',') q++; } } }
   for (int i = 0; i < nrlAdded; i++) {
     CDecl *d = rlAdded[i];

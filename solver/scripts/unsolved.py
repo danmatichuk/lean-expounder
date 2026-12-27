@@ -20,8 +20,8 @@ for l in read(T+'.tsv'):
     elif t[0]=='T': rows[t[2]]=(strip(t[1]),'time or node limit')
 cur=[]; lev={}
 for l in read(T+'.out'):
-    l=l.rstrip('\r\n'); h=re.match(r' *(\S.*?): HEIGHTS (\d+) constraints? fail',l)
-    if h: lev[h.group(1)]='levels: %s constraints fail'%h.group(2)
+    l=l.rstrip('\r\n'); h=re.match(r' *(\S.*?): HEIGHTS (?:\(statement\) )?(\d+) (?:constraints?|parts) fail',l)
+    if h: lev[h.group(1)]='levels: stopped by the clock, a time limit' if 'stopped by the clock' in l else 'levels: %s constraints fail'%h.group(2)
     if l.startswith('  left out: '): cur.append(l[12:])
     else:
         m=re.match(r'(\S+): \d+ decls, ',l)
