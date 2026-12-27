@@ -25,10 +25,12 @@ static _Noreturn void stop(const char *what, const char *x) {
   fputc('\n', stderr); exit(2);
 }
 /* the switches from before EXPOUND_MODE: a run that still sets one would check by another rule than it asks for */
-static const char *const gone[] = {"EXPOUND_STAGES", "EXPOUND_STRICT", "MLCHECK_RL_STAGES", "MLCHECK_RL_STRICT"};
+static const char *const gone[] = {"EXPOUND_STAGES", "EXPOUND_STRICT", "MLCHECK_RL_STAGES", "MLCHECK_RL_STRICT", "MLCHECK_RL_NOINDRULE"};
 const Mode *mode_get(void) {
   static const Mode *used = NULL; if (used) return used;
-  for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) if (getenv(gone[i])) { fprintf(stderr, "%s is no setting any more: EXPOUND_MODE=no-universes or zfc instead\n", gone[i]); exit(2); }
+  for (size_t i = 0; i < sizeof gone / sizeof *gone; i++) if (getenv(gone[i])) {
+    fprintf(stderr, "%s is no setting any more: EXPOUND_MODE=no-universes or zfc says the whole rule, for structures too\n", gone[i]); exit(2);
+  }
   const char *e = getenv("EXPOUND_MODE"); if (!e) return used = &modes[0];
   for (int i = 0; i < NMODES; i++) if (strcmp(e, modes[i].name) == 0) return used = &modes[i];
   stop("no such mode", e);

@@ -145,7 +145,7 @@ A setting under its old name (`MLCHECK_...`) stops the run with a message that g
 The last two also set `EXPOUND_CTOR_STUCK=0`,
 `EXPOUND_CUM_STAGETY`, `EXPOUND_CUM_STAGEVAL` (`Cardinal,Ordinal`) and `EXPOUND_CUM_NOT` (`Cardinal.univ,Ordinal.univ`), where they are not set. For the solver `zfc` also sets how it searches (`zfcSettings` in `solver/src/main.c`).
 
-The switches from before (`EXPOUND_STAGES`, `EXPOUND_STRICT`, `MLCHECK_RL_STAGES`, `MLCHECK_RL_STRICT`) are gone. One that is set stops the run.
+The switches from before (`EXPOUND_STAGES`, `EXPOUND_STRICT`, `MLCHECK_RL_STAGES`, `MLCHECK_RL_STRICT`, `MLCHECK_RL_NOINDRULE`) are gone. One that is set stops the run.
 A derivation names its rule in its first record (`docs/format.md`).
 
 Same meaning as in the Standard ML version (`docs/design.md` describes them under their old names):

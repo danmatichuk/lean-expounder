@@ -60,7 +60,7 @@ for v in EXPOUND_STAGES=1 EXPOUND_STAGES=0 EXPOUND_STRICT=1; do no "${v%=*} is n
 mkdir n; for v in EXPOUND_DERIVATION=n/x EXPOUND_DERIVATION_DIR=n; do no 'EXPOUND_STAGE_NEED: no derivations' EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need $v "$exe" all.list; done
 EXPOUND_MODE=no-universes EXPOUND_STAGE_NEED=need "$exe" all.list > need.log || fail "EXPOUND_STAGE_NEED without derivations" need.log
 if [ -n "$SOLVER" ]; then
-  no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; for v in MLCHECK_RL_STAGES=1 MLCHECK_RL_STRICT=1 EXPOUND_STAGES=1; do no "${v%=*} is no setting any more" EXPOUND_MODE=zfc $v "$SOLVER" all.list; done
+  no 'no such mode' EXPOUND_MODE=zfg "$SOLVER" all.list; for v in MLCHECK_RL_STAGES=1 MLCHECK_RL_STRICT=1 MLCHECK_RL_NOINDRULE=1 EXPOUND_STAGES=1; do no "${v%=*} is no setting any more" EXPOUND_MODE=zfc $v "$SOLVER" all.list; done
   no 'MLCHECK_RELEVEL solves for a rule' MLCHECK_RELEVEL=1 "$SOLVER" all.list; no 'MLCHECK_RELEVEL solves for a rule' EXPOUND_MODE=lean MLCHECK_RELEVEL=1 "$SOLVER" all.list
   for m in no-universes zfc; do EXPOUND_MODE=$m MLCHECK_OUT=s.tsv "$SOLVER" all.list > s.log || fail "the solver" s.log; done
 fi
