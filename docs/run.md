@@ -52,6 +52,7 @@ processes, memory.
 This rule asks more of the levels: every sort bounds the size of its types, so a function type can be no lower than its domain and its values. Many types come out
 higher than in Lean. What is general in the search for such levels is set by the mode itself (`zfcSettings` in `solver/src/main.c`; `conf.sh` can set each otherwise). `conf.sh` has
 what belongs to one proof, above all lists of names: which declarations get level parameters of their own (`MLCHECK_RL_POLYTHM`, `_POLYDEF`, `_POLYIND`, `_WIDEFIELD`), and exceptions to it.
+It also takes more memory: 8 processes on a whole proof of 4,774 modules needed up to 26.7 GB together, against about 15 GB for `no-universes`. Allow 30 GB, or set `WORKERS=<number>` lower; `HEAP` limits each process, not all together.
 Some proofs have to be changed for the rule; the changed declarations are then in the round's input (`INPUT`). A theorem may say something else at other levels: compare the statements of the results with Lean's.
 
 **Fewer level parameters.** The solver gives declarations many parameters, most of which have the same value wherever the declaration is used.
