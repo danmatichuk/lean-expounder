@@ -212,4 +212,5 @@ New in the C version:
 
 ## License
 
-BSD 3-Clause, see [LICENSE](LICENSE).
+BSD 3-Clause ([LICENSE](LICENSE)), except as listed in [NOTICE](NOTICE): `lean/KReplay.lean` is under the Apache License,
+Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), as Lean is.
