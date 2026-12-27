@@ -6,6 +6,7 @@
 //
 //   merge LIST OUT.tsv [-only PREFIX,PREFIX..] [-roots FILE] [-keep FILE] [-write DIR] [-nophantom]
 // -only: only declarations of modules with these prefixes change; -roots: declarations that keep their statement's parameters;
+// -one: a declaration that nothing uses gets a single parameter for all (one of -roots does not);
 // -keep: declarations left as they are; -write: the changed modules, and DIR/list
 #include <algorithm>
 #include <cstdint>
@@ -148,7 +149,7 @@ static void use(Decl &d, const vector<int> &v) {
   (void)some; d.cls = c2;
 }
 // the classes as levels over the parameters that stay (sigma), their places (gens)
-static bool phantom = true;
+static bool phantom = true, one = false;
 static void close(Decl &d, bool root) {
   size_t n = d.ps.size(); d.sigma.assign(n, -1); d.gens.clear();
   vector<char> inType(n, 1);
@@ -157,6 +158,7 @@ static void close(Decl &d, bool root) {
     walk(m, {d.type}, [&](int, const E &x) { if (x.kind == SORT) todo.push_back(x.a); else if (x.kind == CONST) for (int j = 0; j < x.c; j++) todo.push_back(m.ls[x.b + j]); });
     while (!todo.empty()) { int i = todo.back(); todo.pop_back(); if (lSt[i] == lStamp) continue; lSt[i] = lStamp; const L &l = m.l[i]; if (l.kind == 4) inType[at.at(l.a)] = 1; else if (l.kind) { todo.push_back(l.a); if (l.kind > 1) todo.push_back(l.b); } }
     lStamp++; }
+  if (one && !d.fixed && !d.used && !root) { int a = -1; for (size_t p = 0; p < n; p++) if (!inType[p]) d.sigma[p] = num(0); else { if (a < 0) a = atomLv(newParam()), d.gens.push_back((int)p); d.sigma[p] = a; } return; }
   if (d.fixed || !d.used || root) { for (size_t p = 0; p < n; p++) if (inType[p] || d.fixed) { d.gens.push_back((int)p); d.sigma[p] = atomLv(newParam()); } else d.sigma[p] = num(0); return; }
   unordered_map<int, vector<int>> c; vector<int> order;
   for (size_t p = 0; p < n; p++) { if (!inType[p]) { d.sigma[p] = num(0); continue; } if (d.cls[p] == 0) { d.sigma[p] = num(d.off[p]); continue; } auto &x = c[d.cls[p]]; if (x.empty()) order.push_back(d.cls[p]); x.push_back((int)p); }
@@ -181,7 +183,7 @@ static int outLv(Out &o, int l) {
 
 int main(int argc, char **argv) {
   if (argc < 3) die("merge LIST OUT.tsv [options]"); vector<string> only; string roots, keep, write;
-  for (int i = 3; i < argc; i++) { string a = argv[i]; if (a == "-only") { string s = argv[++i]; size_t p; while ((p = s.find(',')) != string::npos) only.push_back(s.substr(0, p)), s = s.substr(p + 1); only.push_back(s); } else if (a == "-roots") roots = argv[++i]; else if (a == "-keep") keep = argv[++i]; else if (a == "-write") write = argv[++i]; else if (a == "-nophantom") phantom = false; else die("option " + a); }
+  for (int i = 3; i < argc; i++) { string a = argv[i]; if (a == "-only") { string s = argv[++i]; size_t p; while ((p = s.find(',')) != string::npos) only.push_back(s.substr(0, p)), s = s.substr(p + 1); only.push_back(s); } else if (a == "-roots") roots = argv[++i]; else if (a == "-keep") keep = argv[++i]; else if (a == "-write") write = argv[++i]; else if (a == "-one") one = true; else if (a == "-nophantom") phantom = false; else die("option " + a); }
   num(0); FILE *f = fopen(argv[1], "rb"); if (!f) die("no list"); char b[4096]; vector<string> files; while (fgets(b, 4096, f)) { string s = b; while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back(); if (s.compare(0, 8, "trusted ") == 0) s = s.substr(8); if (!s.empty()) files.push_back(s); } fclose(f);
   mods.reserve(files.size());
   for (auto &s : files) { string n = s.substr(s.find_last_of("/\\") + 1); n = n.substr(0, n.size() - 5); bool o = only.empty(); for (auto &x : only) if (!n.compare(0, x.size(), x)) o = true; load(s, o); mods.back().name = n; }
