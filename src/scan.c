@@ -171,7 +171,7 @@ static const char *const recs[] = {"Nat.rec", "Bool.rec", "List.rec", "WType.rec
 static const char *const ops[] = {"Nat.add", "Nat.mul", "Nat.pred", "Nat.sub", "Nat.pow", "ImplAux.NatOp.ble", "ImplAux.NatOp.beq",
   "Nat.div", "Nat.mod", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "Nat.gcd", "Nat.succ", 0};
 static const char *const eqrules[] = {"refl", "sym", "trans", "congApp", "congFun", "congProj", "binder", "eta", "beta", "delta", "zeta",
-  "pirr", "proj", "projT", "iota", "quot", "unit", "etaStruct", "eqn", "natLit", "thmEq", "natSucc", "nat", "sort", "levels", "subSort", "subPi", "sub", "stageEq", 0};
+  "pirr", "proj", "projT", "iota", "quot", "unit", "etaStruct", "eqn", "natLit", "thmEq", "natSucc", "nat", "sort", "levels", "subSort", "subPi", "sub", "stageEq", "subStage", 0};
 static const char *const tyrules[] = {"var", "sort", "const", "lit", "app", "lam", "pi", "let", "proj", "conv", "tyconv", "infer", "inferu", 0};
 
 typedef struct { char *s; size_t n; } Line;

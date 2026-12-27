@@ -1853,8 +1853,8 @@ static void proofsBefore(File *f, Sx *x) {
 }
 
 /* EXPOUND_NEEDED=<file of names>: definitions, theorems, opaque constants and axioms that are not
-   listed are left out (the cone of a theorem by declaration); inductive types are all kept that can be
-   declared with all their constructors (notWhole) */
+   listed are left out (the cone of a theorem by declaration); inductive types are kept, except where a derivation is
+   written (unneededTypes) */
 static uint8_t *onlySet = NULL; static int capOnly = 0; static bool onlyInit = false; static long onlySkipped = 0;
 static bool onlyListed(const char *name) { int id = name_intern(name); return id < capOnly && onlySet[id]; }
 bool onlyWanted(const char *kind, const char *name) {
@@ -1886,7 +1886,7 @@ bool onlyWanted(const char *kind, const char *name) {
 /* whether EXPOUND_NEEDED names it; without the setting, all are */
 bool onlyNamed(const char *name) { onlyWanted("ind", name); return !onlySet || onlyListed(name); }
 static void decl(File *f, const char *modName, Sx *sx) {
-  if (sx->k != SX_L || sx->n == 0 || sx->l[0]->k != SX_A) { printf("    unknown declaration form\n"); return; }
+  if (sx->k != SX_L || sx->n == 0 || sx->l[0]->k != SX_A) { report("an item", O_FAILED, "unknown declaration form", 0.0); return; }
   Sx **l = sx->l; int n = sx->n;
   DeclCtx c; memset(&c, 0, sizeof c); c.f = f; c.sx = sx; c.l = l; c.n = n;
   char kind[16]; int kn = l[0]->n < 15 ? l[0]->n : 15; memcpy(kind, l[0]->s, kn); kind[kn] = 0;
@@ -1904,7 +1904,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
       c.name = nm; c.done = true;
       if (isA(l[0], "def") && n == 6 && isI[3] && isI[4]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; idxs[1] = l[4]->i; nidx = 2; form = true; }
       else if ((isA(l[0], "thm") || isA(l[0], "opaque")) && n == 5 && isI[3]) { c.lps = lpsOf(l[2], &c.nlps); idxs[0] = l[3]->i; nidx = 1; form = true; }
-      if (!form) { printf("    unknown declaration form\n"); return; }
+      if (!form) { report("an item", O_FAILED, "unknown declaration form", 0.0); return; }
       if (!g_trustModule) { convDone = true; nDoneIdx = 0; im_clear(&f->openC); }
       run(f, modName, &c, idxs, nidx);
       if (convDone) {
@@ -1930,7 +1930,7 @@ static void decl(File *f, const char *modName, Sx *sx) {
     }
     form = true;
   }
-  if (!form) { printf("    unknown declaration form\n"); return; }
+  if (!form) { report("an item", O_FAILED, "unknown declaration form", 0.0); return; }
   c.name = sx_str(l[1]);
   if (!onlyWanted(c.kind, c.name)) return;
   c.lps = lpsOf(l[2], &c.nlps);
@@ -2121,59 +2121,33 @@ static void hashRest(File *f, const char *modName, Sx **decls, int n) {
   levelsModuleEnd(decls, n);
 }
 
-/* With EXPOUND_NEEDED, inductive types that the list does not name, of which a constructor is not in the module or names (its type
-   does) what nothing declares, as the list does not have it either: a derivation would have a type without its constructor. The type
-   with its constructors and recursors is left out: gone[q] for each of these items. The types of a block stay or go together; a type
-   that another one needs and that goes takes that one with it */
+/* With EXPOUND_NEEDED and derivations written, an inductive type is left out too, with its constructors and recursors, if the list has
+   none of these names (nor of the other types of its block): gone[q] for each such item. What such a type needs is not on the list either
+   and is not there, or it was not solved for: a derivation would have a type without its constructor, which no checker reads */
 static const char *baseOf(const char *rec) {   /* T of T.rec and T.rec_1 */
   const char *p = NULL; for (const char *q = rec; (q = strstr(q, ".rec")) != NULL; q++) if (q[4] == 0 || q[4] == '_') p = q;
   if (!p) return rec;
   char *r = malloc_m((size_t)(p - rec) + 1); memcpy(r, rec, (size_t)(p - rec)); r[p - rec] = 0; return r;
 }
-static bool *notWhole(File *f, Sx **decls, int n) {
+static bool *unneededTypes(Sx **decls, int n) {
   bool *gone = xcalloc(n ? n : 1, sizeof(bool)); onlyNamed("");
-  if (!onlySet || hashing()) return gone;
-  int *grp = xmalloc((n ? n : 1) * sizeof(int)), ng = 0; bool prev = false; IMap at, gOf; im_init(&at, 1024); im_init(&gOf, 256);
-#define NM(q) sx_str(decls[q]->l[1])
-#define KIND(q, k) (decls[q]->n >= 2 && isA(decls[q]->l[0], k))
+  if (!onlySet || hashing() || !(getenv("EXPOUND_DERIVATION_DIR") || getenv("EXPOUND_DERIVATION"))) return gone;
+  int *grp = xmalloc((n ? n : 1) * sizeof(int)), ng = 0, left = 0; bool prev = false; IMap of; im_init(&of, 256);
   for (int q = 0; q < n; q++) {
-    grp[q] = -1; if (decls[q]->n < 2 || isA(decls[q]->l[0], "refused")) { prev = false; continue; }
-    im_update(&at, (uint64_t)name_intern(NM(q)), (uint64_t)q);
-    if (KIND(q, "ind") && decls[q]->n == 8) { if (!prev) ng++; prev = true; grp[q] = ng - 1; im_update(&gOf, (uint64_t)name_intern(NM(q)), (uint64_t)grp[q]); } else prev = false;
+    Sx *x = decls[q]; grp[q] = -1; bool ind = x->n == 8 && isA(x->l[0], "ind");
+    if (ind) { if (!prev) ng++; grp[q] = ng - 1; im_update(&of, (uint64_t)name_intern(sx_str(x->l[1])), (uint64_t)grp[q]); }
+    prev = ind;
   }
-  bool *stay = xcalloc(ng ? ng : 1, sizeof(bool)), *out = xcalloc(ng ? ng : 1, sizeof(bool));
+  bool *stay = xcalloc(ng ? ng : 1, sizeof(bool));
   for (int q = 0; q < n; q++) {
-    uint64_t g; const char *of = KIND(q, "ctor") && decls[q]->n == 7 ? sx_str(decls[q]->l[4]) : KIND(q, "rec") ? baseOf(NM(q)) : NULL;
-    if (of && im_find(&gOf, (uint64_t)name_intern(of), &g)) grp[q] = (int)g;
-    if (grp[q] >= 0 && onlyListed(NM(q))) stay[grp[q]] = true;
+    Sx *x = decls[q]; uint64_t g; if (x->n < 2) continue;
+    const char *t = x->n == 7 && isA(x->l[0], "ctor") ? sx_str(x->l[4]) : isA(x->l[0], "rec") ? baseOf(sx_str(x->l[1])) : NULL;
+    if (t && im_find(&of, (uint64_t)name_intern(t), &g)) grp[q] = (int)g;
+    if (grp[q] >= 0 && onlyListed(sx_str(x->l[1]))) stay[grp[q]] = true;
   }
-  for (bool some = true; some; ) {
-    some = false;
-    for (int q = 0; q < n; q++) {
-      int g = grp[q]; if (g < 0 || stay[g] || out[g] || KIND(q, "rec")) continue;
-      int lack = -1; uint64_t v;
-#define THERE(c) (lookup(c) || (im_find(&at, (uint64_t)(c), &v) && (grp[v] >= 0 ? !out[grp[v]] : KIND(v, "quot") || onlyListed(name_str(c)))))
-      if (KIND(q, "ind")) for (int k = 0; k < decls[q]->l[6]->n && lack < 0; k++) { int c = name_intern(sx_str(decls[q]->l[6]->l[k])); if (!THERE(c)) lack = c; }
-      IMap seen; im_init(&seen, 64); int cap = 64, m = 0, *st = xmalloc(cap * sizeof(int)); if (decls[q]->l[3]->k == SX_I) st[m++] = (int)decls[q]->l[3]->i;
-      while (m > 0 && lack < 0) {
-        int i = st[--m]; if (im_find(&seen, (uint64_t)i, NULL)) continue;
-        im_insert(&seen, (uint64_t)i, 1); Expr *e = exprAt(f, i);
-        if ((e->r == RC || e->r == RJ) && !THERE(e->a)) lack = e->a;
-        if (m + 3 > cap) { cap *= 2; st = xrealloc(st, cap * sizeof(int)); }
-        if (e->r == RA || e->r == RL || e->r == RP) { st[m++] = e->a; st[m++] = e->b; }
-        else if (e->r == RLET) { st[m++] = e->a; st[m++] = e->b; st[m++] = e->c; }
-        else if (e->r == RJ) st[m++] = e->c;
-      }
-      free(st); im_free(&seen);
-      if (lack < 0) continue;
-      out[g] = some = true; if (!g_trustModule) printf("    %s: left out, not needed and not whole (no %s)\n", NM(q), name_str(lack));
-    }
-  }
-  for (int q = 0; q < n; q++) gone[q] = grp[q] >= 0 && out[grp[q]];
-#undef THERE
-#undef KIND
-#undef NM
-  free(grp); free(stay); free(out); im_free(&at); im_free(&gOf); return gone;
+  for (int q = 0; q < n; q++) if ((gone[q] = grp[q] >= 0 && !stay[grp[q]]) && isA(decls[q]->l[0], "ind")) left++;
+  if (left && !g_trustModule) printf("    %d inductive types left out, EXPOUND_NEEDED does not name them\n", left);
+  free(grp); free(stay); im_free(&of); return gone;
 }
 
 static int groupCounter = 0;
@@ -2221,7 +2195,7 @@ void load_module(const char *path, const char *modName) {
     /* done: checked or waiting; eager: an equation, or pulled forward for one: what such a
        declaration waits for is checked at once if the module declares it later (definitions,
        theorems, opaques, axioms; not inductive types, which keep their groups) */
-    bool *done = notWhole(f, decls, ndecls);
+    bool *done = unneededTypes(decls, ndecls);
     bool *eager = xcalloc(ndecls ? ndecls : 1, sizeof(bool));
     IMap posOf; im_init(&posOf, 1024);
     if (g_trustModule && hashing()) { levelsModule(decls, ndecls, modName); if (nd) nd_open(path)->hashed = true; }

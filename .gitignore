@@ -2,3 +2,4 @@
 results.tsv
 /tools/lists/
 *.bundle
+__pycache__/

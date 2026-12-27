@@ -49,7 +49,7 @@ cat > Q.sexp <<'Y'
 (E 9 const "Quot" (2))
 (E 10 pi 5 8)
 (E 11 pi 8 10)
-(def "q" () 11 9)
+(def "q" () 11 9 abbrev)
 )
 Y
 echo Q.sexp > q.list; mkdir q; "$G" q.list q.tsv -write q > q.txt 2>&1 || no "Quot"; grep -q '^(quot "Quot" ("u") [0-9]*)' q/Q.sexp || { no "Quot is not as it was"; cat q/Q.sexp; }

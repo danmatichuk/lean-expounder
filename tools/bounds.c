@@ -3,10 +3,11 @@
    of the levels: the sorts that typing its terms needs (T), those of its facts, and the bounds of the constants and
    facts of others that it uses, at the levels it uses them at. Written to DIR/M.bnd, a line (b "name" number ("p" k) ...)
    for each. A derivation's first record, its rule for the levels (docs/format.md), is the first line there too. Untrusted: the check fails
-   where one is too small. usage: bounds DIR
+   where one is too small. usage: bounds DIR (tools/derivs.py does it in mode zfc)
    A constructor raises its type's bound, which declarations before it have used; and Cardinal has the bound of the
-   facts that sem_card.ML takes. Both are known at the end only: with PRIOR=1 the files of the run before are read
-   first. Run it again until nothing changes (exit 3: something did). */
+   facts that sem_card.ML takes. Both are known at the end only: the derivations are gone through again, with the bounds of the round
+   before, until a round changes nothing. The files are written then, and only then. Exit code 2, with the reason, and no file: if the bounds
+   still change after ROUNDS rounds (40), if a derivation names a constant that none before it declares, or if one cannot be read. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -73,25 +74,32 @@ static struct { const char *c; int o[4]; int k; } prim[] = {   /* the premises p
   {"WType", {3, 3}, 3}, {"WType.mk", {3, 3}, 3}, {"WType.rec", {2, 3, 4}, 4},
   {"Cardinal", {4}, 4}, {0}};   /* the last: what Sem_Stage.card_facts asks for; every use of Cardinal has it, so the rule subStage too */
 static int *chunk, nch, cch; static int cb;
-static int *Pr, cPr, prior;   /* the bound (+1) of a type or Cardinal in the run before */
+static int *Pr, cPr;   /* the bound (+1) of a type or Cardinal in the run before */
 static const char *cardFacts[] = {"Cardinal", "Cardinal._quot", "Cardinal.mk._quot", "Setoid.r", "Cardinal.isEquivalent", "Cardinal.isEquivalent._stage2",
   "Cardinal.isEquivalent._symm", "Cardinal.isEquivalent._trans", 0}; static int cardK;
 static int through(int t, int top, int now) {
   if (t < 0 || t >= cT || (!top && St[t] == now)) return 0; if (!top) { St[t] = now; if (Own[t]) return F[Own[t] - 1]; }
   int b = 0; if (C1[t]) b = through(C1[t] - 1, 0, now); if (C2[t]) b = mx(b, through(C2[t] - 1, 0, now)); return b;
 }
-typedef struct { int s, b, n; int *ps; } Dec; static Dec *Q; static int nQ, cQ;
+typedef struct { int s, b; } Dec; static Dec *Q; static int nQ, cQ, q0;   /* the round's declarations; q0: where the module's begin */
+static struct Mod { char *name, *entry; int from, to; } *Ms; static int nM, cM;
 static const char *dir; static int changed; static char entry[256];   /* entry: the module's rule for the levels, or empty */
 static void name_out(FILE *f, int s) { fprintf(f, "\"%s\"", S[s]); }
-static void module_out(const char *mod) {
+static void file_name(char *fn, const char *mod) { snprintf(fn, 4096, "%s/%s.bnd", dir, mod); }
+static void module_end(const char *mod) {
   if (!*mod) return;
-  char fn[1024]; snprintf(fn, 1024, "%s/%s.bnd", dir, mod); FILE *f = fopen(fn, "wb"); if (!f) { perror(fn); exit(2); }
-  fputs(entry, f);
-  for (int q = 0; q < nQ; q++) { int s = Q[q].s; if (E[s].b + 1 != (s < cPr ? Pr[s] : 0)) changed = 1; }
-  for (int q = 0; q < nQ; q++) { Vec v = V[E[Q[q].s].b]; fputs("(b ", f); name_out(f, Q[q].s); fprintf(f, " %d", v.c);
-    for (int j = 0; j < v.n; j++) { fputs(" (", f); name_out(f, v.a[j][0]); fprintf(f, " %d)", v.a[j][1]); } fputs(")\n", f); }
-  if (fclose(f)) { perror(fn); exit(2); }
-  nQ = 0;
+  for (int q = q0; q < nQ; q++) { int s = Q[q].s; Q[q].b = E[s].b; if (E[s].b + 1 != (s < cPr ? Pr[s] : 0)) changed++; }
+  if (nM == cM) Ms = realloc(Ms, (cM = cM * 2 + 1024) * sizeof *Ms);
+  Ms[nM].name = strdup(mod); Ms[nM].entry = strdup(entry); Ms[nM].from = q0; Ms[nM++].to = nQ; q0 = nQ;
+}
+static void write_all(void) {
+  for (int m = 0; m < nM; m++) {
+    char fn[4096]; file_name(fn, Ms[m].name); FILE *f = fopen(fn, "wb"); if (!f) { perror(fn); exit(2); }
+    fputs(Ms[m].entry, f);
+    for (int q = Ms[m].from; q < Ms[m].to; q++) { Vec v = V[Q[q].b]; fputs("(b ", f); name_out(f, Q[q].s); fprintf(f, " %d", v.c);
+      for (int j = 0; j < v.n; j++) { fputs(" (", f); name_out(f, v.a[j][0]); fprintf(f, " %d)", v.a[j][1]); } fputs(")\n", f); }
+    if (fclose(f)) { perror(fn); exit(2); }
+  }
 }
 /* DIR/bounds.extra, lines A<tab>B: the bound of A covers that of B. For a structure whose typing as a definition uses an equation of a
    later declaration (sc_module.ML, mine) */
@@ -101,14 +109,16 @@ static void read_extra(void) {
   while (nX < 4096 && fgets(ln, sizeof ln, f)) { ln[strcspn(ln, "\r\n")] = 0; char *t = strchr(ln, '\t'); if (!t) continue; *t = 0; X[nX][0] = str(ln, strlen(ln)); X[nX++][1] = str(t + 1, strlen(t + 1)); }
   fclose(f);
 }
-static void read_prior(void) {
-  char list[1024], fn[1024]; static char ln[1 << 20]; snprintf(list, 1024, "%s/bounds.lst", dir); FILE *l = fopen(list, "rb"); if (!l) return;
-  while (fgets(fn, 1024, l)) { fn[strcspn(fn, "\r\n")] = 0; char g[2048]; snprintf(g, 2048, "%s/%s.bnd", dir, fn); FILE *f = fopen(g, "rb"); if (!f) { perror(g); exit(2); }
-    while (fgets(ln, sizeof ln, f)) { if (ln[1] == 'm') continue; p = ln + 2; int s = name(), c = num(), b = mk(c, 0, NULL), m = c; sp();
-      while (*p == '(') { p++; int q = name(), k = num(); p++; sp(); int a[1][2] = {{ q, k }}; b = mx(b, mk(0, 1, a)); if (k > m) m = k; }
-      GROW(Pr, cPr, s); Pr[s] = b + 1; for (int i = 0; cardFacts[i]; i++) if (!strcmp(cardFacts[i], S[s]) && m > cardK) cardK = m; }
-    fclose(f); }
-  fclose(l);
+/* the bounds of the round before, for the next one; of what changed, up to six are named if tell */
+static void next_round(int tell) {
+  for (int q = 0; q < nQ; q++) {
+    int s = Q[q].s, b = Q[q].b, m = V[b].c; GROW(Pr, cPr, s);
+    if (tell && Pr[s] != b + 1 && tell++ < 8) fprintf(stderr, "  still changing: %s\n", S[s]);
+    Pr[s] = b + 1; for (int j = 0; j < V[b].n; j++) if (V[b].a[j][1] > m) m = V[b].a[j][1];
+    for (int i = 0; cardFacts[i]; i++) if (!strcmp(cardFacts[i], S[s]) && m > cardK) cardK = m;
+  }
+  for (int i = 0; i < cE; i++) { if (E[i].def) { free(E[i].fs); free(E[i].ps); } memset(&E[i], 0, sizeof *E); }
+  for (int m = 0; m < nM; m++) { free(Ms[m].name); free(Ms[m].entry); } nM = nQ = q0 = 0; changed = 0;
 }
 /* the derivations' records: a module's start (M name), a text record (levels, declarations), a term or a fact by its tag */
 static unsigned char *B; static size_t N, P, capB; static FILE *lst; static int nt, nf; static char *rules[1024];
@@ -129,23 +139,24 @@ static int next(char *ln, size_t cap) {
     }
     int t = B[P++];
     if (t == 0xFF) P += 5;
-    else if (t == 1) { int c = rv(), n = rv(); if (c >= 1024) exit(2); free(rules[c]); rules[c] = malloc(n + 1); memcpy(rules[c], B + P, n); rules[c][n] = 0; P += n; }
+    else if (t == 1) { int c = rv(), n = rv(); if (c >= 1024) { fprintf(stderr, "a rule numbered %d\n", c); exit(2); } free(rules[c]); rules[c] = malloc(n + 1); memcpy(rules[c], B + P, n); rules[c][n] = 0; P += n; }
     else if (t == 2) { size_t n = rv(); if (n + 2 > cap) { fprintf(stderr, "a line too long\n"); exit(2); } memcpy(ln, B + P, n); ln[n] = '\n'; ln[n + 1] = 0; P += n; return 'x'; }
     else if (t == 0x20 || t == 0x21) rv();
     else if ((t >= 16 && t <= 25) || t == 0x30 || t == 0x31) return t;
     else { fprintf(stderr, "unknown record %d\n", t); exit(2); }
   }
 }
-int main(int argc, char **argv) {
-  if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
-  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); read_extra(); if (getenv("PRIOR")) read_prior();
-  size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
-  long hist[64] = {0}; int maxN = 0, topN = 0, maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
+/* once through all derivations; last: what it found is told */
+static int cap_line = 1 << 26; static char *ln;
+static long go_through(int last) {
+  size_t cap = cap_line; long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
+  static int maxT, maxF;   /* cleared at the next module, that of the next round too */
+  long hist[64] = {0}; int maxN = 0, topN = 0, maxAll = 0, top = 0;
   for (;;) {
     int tag = next(ln, cap), ok = tag != 0;
     if (!ok || (tag == 'x' && ln[0] == 'M')) {
-      if (nch) { fprintf(stderr, "facts after the last declaration of %s\n", mod); }
-      module_out(mod); nch = 0; cb = 0; ind = -1; if (!ok) break;
+      if (nch) { fprintf(stderr, "facts after the last declaration of %s: of one that failed\n", mod); }
+      module_end(mod); nch = 0; cb = 0; if (!ok) break;
       if (cT) { size_t z = (maxT + 1) * 4L; memset(T, 0, z); memset(U, 0, z); memset(R, 0, z); memset(D, 0, z); memset(Own, 0, z); memset(St, 0, z); memset(C1, 0, z); memset(C2, 0, z); } if (cF) memset(F, 0, (maxF + 1) * 4L); maxT = maxF = 0;
       strncpy(mod, ln + 2, 511); mod[strcspn(mod, "\r\n")] = 0; *entry = 0; continue;
     }
@@ -159,8 +170,8 @@ int main(int argc, char **argv) {
       if (i >= cT) { int o = cT; cT = i * 2 + 1024; int **A[8] = { &T, &U, &R, &D, &Own, &St, &C1, &C2 }; for (int q = 0; q < 8; q++) { *A[q] = realloc(*A[q], cT * 4L); memset(*A[q] + o, 0, (cT - o) * 4L); } }
       if (i > maxT) maxT = i;
       if (tag == 16) { int l = rv(); b = u = flat(l, 2); r = flat(l, 1); }
-      else if (tag == 17) { int s = bstr(), us[4096], n = rv(); if (n > 4096) return 2; for (int k = 0; k < n; k++) us[k] = rv();
-        if (s >= cE || !E[s].def) { miss++; if (miss < 20) fprintf(stderr, "no entry: %s in %s\n", S[s], mod); }
+      else if (tag == 17) { int s = bstr(), us[4096], n = rv(); if (n > 4096) { fprintf(stderr, "%s in %s: more than 4096 levels\n", S[s], mod); exit(2); } for (int k = 0; k < n; k++) us[k] = rv();
+        if (s >= cE || !E[s].def) { miss++; if (last && miss < 20) fprintf(stderr, "no entry: %s in %s\n", S[s], mod); }
         else for (int e = 0; e < 2; e++) { Vec v = V[e ? E[s].r : E[s].b]; int x = mk(v.c, 0, NULL);
           for (int j = 0; j < v.n; j++) { int q; for (q = 0; q < E[s].np && E[s].ps[q] != v.a[j][0]; q++);
             if (q < n) x = mx(x, flat(us[q], v.a[j][1])); else x = mx(x, mk(v.a[j][1], 0, NULL)); }   /* not a parameter of it: 0 there (SC_Fact.linst) */
@@ -196,8 +207,25 @@ int main(int argc, char **argv) {
       foreign += !!fo; if (v.n > maxN) { maxN = v.n; topN = s; } hist[m < 63 ? m : 63]++; if (m > maxAll) { maxAll = m; top = s; }
     }
   }
-  printf("declarations %ld, constants without entry %ld, with parameters not their own %ld, highest offset %d (%s)\n", nd, miss, foreign, maxAll, S[top]);
-  printf("most parameters in a bound %d (%s)\n", maxN, S[topN]);
+  if (lst) { fclose(lst); lst = NULL; } P = N = 0;
+  if (!last) return miss;
+  printf("declarations %ld, with parameters not their own in the bound %ld, highest offset %d (%s)\n", nd, foreign, maxAll, nd ? S[top] : "none");
+  printf("most parameters in a bound %d (%s)\n", maxN, nd ? S[topN] : "none");
   for (int i = 0; i < 64; i++) if (hist[i]) printf("highest offset %d: %ld declarations\n", i, hist[i]);
-  return changed ? 3 : 0;   /* a constant without entry: its declaration failed, and so did those that rest on it */
+  return miss;
+}
+int main(int argc, char **argv) {
+  if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
+  int most = getenv("ROUNDS") ? atoi(getenv("ROUNDS")) : 40;
+  HT = calloc(hN, 4); SH = calloc(sN, 4); ln = malloc(cap_line); mk(0, 0, NULL); read_extra();
+  for (int r = 1; ; r++) {
+    long miss = go_through(0);
+    if (r == 1) for (int m = 0; m < nM; m++) { char fn[4096]; file_name(fn, Ms[m].name); remove(fn); }   /* none of another run stays */
+    if (miss) { next_round(0); go_through(1); fprintf(stderr, "bounds: %ld uses of constants that no declaration before them is of: no file is written\n", miss); return 2; }
+    if (!changed) { printf("settled after %d rounds\n", r); break; }
+    if (r >= most) { int n = changed; next_round(1); fprintf(stderr, "bounds: not settled after %d rounds, %d declarations still change: no file is written\n", r, n); return 2; }
+    next_round(0);
+  }
+  write_all(); next_round(0); go_through(1);
+  return 0;
 }

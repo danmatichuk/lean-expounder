@@ -1,4 +1,4 @@
-"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT] [--scan PROGRAM]
+"""derivs.py --exe EXPOUNDER --list LIST --out DIR [--mode MODE] [--levels FILE] [--theorems FILE | --needed FILE] [--facts TSV] [--parts N] [--jobs J] [--heap MB] [--stop MB] [--same FILE] [--split TEXT] [--scan PROGRAM] [--bounds PROGRAM]
 
 The derivations of a whole proof, in parts, with the settings of the merged proof's.
 --mode: what the levels are for, lean, no-universes or zfc (EXPOUND_MODE; no-universes without either). The level file must be of its rule; one
@@ -14,15 +14,17 @@ DIR/derivs/MODULE.deriv for every module (X for a module X.impl, which the solve
 complete are not made again: start the same command again after a stop.
 A set is called complete, with exit code 0, only if the checkers can read it: nothing failed that is needed (with --needed, nothing of that
 list), and derivs_check.py finds nothing wrong, which looks at each run's derivations when it ends and at all of them at the end. Else the
-declarations are named and the exit code is 1. --scan: the program of src/scan.c, else the one beside the expounder."""
+declarations are named and the exit code is 1. A line in a log that is not one of those known to be harmless (HARMLESS below, docs/run.md) counts as wrong.
+In mode zfc the bounds of the levels are written too, DIR/derivs/MODULE.bnd, which the checkers of the model in plain HOL read (tools/bounds.c); a
+file bounds.extra that they need there is taken. --scan, --bounds: these programs, else those beside the expounder."""
 import argparse, concurrent.futures, os, re, shutil, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import derivs_check as check
 A = argparse.ArgumentParser()
 for x in "exe list out".split(): A.add_argument("--" + x, required=True)
-for x in "mode levels theorems needed facts scan".split(): A.add_argument("--" + x)
+for x in "mode levels theorems needed facts scan bounds".split(): A.add_argument("--" + x)
 A.add_argument("--split"); A.add_argument("--same", default="same.txt"); A.add_argument("--parts", type=int, default=24); A.add_argument("--jobs", type=int, default=2)
 A.add_argument("--heap", type=int, default=12000); A.add_argument("--stop", type=int, default=9000); A.add_argument("--most", type=int, default=24000); A.add_argument("--seconds", type=int, default=600); a = A.parse_args()
-SCAN = check.program(a.scan, a.exe); sys.stdout.reconfigure(encoding="utf-8")
+SCAN = check.program(a.scan, a.exe); BOUNDS = check.program(a.bounds, a.exe, "bounds"); sys.stdout.reconfigure(encoding="utf-8")
 if a.theorems and a.needed: sys.exit("--theorems or --needed, not both")
 MODE = a.mode or os.environ.get("EXPOUND_MODE") or "no-universes"
 if a.mode and os.environ.get("EXPOUND_MODE") not in (None, "", a.mode): sys.exit("--mode %s, and EXPOUND_MODE=%s" % (a.mode, os.environ["EXPOUND_MODE"]))
@@ -65,6 +67,25 @@ for i, x in enumerate(cost):
 cuts.append(len(order)); lock = threading.Lock(); stop = threading.Event()
 def say(*x):
     with lock: print(time.strftime("%H:%M:%S"), *x, flush=True)
+# what the expounder's logs say, and why it is no error here. Anything else is
+HARMLESS = [re.compile("(?:" + x + ")") for x in (
+    r"\S.*: \d+ decls, \d+ ok, ", r"TOTAL: ", r"stopping before ", r"  cache |\[mem\]|\[ids\]|    \[threads\]|overlap: |$",      # counts and memory; F, T and what is only trusted are looked at in the table
+    r".*: \d+ declarations (?:in \d+ modules, |named by EXPOUND_THEOREMS need |of .* in a module before it, |replaced, )",                 # what was read
+    r".*: \d+ declarations of the export left out, they do not fit these levels$", r"    \d+ inductive types left out, EXPOUND_NEEDED",      # a declaration that needs one fails
+    r"    .*: (?:FAIL |TIMEOUT|ok \(|trusted \()", r"    \[heap limit\] declaration stopped ", r"    \[big nat\] ",                             # in the table as F or T, or slow
+    r"    .*: stopped at the (?:heap|node|time) limit after .*, checked again alone$", r"    .*: failed, then checked after the caches were dropped: ",   # the second check is a whole one
+    r"    \[derivation\] no fact for ", r"derivation: ",                    # asked for without a reason: a declaration that rests on one fails
+    r"    .*: no rule \(", r"    rule .*: (?:not applied: |the left side differs: )", r"equations of implemented recursors: ", r"    .*: no theorem for its levels$")]   # an equation not used: it can only make a check fail
+def odd(f, at, nxt):
+    """what a run's log and table have against it besides failures"""
+    r = ["%s.log: %s" % (f, l) for l in open(f + ".log", encoding="utf-8", errors="replace").read().splitlines() if not any(h.match(l) for h in HARMLESS)]
+    own = set(raw[at:nxt])
+    for l in open(f + ".tsv", encoding="utf-8", errors="replace"):
+        x = l.rstrip("\n").split("\t")
+        if x[0] == "M" and x[1] in own:
+            if int(x[7]): r.append("%s: %s theorems taken by their statement only" % (x[1], x[7]))
+            if int(x[6]) > 4: r.append("%s: %s declarations taken unchecked, more than the four constants of Quot" % (x[1], x[6]))
+    return r
 def full(log):
     """the modules with a declaration that was stopped at the heap limit"""
     r = set(); hit = False
@@ -104,7 +125,7 @@ def part(k):
                 open(f + ".tsv", "w", encoding="utf-8", newline="\n").writelines(ls)
             lack = [x for x in raw[at:nxt] if not os.path.exists(d + "/" + x + ".deriv")]
             if lack: stop.set(); say("part %d stopped: no derivation of %s" % (k + 1, lack[:3])); return
-            check.scan(SCAN, f, [d + "/" + x + ".deriv" for x in raw[at:nxt]]); wrong = check.each([f])
+            check.scan(SCAN, f, [d + "/" + x + ".deriv" for x in raw[at:nxt]]); wrong = check.each([f]) + odd(f, at, nxt)
             if wrong: stop.set(); say("part %d stopped: the checkers would refuse this" % (k + 1)); check.show(wrong); return
             open(f + ".done", "w").write(str(nxt)); say("part %d: modules %d to %d, %d s; %s" % (k + 1, at + 1, nxt, time.time() - t, q[0][:100]))
         at = int(open(f + ".done").read()); j += 1; heap = a.heap
@@ -133,6 +154,11 @@ for f in done:
         own = [plain(name(l.strip())) for l in open(W + "/" + f + ".lst", encoding="utf-8") if not l.startswith("trusted ")]; end = int(open(W + "/" + f + ".done").read())
         check.scan(SCAN, W + "/" + f, ["%s/derivs/%s.deriv" % (O, m) for m in own if mods.index(m) < end])
 tables = [W + "/" + f for f in done]; bad = check.each(tables); more, home = check.together(O + "/derivs", mods, tables, check.rule(a.exe, MODE)); bad += more
+if MODE == "zfc" and not bad:
+    with open(O + "/derivs/bounds.lst", "w", encoding="utf-8", newline="\n") as o: o.writelines(m + "\n" for m in mods)
+    p = subprocess.run([BOUNDS, O + "/derivs"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT); out = p.stdout.decode("utf-8", "replace"); open(W + "/bounds.log", "w", encoding="utf-8").write(out)
+    if p.returncode: bad += ["bounds: " + l.strip() for l in out.splitlines()] or ["bounds: exit %d" % p.returncode]
+    else: print("bounds of the levels: " + out.splitlines()[0]); bad += check.bounds(O + "/derivs", mods, home, check.rule(a.exe, MODE))
 need = {l.rstrip("\r\n") for l in open(a.needed, encoding="utf-8")} if a.needed else None
 lost = [l.rstrip("\n").split("\t") for k, l in fail.items() if need is None or k[1] in need]
 if need is not None and len(fail) > len(lost): print("%d of the failures are not in %s" % (len(fail) - len(lost), a.needed))
