@@ -2,6 +2,7 @@
 # export is read. The modules that are as they were in an earlier round of this folder, with all they use, are taken from its level file
 # (reuse.py; EARLIER=<level file>: from that round only). ALL=1: every module is solved. The output says how many were reused and why others
 # were not, N.reuse.txt says it for each module.
+# CHECKSET="EXPOUND_DECL_SECONDS=900 ..": settings for the check at the end, in place of its own.
 # With MODULES (names, one a line) only these are solved, the others are taken from SOLVED, an earlier round's file, and nothing is checked.
 # r_N/ as round.sh unpacks it (conf.sh, lift.txt, mlcheck.exe, need.txt, changed/). EXPOUNDER, PASS: see levels.sh. SKIPCHECK=1: no check.
 # Made once and kept: PROOF.hash, and N.input.levels.ndjson (or INPUT), what differs from the export before solving: ImplAux.DPair
@@ -117,6 +118,6 @@ fi
 # the check: the export with the level file, nothing else
 unset ${!MLCHECK_@}
 echo "$P" > $N.check.list
-env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$F.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
+env EXPOUND_STOP_UNREAD=1 EXPOUND_LEVELS=$W/$F.levels.ndjson EXPOUND_MODE=$MODE EXPOUND_STAGE_NEED=$N.need EXPOUND_CUM_SAME=@${SAME:-same.txt} EXPOUND_NEEDED=$NEED EXPOUND_DECL_SECONDS=30 EXPOUND_NODE_LIMIT=40000000 EXPOUND_TEMP_LIMIT=20000000 EXPOUND_KEEP_TERMS=0 EXPOUND_HEAP_MB=${CHECKHEAP:-14000} $CHECKSET EXPOUND_OUT=$N.check.tsv "$X" $N.check.list > $N.check.out 2>&1; r=$?; echo "check: exit $r"; [ $r = 0 ] && grep -qa "^TOTAL" $N.check.out || { echo "the check did not finish"; grep -a "cannot read\|reader failure\|^uncaught" $N.check.out | head -5; exit 1; }
 grep -a TOTAL $N.check.out | cut -c1-160; echo "failing by themselves:"; grep "^[FT]" $N.check.tsv | grep -v "unknown constant" | cut -f1,3
 head -1 $N.unsolved.msg
