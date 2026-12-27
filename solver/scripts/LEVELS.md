@@ -35,8 +35,8 @@ before there was such a list, `left.py N proof.ndjson` in its folder makes it.
 
 ## The rule for the levels
 
-`level_round.sh --mode no-universes N ...` says which rule the levels are solved for (`EXPOUND_MODE`, see the README); so far there is no other
-one, and it is what a round has without `--mode`. `levels.sh` takes `lean`, too, for Lean's levels, as in the input file. `mode.sh` has what both
+`level_round.sh --mode no-universes N ...` says which rule the levels are solved for (`EXPOUND_MODE`, see the README): this one,
+which a round also has without `--mode`, or `zfc`. `levels.sh` takes `lean`, too, for Lean's levels, as in the input file. `mode.sh` has what both
 share. Without a mode `MLCHECK_RELEVEL` solves for an older rule, in which the universes are proper classes; `EXPOUND_MODE=lean` refuses it, as
 the result does not have Lean's levels.
 
@@ -116,5 +116,7 @@ steps and not by the clock (`RL_SECOND` in `level.c`; a counted second is about 
 depend on how busy the computer is. One that runs out has the line `HEIGHTS .. not solved in N s of counted steps`.
 The clock stops the heights of a declaration only after far more than that (`MLCHECK_RL_CLOCK`, 60 s and ten times the counted seconds). Then it is `stopped by the clock`:
 listed as unsolved, with Lean's levels, and not taken over by a later round.
+
+`MERGE=<file with the results' names>` merges level parameters after solving (`../src/merge.cpp`, `docs/run.md`); `test_merge.sh` tests it.
 
 `test_levels.sh small.ndjson round-folder modules.txt` runs two rounds and compares: all modules, then only those named.

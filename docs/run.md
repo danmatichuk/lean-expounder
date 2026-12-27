@@ -45,14 +45,32 @@ The model needs no universe axioms if the levels are chosen for it. The folder `
 if a result needs them, which step 4 shows. `solver/scripts/LEVELS.md` has the rest: rounds that start from an earlier one, several
 processes, memory.
 
+**For the model in plain HOL** (`zfc`) the round is
+
+    bash $X/solver/scripts/level_round.sh --mode zfc g1 proof.ndjson
+
+This rule asks more of the levels: every sort bounds the size of its types, so a function type can be no lower than its domain and its values. Many types come out
+higher than in Lean. What is general in the search for such levels is set by the mode itself (`zfcSettings` in `solver/src/main.c`; `conf.sh` can set each otherwise). `conf.sh` has
+what belongs to one proof, above all lists of names: which declarations get level parameters of their own (`MLCHECK_RL_POLYTHM`, `_POLYDEF`, `_POLYIND`, `_WIDEFIELD`), and exceptions to it.
+Some proofs have to be changed for the rule; the changed declarations are then in the round's input (`INPUT`). A theorem may say something else at other levels: compare the statements of the results with Lean's.
+
+**Fewer level parameters.** The solver gives declarations many parameters, most of which have the same value wherever the declaration is used.
+
+    echo My.theorem > results.txt
+    MERGE=results.txt bash $X/solver/scripts/level_round.sh --mode zfc g1 proof.ndjson
+
+makes such parameters one after solving (`solver/src/merge.cpp`), in both modes. Each declaration becomes an instance of itself, and the results named keep their parameters. `MERGEONLY=<prefix>,..` does it only in the
+modules whose names begin so. The outcome is `g1.merged.levels.ndjson` with `g1.merged.list`, and the round's check is of that file. Go on with these two in step 3. `g1.levels.ndjson` keeps all parameters and is
+the file for later rounds: which parameters are merged depends on every use in the proof, so a round that takes modules over cannot start from merged levels, and `MERGE` solves all modules.
+
 ## 3. The final level file
 
 The round lacks two kinds of theorems that a derivation needs: proofs inside definitions (`x._wp_0`) and those between a constant at
-two levels (`x._stage`). `pass.py` adds them to the round's modules, and `levels.sh` writes the level file from these:
+two levels (`x._stage`). `pass.py` adds them to the round's modules, and `levels.sh` writes the level file from these (after a round with `MERGE`, from `g1.merged.list`):
 
     sed 's/\r$//; s/^trusted //' g1.levels.list > round.list
     export HASHES=proof.hash SAME=same.txt        # proof.hash is from step 2
-    # with another mode: levels.sh --mode MODE, which pass.py takes over
+    # for zfc: levels.sh --mode zfc, which pass.py takes over, and derivs.py --mode zfc in step 4
     PASS="python $X/tools/pass.py --exe $EXPOUNDER --needed r_g1/need.txt --out pass --skip $X/tools/wrap_skip.txt --same same.txt" \
       bash $X/solver/scripts/levels.sh round.list proof.ndjson final.levels.ndjson
 
