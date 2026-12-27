@@ -39,7 +39,7 @@ cat > A.sexp <<'P'
 P
 echo A.sexp > l; : > same.txt; printf 'Num\nMain.result\n' > good; printf 'Num\nPort.zero\nMain.result\nPort.add\n' > more
 D() { "$py" -I "$here/../tools/derivs.py" --exe "$exe" --scan "$scan" --bounds "$here/../bounds.exe" --mode zfc --list l --same same.txt --out $1 --parts 1 --jobs 1 --heap 500 --stop 400 "${@:2}" > $1.txt 2>&1; }
-D a --final good || fail "all are there" a.txt; tail -1 a.txt | grep -q '^complete' || fail "not said" a.txt
+D a --final good || fail "all are there" a.txt; grep -q "^complete" a.txt || fail "not said" a.txt
 D b && grep -q '^not looked at: whether the final theories' b.txt || fail "without --final: not said" b.txt
 D c --final more && fail "two are lacking" c.txt; grep -q 'the final theories need 2 declarations that the set does not have.*: Port.zero, Port.add$' c.txt || fail "not named" c.txt; grep -q '^not complete' c.txt || fail "not said" c.txt
 C() { "$py" -I "$here/../tools/derivs_check.py" --scan "$scan" --exe "$exe" --mode zfc --derivs a/derivs --list l --tables k --jobs 1 --final $1 > k.txt 2>&1; }

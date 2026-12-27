@@ -16,7 +16,8 @@
                        later one of its module (a circle), a structure without its constructor, a variable that the kernel cannot tell from
                        another one of the same number (names below) (Semantic/sem_derivs.py)
    OUTPREFIX.const.tsv with CONSTS=1: per module, the constants its derivation names, and the theorems on which its rule nat
-                       rests, which it does not name (Semantic/sem_derivs.py) */
+                       rests, which it does not name (Semantic/sem_derivs.py); with a third column how one is used: nat, the
+                       operation of a step on numerals, literal, grows, a type that is part of itself at a larger level */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -526,7 +527,11 @@ int main(int argc, char **argv) {
     if (bad) { fprintf(o[0], "%s\t%s\n", mod, bad == 2 ? "the rule for the levels: a wrong or second entry, or not the first record" : "bad"); continue; }
     if (co) for (int k = 0; natop_table[k].op; k++) {
       bool used = false; for (u32 i = 1; i <= nf && !used; i++) used = rules[fr[i]] && !strcmp(rules[fr[i]], "nat") && !strcmp(constname(head(fl[i])), natop_table[k].op);
-      if (used) for (const char **ts = natop_table[k].thms; *ts; ts++) fprintf(co, "%s\tImplAux.NatOp.%s\n", mod, *ts);
+      if (used) { for (const char **ts = natop_table[k].thms; *ts; ts++) fprintf(co, "%s\tImplAux.NatOp.%s\n", mod, *ts); fprintf(co, "%s\t%s\tnat\n", mod, natop_table[k].op); }
+    }
+    if (co) {   /* what a checker needs without a name: Nat for a literal; that a type grows with its level (rule subStage without premises) */
+      bool lit = false; for (u32 i = 1; i <= nt && !lit; i++) lit = tk[i] == LIT; if (lit) fprintf(co, "%s\tNat\tliteral\n", mod);
+      const char *g = NULL; for (u32 i = 1; i <= nf; i++) if (!pool[fp[i]] && rules[fr[i]] && !strcmp(rules[fr[i]], "subStage") && (!g || strcmp(g, constname(fl[i])))) { g = constname(fl[i]); if (*g) fprintf(co, "%s\t%s\tgrows\n", mod, g); }
     }
     if (co) { qsort(cname, ncname, sizeof *cname, cmps); for (size_t k = 0; k < ncname; k++) if (!k || strcmp(cname[k], cname[k - 1])) fprintf(co, "%s\t%s\n", mod, cname[k]); for (size_t k = 0; k < nd; k++) free(dl[k].s); free(dl); for (int c = 0; c < nrules; c++) free(rules[c]); continue; }
     if (uo) {

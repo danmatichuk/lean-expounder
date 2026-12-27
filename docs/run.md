@@ -92,7 +92,7 @@ with merged parameters, for example), it no longer fits, and the level file name
     touch g1.left.txt; grep -vxFf g1.left.txt g1.order | sed 's|^|proof.ndjson#|' > order.list
     python $X/tools/theory_names.py --modules proof.modules $F/*.thy $L/Semantic/Bridge/* > final.names
     { cat results.txt final.names; python $L/Semantic/sem_keep.py --code-names | tr -d '\r' | sed 's/^/optional /'; } > roots.txt
-    python $X/tools/derivs.py --exe $EXPOUNDER --mode zfc --list order.list --levels final.levels.ndjson --theorems roots.txt --final final.names --same same.txt --out d
+    python $X/tools/derivs.py --exe $EXPOUNDER --mode zfc --list order.list --levels final.levels.ndjson --theorems roots.txt --final final.names --checkers $L/Semantic --same same.txt --out d
 
 **The roots.** The derivations have what the roots need and nothing else, so `roots.txt` must name all that anything after them uses:
 
@@ -101,7 +101,9 @@ with merged parameters, for example), it no longer fits, and the level file name
    module `Bridge.GRHPort` and what it rests on, `GRHBridge.nonvanishingElementary` for example; the line `module Bridge.GRHPort` would do as well. `theory_names.py` takes the names from the theories, so there is no list to keep;
 3. what the checkers' own code uses without a derivation saying so (`sem_keep.py --code-names`).
 
-With `--final final.names` the set is not complete if it lacks one of the names of 2, and they are listed. Without it `derivs.py` says that this was not looked at.
+With `--final final.names` the set is not complete if it lacks one of the names of 2, and they are listed. With `--checkers $L/Semantic` the same holds for 3, and for the order:
+`tools/checker_names.py` reads from the checkers' sources what they use, after what, and between which modules they prove something themselves. If a table there has another form
+than it knows, or a name of the set is in a place that it does not know, it says so and the set is not complete. Without the two options `derivs.py` says what was not looked at.
 `theory_names.py` ends with exit code 1 if the theories ask for something that the export does not have. A name that is only in an explanation in the theories, in `\<open>..\<close>`, counts too.
 
 - `--mode` is that of the levels, `zfc` for the model in plain HOL. Without it, and without `EXPOUND_MODE`, it is `no-universes`, and a level file for another rule is refused.
@@ -109,7 +111,8 @@ With `--final final.names` the set is not complete if it lacks one of the names 
   a name without that word which the export does not have ends the run.
 - A proof with `Cardinal` needs `--split`, as the checkers prove something about it between two modules: its type, `Cardinal.mk` and the theorems between their levels become a
   module of their own. For a level file of steps 2 and 3
-  `--split Mathlib.SetTheory.Cardinal.Defs.Quot=Mathlib.SetTheory.Cardinal.Defs:Cardinal.isEquivalent._trans`.
+  `--split Mathlib.SetTheory.Cardinal.Defs.Quot=Mathlib.SetTheory.Cardinal.Defs:Cardinal._quot,Cardinal.mk._quot,Cardinal.isEquivalent._stage2,Cardinal.isEquivalent._symm,Cardinal.isEquivalent._trans`.
+  All five are needed: none of the first four is used by the last, so they would stay behind in the old module. `--checkers` names those that are lacking.
 - `--parts`, `--jobs`, `--heap`, `--stop`: how many parts, how many at once, and the megabytes for each. The same command again goes on after a stop.
   The whole proof of GRH (4,439 modules, 158,737 declarations) took 29 minutes and up to 12.5 GB with `--parts 10 --jobs 2 --heap 11000 --stop 7000`, the bounds and the checks of step 5 included.
 
@@ -133,7 +136,7 @@ It goes through the derivations until the bounds no longer change, three times a
 
 `derivs.py` has done this for its own set. For one that comes from elsewhere:
 
-    python $X/tools/derivs_check.py --derivs d/derivs --list d/list --mode zfc --exe $EXPOUNDER --final final.names
+    python $X/tools/derivs_check.py --derivs d/derivs --list d/list --mode zfc --exe $EXPOUNDER --final final.names --checkers $L/Semantic
 
 It ends with `complete`, or names what is wrong, with exit code 1. The tables it looks at are those of `src/scan.c`. `sem_keep.py` and `sem_derivs.py` of Leanabelle want them as files, and then
 check the set themselves and write the sessions:
