@@ -93,6 +93,14 @@ static void module_out(const char *mod) {
   if (fclose(f)) { perror(fn); exit(2); }
   nQ = 0;
 }
+/* DIR/bounds.extra, lines A<tab>B: the bound of A covers that of B. For a structure whose typing as a definition uses an equation of a
+   later declaration (sc_module.ML, mine) */
+static int X[4096][2], nX;
+static void read_extra(void) {
+  char fn[1024]; static char ln[8192]; snprintf(fn, 1024, "%s/bounds.extra", dir); FILE *f = fopen(fn, "rb"); if (!f) return;
+  while (nX < 4096 && fgets(ln, sizeof ln, f)) { ln[strcspn(ln, "\r\n")] = 0; char *t = strchr(ln, '\t'); if (!t) continue; *t = 0; X[nX][0] = str(ln, strlen(ln)); X[nX++][1] = str(t + 1, strlen(t + 1)); }
+  fclose(f);
+}
 static void read_prior(void) {
   char list[1024], fn[1024]; static char ln[1 << 20]; snprintf(list, 1024, "%s/bounds.lst", dir); FILE *l = fopen(list, "rb"); if (!l) return;
   while (fgets(fn, 1024, l)) { fn[strcspn(fn, "\r\n")] = 0; char g[2048]; snprintf(g, 2048, "%s/%s.bnd", dir, fn); FILE *f = fopen(g, "rb"); if (!f) { perror(g); exit(2); }
@@ -130,7 +138,7 @@ static int next(char *ln, size_t cap) {
 }
 int main(int argc, char **argv) {
   if (argc != 2) { fprintf(stderr, "usage: bounds DIR\n"); return 2; } dir = argv[1];
-  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); if (getenv("PRIOR")) read_prior();
+  HT = calloc(hN, 4); SH = calloc(sN, 4); mk(0, 0, NULL); read_extra(); if (getenv("PRIOR")) read_prior();
   size_t cap = 1 << 26; char *ln = malloc(cap); long miss = 0, nd = 0, foreign = 0; char mod[512] = "";
   long hist[64] = {0}; int maxN = 0, topN = 0, maxT = 0, maxF = 0, maxAll = 0, top = 0, ind = -1;
   for (;;) {
@@ -175,6 +183,7 @@ int main(int argc, char **argv) {
       int b = 0, ty = -1; for (sp(); *p >= '0' && *p <= '9'; sp()) { int x = num(); if (ty < 0) ty = x; b = mx(b, T[x]); } if (*p == '(') b = mx(b, prem());
       for (int k = 0; prim[k].c; k++) if (!strcmp(prim[k].c, S[s])) for (int j = 0; j < n && j < 4; j++) { int a[1][2] = {{ ps[j], prim[k].o[j] }}; b = mx(b, mk(prim[k].k, 1, a)); }
       if (s < cPr && Pr[s]) b = mx(b, Pr[s] - 1);
+      for (int k = 0; k < nX; k++) if (X[k][0] == s && X[k][1] < cPr && Pr[X[k][1]]) b = mx(b, Pr[X[k][1]] - 1);
       if (cardK && !strcmp(S[s], "Cardinal") && n == 1) { int a[1][2] = {{ ps[0], cardK }}; b = mx(b, mk(cardK, 1, a)); }
       b = mx(b, cb); for (int q = 0; q < nch; q++) F[chunk[q]] = b;
       int isind = !strcmp(w, "ind");
